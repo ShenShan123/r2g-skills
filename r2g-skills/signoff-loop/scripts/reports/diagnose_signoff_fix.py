@@ -562,6 +562,30 @@ def _route_plan(route: dict, cfg: dict, exclude: set) -> dict:
 ASAP7_ASSETS = Path(__file__).resolve().parents[2] / "assets" / "platforms" / "asap7"
 ASAP7_UM_TECH_LEF = str(ASAP7_ASSETS / "recipes" / "asap7_tech_um_skip.lef")
 ASAP7_V1_SC_LEF = str(ASAP7_ASSETS / "recipes" / "asap7sc7p5t_R_pin_window_obsbloat10.lef")
+# The same V1/M2 OBS completion on the SIDE-SAFE cell LEF, for a design routed by the stock OpenROAD
+# (pin-access route "stock", platform_capability.ASAP7_SC_LEF). Putting the edge-window recipe LEF
+# on a stock-OpenROAD design would trade V1.S.1 for V0.M1.AUX.3 / M1.S.6.
+ASAP7_SIDE_SAFE_SC_LEF = str(ASAP7_ASSETS / "asap7sc7p5t_R_side_safe_pin_window.lef")
+ASAP7_V1_SIDE_SAFE_SC_LEF = str(ASAP7_ASSETS / "recipes" / "asap7sc7p5t_R_side_safe_obsbloat10.lef")
+_ASAP7_V1_LEFS = (ASAP7_V1_SC_LEF, ASAP7_V1_SIDE_SAFE_SC_LEF)
+
+
+# A recipe that swaps a LEF must re-run from SYNTH, not floorplan: ORFS bakes the LEFs into
+# 1_synth.odb (the synth stage's `synth_odb` step), and every later stage reads that database.
+# Resumed from floorplan the swap either does nothing (make sees no newer prerequisite and reuses
+# the old database: `asap7_v1_obs_bloat` read 11 -> 11 "no_improvement" on a layout that never saw
+# the new LEF) or regenerates 1_synth.odb behind the stage ledger's back, which breaks the resumed
+# run's digest-verified lineage (`asap7_upper_metal_skip` cleared a design 1 -> 0 and was rolled back
+# as `orfs_regression:complete->partial`). Both measured 2026-11-25, the first time these recipes ran
+# through fix_signoff.sh. Same reason as the nangate45 antenna-ratio TECH_LEF repair above.
+# A padding-only recipe (`asap7_gate_pad2`) changes no LEF and keeps resuming from floorplan.
+_ASAP7_LEF_RERUN = "synth"
+
+
+def _asap7_v1_lef(cfg: dict) -> str:
+    """The V1 recipe LEF that matches the cell LEF the design is routed with."""
+    cur = os.path.basename(cfg.get("SC_LEF") or "")
+    return ASAP7_V1_SIDE_SAFE_SC_LEF if cur == os.path.basename(ASAP7_SIDE_SAFE_SC_LEF) else ASAP7_V1_SC_LEF
 _ASAP7_UM_RULE = re.compile(r"^M[5-7]\.", re.I)
 
 
@@ -575,6 +599,11 @@ def _asap7_families(cats: dict) -> set:
 
 
 def _asap7_drc_strategies(cats: dict, cfg: dict, exclude: set) -> list:
+    # TECH_LEF edits carry `override_keys`: the ORFS asap7 platform config assigns TECH_LEF with a
+    # plain `=` AFTER the design config (and the frozen apparatus sets it with `override`), so a
+    # plain `export TECH_LEF = ...` from a recipe is silently ignored by make -- the recipe would
+    # reflow the SAME router LEF and be judged "no effect" (found 2026-11-25, the first time these
+    # recipes ran through fix_signoff.sh; failure-patterns "ASAP7 ... conditional platform").
     fam = _asap7_families(cats)
     try:
         pad = int(float(cfg.get("CELL_PAD_IN_SITES_DETAIL_PLACEMENT") or 0))
@@ -589,21 +618,23 @@ def _asap7_drc_strategies(cats: dict, cfg: dict, exclude: set) -> list:
                                   "one-site gaps; the upper-metal router LEF rides along as in the recorded combo arm "
                                   "(89/283 mixed designs clean)."),
                     "config_edits": {"CELL_PAD_IN_SITES_DETAIL_PLACEMENT": "1", "TECH_LEF": ASAP7_UM_TECH_LEF},
-                    "rerun_from": "floorplan", "recheck": "drc", "auto_apply": True, "platform": "asap7"})
+                    "override_keys": ["TECH_LEF"],
+                    "rerun_from": _ASAP7_LEF_RERUN, "recheck": "drc", "auto_apply": True, "platform": "asap7"})
     if "UM" in fam and not um_on and not any(x["id"] == "asap7_gate_pad1_um" for x in out):
         out.append({"id": "asap7_upper_metal_skip",
                     "rationale": ("M5-M7 min-PRL / tip-to-tip rules the router LEF cannot express: router spacing on "
                                   "M5-M7 raised by 1 nm so adjacent tracks are never both used (recorded: 131/145 "
                                   "upper-metal-only designs clean). Router input only."),
                     "config_edits": {"TECH_LEF": ASAP7_UM_TECH_LEF},
-                    "rerun_from": "floorplan", "recheck": "drc", "auto_apply": True, "platform": "asap7"})
-    if "V1" in fam and cfg.get("SC_LEF") != ASAP7_V1_SC_LEF:
+                    "override_keys": ["TECH_LEF"],
+                    "rerun_from": _ASAP7_LEF_RERUN, "recheck": "drc", "auto_apply": True, "platform": "asap7"})
+    if "V1" in fam and cfg.get("SC_LEF") not in _ASAP7_V1_LEFS:
         out.append({"id": "asap7_v1_obs_bloat",
                     "rationale": ("V1.* present: the router places VIA12 too close to V1 cuts inside FAx1/NAND3x2/NOR3x2/"
                                   "XNOR2x1/XOR2x1 that their LEF omits; the cell LEF gains those V1/M2 shapes as OBS, "
                                   "V1 OBS grown 10 nm (recorded: 97/107 clean). Router input only."),
-                    "config_edits": {"SC_LEF": ASAP7_V1_SC_LEF},
-                    "rerun_from": "floorplan", "recheck": "drc", "auto_apply": True, "platform": "asap7"})
+                    "config_edits": {"SC_LEF": _asap7_v1_lef(cfg)},
+                    "rerun_from": _ASAP7_LEF_RERUN, "recheck": "drc", "auto_apply": True, "platform": "asap7"})
     if "GATE" in fam and pad == 1:
         out.append({"id": "asap7_gate_pad2",
                     "rationale": "GATE.* remains after one site of padding: two sites (recorded: 12/64 clean).",
@@ -1330,7 +1361,7 @@ def apply_edits(config_text: str, edits: dict, override_keys=()) -> str:
     also assigns is silently discarded. The list is TARGETED, never blanket:
     `override` also defeats make's COMMAND-LINE variables, and run_orfs.sh passes
     DESIGN_CONFIG and FLOW_VARIANT that way."""
-    out, skip, kept = [], False, {}
+    out, skip, kept, kept_over = [], False, {}, set()
     for ln in config_text.splitlines():
         s = ln.strip()
         if s == BLOCK_START:
@@ -1342,13 +1373,20 @@ def apply_edits(config_text: str, edits: dict, override_keys=()) -> str:
         if skip:
             # Tolerate both spellings when re-reading the block, or an `override
             # export` edit would be dropped on the next stacked apply.
-            m = re.match(r"(?:override\s+)?export\s+([A-Z0-9_]+)\s*=\s*(.*)$", s)
+            m = re.match(r"(override\s+)?export\s+([A-Z0-9_]+)\s*=\s*(.*)$", s)
             if m:
-                kept[m.group(1)] = m.group(2).strip()
+                kept[m.group(2)] = m.group(3).strip()
+                if m.group(1):
+                    kept_over.add(m.group(2))
             continue
         out.append(ln)
     kept.update({k: v for k, v in edits.items()})
-    over = set(override_keys)
+    # An ACCEPTED edit that needed `override` still needs it when a later fix is stacked on
+    # top: re-writing it as a plain `export` silently undoes it (the platform's own `=` wins
+    # again). Found 2026-11-25 on ASAP7: `asap7_upper_metal_skip` was accepted (5 -> 1), the
+    # V1 recipe applied next rewrote its TECH_LEF line without `override`, the reflow routed
+    # with the old tech LEF, M5.S.5 came back and the V1 recipe was judged a regression.
+    over = set(override_keys) | (kept_over - set(edits))
     body = "\n".join(out).rstrip("\n")
     block = ([BLOCK_START]
              + [f"{'override ' if k in over else ''}export {k} = {v}"

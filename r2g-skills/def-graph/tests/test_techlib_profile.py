@@ -267,3 +267,11 @@ def test_techprofile_is_frozen():
         prof.supply_voltage = 9.9  # type: ignore[misc]
     with pytest.raises(dataclasses.FrozenInstanceError):
         prof.name = "x"  # type: ignore[misc]
+
+
+def test_time_unit_is_ns_everywhere_but_asap7():
+    """ASAP7's libraries are in ps; every *_ns column and freq_Hz must still be true ns."""
+    from techlib import profile
+    assert profile.time_unit_ns("asap7") == 0.001 and profile.time_unit_ns("ASAP7") == 0.001
+    for p in ("nangate45", "sky130hd", "sky130hs", "gf180", "ihp-sg13g2", "", None, "unknown"):
+        assert profile.time_unit_ns(p) == 1.0

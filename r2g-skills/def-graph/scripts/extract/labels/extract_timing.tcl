@@ -191,6 +191,16 @@ if {$timing_sdc ne ""} {
 puts "Updating timing..."
 report_checks -path_delay max -digits 4 > /dev/null
 
+# STA speaks the liberty's time unit; the CSV speaks ns. R2G_TIME_UNIT_NS is ns per STA unit
+# (techlib.profile.time_unit_ns: 1 everywhere except ASAP7's 0.001). Unset or 1 leaves every
+# value exactly as STA returned it, so 1 ns platforms are byte-identical.
+set time_unit_ns 1.0
+if {[info exists ::env(R2G_TIME_UNIT_NS)] && [string is double -strict $::env(R2G_TIME_UNIT_NS)]
+    && $::env(R2G_TIME_UNIT_NS) > 0} {
+    set time_unit_ns [expr {double($::env(R2G_TIME_UNIT_NS))}]
+}
+puts "Time unit: $time_unit_ns ns per STA unit"
+
 puts "Writing timing features to $out_file..."
 set f [open $out_file w]
 puts $f "Design,Cell,Cell_Slack_ns,Path_Delay_ns,label,in_sta_path"
@@ -246,6 +256,10 @@ foreach cell_name $component_names {
         set path_delay [expr {$clock_period - $slack}]
         if {$path_delay < 0.0} {
             set path_delay 0.0
+        }
+        if {$time_unit_ns != 1.0} {
+            set slack [expr {$slack * $time_unit_ns}]
+            set path_delay [expr {$path_delay * $time_unit_ns}]
         }
         set label [expr {log(1.0 + $path_delay)}]
         set in_sta_path true

@@ -1,8 +1,14 @@
 // Thin client for the r2g agent API. All verdicts shown in the UI come from here.
 import { getLang } from "./i18n";
 export type Stage = { id: string; label: string };
-export type Platform = "nangate45" | "sky130hd" | "gf180";
-export const PLATFORM_LABEL: Record<string, string> = { nangate45: "Nangate45 · 45 nm", sky130hd: "SKY130 HD · 130 nm", gf180: "GF180 MCU · 180 nm" };
+export type Platform = "nangate45" | "sky130hd" | "gf180" | "asap7";
+export const PLATFORM_LABEL: Record<string, string> = { nangate45: "Nangate45 · 45 nm", sky130hd: "SKY130 HD · 130 nm", gf180: "GF180 MCU · 180 nm", asap7: "ASAP7 · 7 nm" };
+/** A dependency a conditional platform (ASAP7) lacks on this host, in both UI languages. */
+export type MissingItem = { key: string; label: string; label_zh: string; configure: string };
+/** One platform as /api/platforms lists it: every platform is listed; `available` says whether this
+ *  host can run it and `missing` what it lacks (empty when available). */
+export type PlatformInfo = { id: string; label: string; available?: boolean; missing?: MissingItem[];
+  conditional?: boolean; note?: string; note_zh?: string };
 export type Output = "graph" | "image";
 export const OUTPUT_LABEL: Record<string, string> = { graph: "图数据集", image: "图像数据集", signoff: "仅签核" };
 export type Design = {
@@ -72,7 +78,7 @@ export const api = {
   config: () => fetch("/api/config").then(j<any>),
   saveConfig: (body: any) => post("/api/config", body).then(j<any>),
   testModel: () => post("/api/config/test").then(j<any>),
-  platforms: () => fetch("/api/platforms").then(j<{ platforms: { id: string; label: string }[] }>),
+  platforms: () => fetch("/api/platforms").then(j<{ platforms: PlatformInfo[] }>),
   examples: () => fetch("/api/examples").then(j<{ examples: { name: string; top: string; description: string }[] }>),
   /** One page of jobs, newest first, with the number that match the filter. */
   jobPage: async (opts: { limit?: number; offset?: number; status?: JobFilter; q?: string } = {}) => {

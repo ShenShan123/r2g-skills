@@ -1,7 +1,8 @@
 # ASAP7 apparatus and repair recipes
 
-ASAP7 is graded only by the official Calibre r1p7 DRC/LVS decks. They are licensed and encrypted, so they are not
-shipped here. Everything in this folder is derived from the open ASAP7 7.5-track RVT library and technology LEFs
+ASAP7 is a conditional platform: it is on only where the host has Calibre, a licence and the official decks
+(`references/calibre-signoff.md`). It is graded only by the official Calibre r1p7 DRC/LVS decks. They are licensed
+and encrypted, so they are not shipped here. Everything in this folder is derived from the open ASAP7 7.5-track RVT library and technology LEFs
 (BSD-3-Clause, `ASAP7` from Arizona State University), plus scripts written for this repository.
 
 ## Frozen baseline apparatus (every ASAP7 flow uses these)
@@ -12,9 +13,37 @@ shipped here. Everything in this folder is derived from the open ASAP7 7.5-track
 | `asap7sc7p5t_R_edge_pin_window.lef` | `f26bfe2b12d36dc3` | Cell LEF with M1 access windows narrowed at side-edge pins; the remaining metal is kept as OBS (the M1 pin+OBS union matches the cell GDS for all 212 cells) |
 | `pdn_m1m2m3.tcl` | `6b65d4a7978f4e83` | PDN: M1/M2 followpins plus grid-aligned M3 straps |
 
-The flow also uses an OpenROAD build with the pin-access fix (Y enclosure enforced at side boundaries when
-via-in-pin is requested). The binary is not shipped. The patch is
-`experiments/asap7_qualification_20261116/reference_diagnosis/strict_via_in_pin.patch` (local, not published).
+Two more files are part of the apparatus (added 2026-11-25, when ASAP7 became a conditional platform):
+
+| File | sha256 (prefix) | What it is |
+|---|---|---|
+| `asap7sc7p5t_R_side_safe_pin_window.lef` | `0a8f0f1e39717ffe` | The cell LEF for the **stock** OpenROAD: the edge pin-window LEF with the side zone of every signal pin reduced to the points where a VIA12 landing stays on real pin metal (`tools/side_safe_pins.py`; 141 pins in 117 cells; the removed pin metal stays as OBS) |
+| `asap7sc7p5t_R_lvs_cells.cdl` | `022309a875c9abd3` | Transistor-level netlist of the 212 RVT cells, the LVS source library: the published xACT-extracted netlist of the open library (`The-OpenROAD-Project/asap7sc7p5t_28`, commit `e5bd25da`, `CDL/xAct3D_extracted/asap7sc7p5t_28_R.sp`) with parasitic R/C removed and `DFFASRHQNx1`'s `RESETn`/`SETn` ports spelled `RESETN`/`SETN` as in the LEF and liberty. Every MOS, bulk pin, model and L/W/nfin is unchanged. BSD 3-Clause (header in the file) |
+
+## Pin access: which cell LEF goes with which OpenROAD
+
+Stock OpenROAD `26Q3-318-g6b9d7fb806` does not enforce via-in-pin in Y for access points within three
+M1 widths (54 nm) of a cell side. With the edge pin-window LEF alone, the official deck then reports
+`V0.M1.AUX.3` / `M1.S.6` (7 of 7 designs measured). Two ways out, selected automatically:
+
+| Pin-access route | OpenROAD | `SC_LEF` | V1 recipe LEF |
+|---|---|---|---|
+| `stock` (default) | the pinned stock build | `asap7sc7p5t_R_side_safe_pin_window.lef` | `recipes/asap7sc7p5t_R_side_safe_obsbloat10.lef` |
+| `patched` (`R2G_ASAP7_OPENROAD_EXE` declared) | a build with the pin-access fix (Y enclosure enforced at side boundaries when via-in-pin is requested) | `asap7sc7p5t_R_edge_pin_window.lef` | `recipes/asap7sc7p5t_R_pin_window_obsbloat10.lef` |
+
+The fixed binary is not shipped, and neither is its patch
+(`experiments/asap7_qualification_20261116/reference_diagnosis/strict_via_in_pin.patch`, local).
+The recorded evidence in the recipe table below was measured on the `patched` route. The comparison
+of the two routes is in `docs/asap7_conditional_platform_20261125.md`.
+
+Regenerating the side-safe LEFs (byte-identical to the shipped ones):
+
+```bash
+klayout -b -rd LEF_IN=asap7sc7p5t_R_edge_pin_window.lef -rd LEF_OUT=asap7sc7p5t_R_side_safe_pin_window.lef \
+        -rd REPORT=side_safe_report.json -r tools/side_safe_pins.py
+klayout -b -rd LEF_IN=recipes/asap7sc7p5t_R_pin_window_obsbloat10.lef \
+        -rd LEF_OUT=recipes/asap7sc7p5t_R_side_safe_obsbloat10.lef -rd REPORT=r.json -r tools/side_safe_pins.py
+```
 
 ## Repair recipes (`recipes/`)
 
@@ -26,7 +55,7 @@ recipe only when its rule family is present in the **current** Calibre DRC resul
 |---|---|---|---|---|
 | `asap7_upper_metal_skip` | only M5–M7 rules remain (no GATE) | `TECH_LEF` = `asap7_tech_um_skip.lef`: M5 SPACING 24→25 nm, M6/M7 32→33 nm (incl. spacing tables), so adjacent tracks are never both used. This fixes Mx.S.4/S.5 min-PRL/tip-to-tip rules the router LEF cannot express. | `b85075d3d0911598` | `um_skip_all`: 131 of 145 upper-metal-only designs clean; 14 DRC incomplete |
 | `asap7_gate_pad1_um` | any GATE.* rule, padding < 1 | `CELL_PAD_IN_SITES_DETAIL_PLACEMENT=1` + the `um_skip` tech LEF | — | `combo_pad1_um`: 89 of 283 mixed designs clean (the rest mostly V1.S.1 or GATE.S.3 left); `gate_pad1`: GATE.S.3 = a lone FILLERxp5 in a one-site gap (50 of 54 markers) |
-| `asap7_v1_obs_bloat` | any V1.* rule | `SC_LEF` = `asap7sc7p5t_R_pin_window_obsbloat10.lef`: the V1/M2 shapes 5 cells carry in GDS but not LEF are added as OBS (`tools/complete_obs.py`), and those V1 OBS are grown by 10 nm (`tools/bloat_v1_obs.py`) | `246c07f581b82297` | `v1_obsbloat10`: 97 of 107 clean, 9 DRC incomplete |
+| `asap7_v1_obs_bloat` | any V1.* rule | `SC_LEF` = `asap7sc7p5t_R_pin_window_obsbloat10.lef` (on the `stock` pin-access route: its side-safe twin `asap7sc7p5t_R_side_safe_obsbloat10.lef`, `8db4e11f17064503`): the V1/M2 shapes 5 cells carry in GDS but not LEF are added as OBS (`tools/complete_obs.py`), and those V1 OBS are grown by 10 nm (`tools/bloat_v1_obs.py`) | `246c07f581b82297` | `v1_obsbloat10`: 97 of 107 clean, 9 DRC incomplete |
 | `asap7_gate_pad2` | GATE.* remains after padding 1 | `CELL_PAD_IN_SITES_DETAIL_PLACEMENT=2` | — | `gate_pad2_um`: 12 of 64 clean |
 
 Refuted and not offered:

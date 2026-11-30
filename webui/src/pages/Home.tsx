@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { FolderUp, Play, Loader2, X, FileCode2, MessagesSquare, ChevronRight, Check, FolderTree, Search, AlertTriangle } from "lucide-react";
-import { api, fmtBytes, fmtTime, Inspect, Job, jobStatus, Output, Scan, Platform, PLATFORM_LABEL, Upload } from "../lib/api";
+import { api, fmtBytes, fmtTime, Inspect, Job, jobStatus, Output, Scan, Platform, PlatformInfo, PLATFORM_LABEL, Upload } from "../lib/api";
 import OutputPicker from "../components/OutputPicker";
 import ParamsPicker, { cleanParams, Params } from "../components/ParamsPicker";
 import { StatusBadge } from "../components/ui";
-import { t, tb } from "../lib/i18n";
+import { t, tb, useLang } from "../lib/i18n";
 
 const HDL = /\.(s?v|s?vh)$/i;
 // HDL plus the data files $readmem reads; nothing else in the folder is sent
@@ -15,9 +15,12 @@ type Picked = { upload: Upload; folder: string; info: Inspect | null; error: str
 
 export default function Home() {
   const nav = useNavigate();
+  const lang = useLang();
   const [examples, setExamples] = useState<{ name: string; top: string }[]>([]);
-  const [platforms, setPlatforms] = useState<{ id: string; label: string }[]>(
-    Object.entries(PLATFORM_LABEL).map(([id, label]) => ({ id, label })));
+  // until the server answers: the always-available platforms only (a conditional one, ASAP7, is
+  // listed by the server with whether this host can run it and what it lacks)
+  const [platforms, setPlatforms] = useState<PlatformInfo[]>(
+    Object.entries(PLATFORM_LABEL).filter(([id]) => id !== "asap7").map(([id, label]) => ({ id, label })));
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [rtl, setRtl] = useState<Picked | null>(null);
   const [progress, setProgress] = useState<{ sent: number; total: number } | null>(null);
@@ -178,18 +181,33 @@ export default function Home() {
 
         {/* 2 */}
         <Step n={2} title={t("选择工艺平台")} done>
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3" role="group" aria-label={t("工艺平台")}>
-            {platforms.map(({ id, label }) => (
-              <button key={id} type="button" disabled={busy} aria-pressed={platform === id}
-                onClick={() => { if (platform !== id) { setPlatform(id as Platform); setParams(null); } }}
-                className={`rounded-xl border px-4 py-3 text-left transition disabled:opacity-50 ${platform === id ? "border-accent bg-accent/10" : "border-line hover:bg-panel2"}`}>
-                <div className="flex items-center gap-2 font-medium">
+          <div className={`grid grid-cols-1 items-start gap-2 ${platforms.length > 3 ? "sm:grid-cols-2" : "sm:grid-cols-3"}`} role="group" aria-label={t("工艺平台")}>
+            {platforms.map(({ id, label, available, missing, conditional, note, note_zh }) => {
+              const off = available === false;          // listed, but this host cannot run it
+              return (
+              <button key={id} type="button" disabled={busy || off} aria-pressed={platform === id} aria-disabled={off}
+                data-platform={id} data-available={off ? "false" : "true"}
+                onClick={() => { if (!off && platform !== id) { setPlatform(id as Platform); setParams(null); } }}
+                className={`rounded-xl border px-4 py-3 text-left transition ${off ? "cursor-not-allowed border-dashed border-line bg-panel2/40" : "disabled:opacity-50"} ${platform === id ? "border-accent bg-accent/10" : off ? "" : "border-line hover:bg-panel2"}`}>
+                <div className={`flex items-center gap-2 font-medium ${off ? "text-muted" : ""}`}>
                   {label.split(" · ")[0]}
-                  <span aria-hidden="true" className={`ml-auto h-4 w-4 shrink-0 rounded-full border-2 ${platform === id ? "border-accent bg-accent shadow-[inset_0_0_0_2px_rgb(var(--panel))]" : "border-line"}`} />
+                  {off
+                    ? <span className="ml-auto shrink-0 rounded-full border border-line px-2 py-0.5 text-[11px] font-normal text-muted">{t("本机不可用")}</span>
+                    : <span aria-hidden="true" className={`ml-auto h-4 w-4 shrink-0 rounded-full border-2 ${platform === id ? "border-accent bg-accent shadow-[inset_0_0_0_2px_rgb(var(--panel))]" : "border-line"}`} />}
                 </div>
                 <div className="mt-1 text-xs leading-5 text-muted">{label.split(" · ")[1]}</div>
-              </button>
-            ))}
+                {conditional && (note || note_zh) && (
+                  <div className="mt-1 text-xs leading-5 text-muted">{lang === "en" ? note : note_zh}</div>)}
+                {off && !!missing?.length && (
+                  <div className="mt-2 text-xs leading-5 text-fg" role="note">
+                    <div className="font-medium">{t("缺少以下依赖，配齐后自动启用：")}</div>
+                    <ul className="mt-0.5 list-disc pl-4">
+                      {missing.map((m) => (
+                        <li key={m.key} title={m.configure} className="first-letter:uppercase">{lang === "en" ? m.label : (m.label_zh || m.label)}</li>))}
+                    </ul>
+                  </div>)}
+              </button>);
+            })}
           </div>
         </Step>
 

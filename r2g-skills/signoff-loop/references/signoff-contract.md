@@ -318,6 +318,28 @@ The 21 PDK files carrying a recent mtime are install-time path substitutions
 (magicrc / qflow / xcircuit, containing the conda install path), not content
 changes.
 
+### asap7 (conditional)
+
+ASAP7 is graded on a host that has the Calibre apparatus, and refused on every other host. Nothing
+below is shipped by r2g except where it says "r2g" (`references/calibre-signoff.md`).
+
+| Item | Definition | Layer |
+| --- | --- | --- |
+| ORFS platform dir | the stock `platforms/asap7`, unmodified | official |
+| DRC deck | the official ASAP7 r1p7 Calibre deck, unmodified, flat, all results; operator-supplied, never in the repo | official |
+| LVS deck | the official ASAP7 r1p7 Calibre LVS deck, tolerances unchanged; operator-supplied | official |
+| LVS source cells | `asap7sc7p5t_R_lvs_cells.cdl`: the published xACT netlist of the open 7.5-track library with parasitics removed and one port-name normalisation (devices unchanged) | apparatus (r2g) |
+| Technology LEF | `asap7_tech_asym.lef` (VIA12 asymmetric M1 enclosure, M4 EOL keep-out) | apparatus (r2g) |
+| Cell LEF | by pin-access route: `asap7sc7p5t_R_side_safe_pin_window.lef` (stock OpenROAD, default) or `asap7sc7p5t_R_edge_pin_window.lef` (OpenROAD with the pin-access fix). Router abstraction only; cell GDS untouched | apparatus (r2g) |
+| PDN | `pdn_m1m2m3.tcl` | apparatus (r2g) |
+| Checker | Calibre (operator's installation and licence) driven by r2g's `calibre_signoff.py` | apparatus (rules official) |
+
+A pass is the same four conditions as everywhere. DRC clean means both rule groups of the deck
+complete with zero results and 334 rule checks executed; LVS clean means `LVS completed. CORRECT.`
+`skipped`, `timeout`, `failed` and `error` are not clean. The frozen ASAP7 baseline numbers on record
+were produced with the `patched` pin-access route; the `stock` route was validated against it on the
+designs listed in `docs/asap7_conditional_platform_20261125.md`, not on the whole corpus.
+
 ## The PDN core floor is REPAIR, not apparatus
 
 `--pdn-core-floor-um` retries a PDN-0185 floorplan abort with an explicit square

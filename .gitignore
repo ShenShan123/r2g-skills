@@ -218,6 +218,10 @@ design_cases/
 *.gds
 *.def
 *.lef
+# ...except the ASAP7 router-abstraction LEFs the skill ships (derived from the open ASAP7 library, BSD-3):
+# the flow reads them by path, so one that is not committed breaks ASAP7 on every fresh clone.
+!r2g-skills/signoff-loop/assets/platforms/asap7/*.lef
+!r2g-skills/signoff-loop/assets/platforms/asap7/recipes/*.lef
 *.lib
 *.odb
 *.spef

@@ -3,42 +3,25 @@ set -euo pipefail
 
 # usage: run_calibre_drc.sh <project-dir> [platform] [flow_variant]
 #
-# Runs SIGNOFF-GRADE Calibre DRC on a completed ORFS backend run, using the
-# official (encrypted) ASAP7 Calibre deck. This is the AUTHORITATIVE asap7 DRC
-# path — unlike the community KLayout `asap7.lydrc` deck (run_drc.sh), which is a
-# reverse-engineering of the DRM and carries an irreducible false-violation floor
-# (V*.M*.AUX / LIG / V0 tech-LEF-vs-deck artifacts; see references/failure-patterns.md
-# "ASAP7 residual-DRC-by-design"). Calibre + the ASU deck is the only way to reach a
-# genuinely clean-able asap7 DRC signoff.
+# The ASAP7 DRC of record: Calibre with the official (licensed, encrypted) r1p7 deck,
+# on a completed ORFS backend run. run_drc.sh hands every asap7 call to this script —
+# the community KLayout `asap7.lydrc` carries an irreducible false-violation floor and
+# is never what an ASAP7 verdict is read from (references/failure-patterns.md "ASAP7
+# residual-DRC-by-design", references/calibre-signoff.md).
 #
-# ── SCAFFOLD STATUS (2026-07-01) ────────────────────────────────────────────────
-# The ASAP7 Calibre decks are NOT redistributable and are NOT on this machine (the
-# PDK ships only placeholder READMEs at
-#   $ASAP7_PDK_DIR/calibre/ruledirs/{drc,lvs,rcx}/README.txt).
-# They must be requested from https://asap.asu.edu/download/ (.edu email + license
-# agreement) and dropped in at the exact path this script resolves below. This
-# script is therefore GUARDED: with no deck (or no Calibre) it writes
-# calibre_drc_result.json{status:skipped} and exits 0 — a clean no-op — so it is
-# safe to wire into the flow now and becomes live the moment the deck lands.
+# The work is done by calibre_signoff.py (procedure + honesty rules documented there).
+# This wrapper selects the frozen layout exactly like run_drc.sh does and writes the
+# verdict to <project>/drc/drc_result.json with `engine: "calibre"`, which
+# extract_drc.py turns into reports/drc.json.
 #
-# ── KNOWN INTEGRATION RISKS (validate once the deck is in hand) ──────────────────
-#  1. Calibre VERSION: the ASAP7 deck was tested with `aoi_cal_2017.4_19.14` and the
-#     usage notes warn newer Calibre "may be incompatible". This machine has 2025.1.
-#     Encrypted SVRF is version-sensitive, so the deck may refuse to load — SMOKE-TEST
-#     first (R2G_CALIBRE_SMOKE=1 runs the deck on one design and reports load status).
-#  2. LAYER MAP: the ORFS asap7 GDS layer/datatype numbering must match the deck's
-#     expectations. If Calibre reports "empty layers" set CALIBRE_LAYERMAP=<file>.
-#  3. TOP CELL: resolved from metadata.json top_module -> DESIGN_NAME; override with
-#     CALIBRE_TOP_CELL if the merged GDS top differs.
+# Without the apparatus (Calibre, a licence, the deck, KLayout) the result is
+# {"status": "skipped", "reason": "asap7_calibre_apparatus_missing: ..."} and exit 0:
+# a skipped DRC is NOT signed off, and nothing here can turn it into a pass.
 #
-# Env knobs:
-#   ASAP7_PDK_DIR      default /proj/workarea/LIB/asap7/asap7_pdk_r1p7
-#   CALIBRE_DRC_RULES  full path to drcRules_calibre_asap7.rul (overrides deck resolution)
-#   CALIBRE_TOP_CELL   GDS primary/top cell name (overrides metadata/DESIGN_NAME)
-#   CALIBRE_LAYERMAP   optional GDS layer-map file for `LAYOUT SYSTEM GDSII` remap
-#   CALIBRE_EXE        calibre binary (else `calibre` on PATH / $MGC_HOME/bin/calibre)
-#   CALIBRE_DRC_TIMEOUT seconds (default 7200)
-# Results are collected into <project-dir>/drc/calibre/ + <project-dir>/drc/calibre_drc_result.json
+# Env: CALIBRE_EXE | MGC_HOME, MGLS_LICENSE_FILE | SALT_LICENSE_SERVER | LM_LICENSE_FILE,
+#      ASAP7_CALIBRE_DRC_DECK, ASAP7_PDK_DIR (optional), KLAYOUT_CMD,
+#      CALIBRE_DRC_TIMEOUT (seconds per rule group; default DRC_TIMEOUT or 21600),
+#      CALIBRE_TOP_CELL, R2G_CALIBRE_MAX_JOBS (default 1), R2G_CALIBRE_DRC_KEEP_GOING.
 
 PROJECT_DIR="${1:-}"
 PLATFORM="${2:-asap7}"
@@ -50,137 +33,73 @@ else
   FLOW_VARIANT="base"
 fi
 
+_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=/dev/null
-source "$(dirname "${BASH_SOURCE[0]}")/_env.sh"
+source "$_HERE/_env.sh"
 
 if [[ -z "$PROJECT_DIR" ]]; then
-  echo "usage: run_calibre_drc.sh <project-dir> [platform]" >&2
+  echo "usage: run_calibre_drc.sh <project-dir> [platform] [flow_variant]" >&2
+  exit 1
+fi
+if [[ -z "${ORFS_ROOT:-}" || ! -d "$FLOW_DIR" ]]; then
+  echo "ERROR: ORFS not found. Set ORFS_ROOT to your OpenROAD-flow-scripts checkout." >&2
   exit 1
 fi
 PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
+KNOWLEDGE_DIR_J="$(cd "$_HERE/../../knowledge" && pwd)"
 CONFIG_MK="$PROJECT_DIR/constraints/config.mk"
-DRC_DIR="$PROJECT_DIR/drc"
-CAL_DIR="$DRC_DIR/calibre"
-RESULT_JSON="$DRC_DIR/calibre_drc_result.json"
-mkdir -p "$CAL_DIR"
-
-# ── helper: write a skipped/failed result JSON and exit 0 (never break the flow) ──
-_emit_skip() {  # $1=status $2=reason
-  python3 - "$RESULT_JSON" "$1" "$2" "$PLATFORM" <<'PY'
-import json, sys
-out, status, reason, platform = sys.argv[1:5]
-json.dump({"status": status, "reason": reason, "platform": platform,
-           "engine": "calibre", "violations": None}, open(out, "w"), indent=2)
-open(out, "a").write("\n")
-PY
-  echo "Calibre DRC $1: $2"
-  echo "Results: $RESULT_JSON"
-}
-
-# ── 1. resolve Calibre binary (guard) ──
-CALIBRE_EXE="${CALIBRE_EXE:-}"
-if [[ -z "$CALIBRE_EXE" ]]; then
-  if command -v calibre >/dev/null 2>&1; then CALIBRE_EXE="$(command -v calibre)"
-  elif [[ -n "${MGC_HOME:-}" && -x "$MGC_HOME/bin/calibre" ]]; then CALIBRE_EXE="$MGC_HOME/bin/calibre"
-  fi
+if [[ ! -f "$CONFIG_MK" ]]; then
+  echo "ERROR: config.mk not found at $CONFIG_MK" >&2
+  exit 1
 fi
-if [[ -z "$CALIBRE_EXE" ]]; then
-  _emit_skip skipped "calibre_not_found (set CALIBRE_EXE or MGC_HOME)"
-  exit 0
-fi
-
-# ── 2. resolve the ASAP7 Calibre DRC deck (guard) ──
-ASAP7_PDK_DIR="${ASAP7_PDK_DIR:-/proj/workarea/LIB/asap7/asap7_pdk_r1p7}"
-CALIBRE_DRC_RULES="${CALIBRE_DRC_RULES:-$ASAP7_PDK_DIR/calibre/ruledirs/drc/drcRules_calibre_asap7.rul}"
-if [[ ! -s "$CALIBRE_DRC_RULES" ]]; then
-  # The real deck is absent (only the placeholder README ships in the repo). This
-  # is the EXPECTED state until the deck is downloaded from asap.asu.edu.
-  _emit_skip skipped "deck_missing:$CALIBRE_DRC_RULES (download from https://asap.asu.edu/download/ and drop in)"
-  exit 0
-fi
-
-# ── 3. restage backend GDS (reuse the shared signoff restager) ──
-if [[ ! -f "$CONFIG_MK" ]]; then _emit_skip skipped "no_config_mk:$CONFIG_MK"; exit 0; fi
 DESIGN_NAME=$(grep 'DESIGN_NAME' "$CONFIG_MK" | head -1 | sed 's/.*=\s*//' | tr -d ' ')
+
 # shellcheck source=/dev/null
-source "$(dirname "${BASH_SOURCE[0]}")/_restage_for_signoff.sh"
+source "$_HERE/_restage_for_signoff.sh"
 GDS_FILE="$ORFS_RESULTS_DIR/6_final.gds"
+RUN_TAG=""; RUN_DRC_DIR=""
+if [[ -n "${R2G_BACKEND_RUN:-}" && -d "${R2G_BACKEND_RUN:-}" ]]; then
+  RUN_TAG="$(basename "$R2G_BACKEND_RUN")"
+  RUN_DRC_DIR="$R2G_BACKEND_RUN/drc"
+  for _sub in results final; do
+    if [[ -f "$R2G_BACKEND_RUN/$_sub/6_final.gds" ]]; then
+      GDS_FILE="$R2G_BACKEND_RUN/$_sub/6_final.gds"; break
+    fi
+  done
+fi
 if [[ ! -f "$GDS_FILE" ]]; then
-  _emit_skip skipped "no_gds:$GDS_FILE (run_orfs.sh first)"
-  exit 0
+  echo "ERROR: No 6_final.gds found at $GDS_FILE after restage" >&2
+  echo "Re-run the ORFS backend first: run_orfs.sh <project-dir> $PLATFORM" >&2
+  exit 1
 fi
 
-# ── 4. resolve the top/primary cell for the runset ──
-TOP_CELL="${CALIBRE_TOP_CELL:-}"
-if [[ -z "$TOP_CELL" && -f "$PROJECT_DIR/metadata.json" ]]; then
-  TOP_CELL=$(python3 - "$PROJECT_DIR/metadata.json" <<'PY' 2>/dev/null || true
-import json, sys
-try: print(json.load(open(sys.argv[1])).get("top_module") or "")
-except Exception: print("")
-PY
-)
-fi
-[[ -z "$TOP_CELL" ]] && TOP_CELL="$DESIGN_NAME"
+DRC_DIR="$PROJECT_DIR/drc"
+mkdir -p "$DRC_DIR"
+# HONESTY: nothing an earlier run (or an earlier platform's KLayout run) left here may
+# be read as this run's verdict (the 2026-06-30 fabricated-clean lesson).
+rm -f "$DRC_DIR/6_drc.lyrdb" "$DRC_DIR/6_drc_count.rpt" "$DRC_DIR/6_drc.log" \
+      "$DRC_DIR/drc_run.log" "$DRC_DIR/drc_result.json" "$DRC_DIR/calibre_drc_result.json" 2>/dev/null || true
 
-# The ASAP7 deck references $pdk_path (see calibre/ruledirs/drc/.tcshenv). Export it.
-export pdk_path="$ASAP7_PDK_DIR"
-
+WORK="${RUN_DRC_DIR:-$DRC_DIR}/calibre"
+TOP_CELL="${CALIBRE_TOP_CELL:-$DESIGN_NAME}"
 echo "Calibre DRC: design=$DESIGN_NAME top=$TOP_CELL platform=$PLATFORM"
-echo "  deck: $CALIBRE_DRC_RULES"
 echo "  gds:  $GDS_FILE"
+echo "  work: $WORK"
 
-# ── 5. build the batch runset (SVRF) ──
-RESULTS_DB="$CAL_DIR/${DESIGN_NAME}.drc.results"
-SUMMARY_RPT="$CAL_DIR/${DESIGN_NAME}.drc.summary"
-RUNSET="$CAL_DIR/drc.runset.svrf"
-: > "$RESULTS_DB"; : > "$SUMMARY_RPT"
-{
-  echo "// r2g-generated Calibre DRC runset ($DESIGN_NAME)"
-  echo "LAYOUT PATH \"$GDS_FILE\""
-  echo "LAYOUT PRIMARY \"$TOP_CELL\""
-  if [[ -n "${CALIBRE_LAYERMAP:-}" && -f "$CALIBRE_LAYERMAP" ]]; then
-    echo "LAYOUT SYSTEM GDSII MAP \"$CALIBRE_LAYERMAP\""
-  else
-    echo "LAYOUT SYSTEM GDSII"
-  fi
-  echo "DRC RESULTS DATABASE \"$RESULTS_DB\""
-  echo "DRC SUMMARY REPORT \"$SUMMARY_RPT\" HIER"
-  echo "DRC MAXIMUM RESULTS ALL"
-  echo "INCLUDE \"$CALIBRE_DRC_RULES\""
-} > "$RUNSET"
+RC=0
+python3 "$_HERE/calibre_signoff.py" drc --gds "$GDS_FILE" --top "$TOP_CELL" --work "$WORK" \
+  --result "$DRC_DIR/drc_result.json" --run-tag "$RUN_TAG" \
+  --timeout "${CALIBRE_DRC_TIMEOUT:-${DRC_TIMEOUT:-21600}}" || RC=$?
 
-# R2G_CALIBRE_SMOKE=1 -> just verify the deck loads on this Calibre, don't full-run.
-CAL_FLAGS=(-drc -hier -turbo)
-[[ "${R2G_CALIBRE_SMOKE:-0}" == "1" ]] && CAL_FLAGS=(-drc -hier -check_only)
-
-# ── 6. run Calibre under a killable process group + timeout ──
-CALIBRE_DRC_TIMEOUT="${CALIBRE_DRC_TIMEOUT:-7200}"
-RUN_LOG="$CAL_DIR/calibre_drc_run.log"
-CAL_STATUS=0
-set +e
-setsid timeout --signal=TERM --kill-after=60 "$CALIBRE_DRC_TIMEOUT" \
-  "$CALIBRE_EXE" "${CAL_FLAGS[@]}" "$RUNSET" > "$RUN_LOG" 2>&1
-CAL_STATUS=$?
-set -e
-if [[ $CAL_STATUS -ne 0 ]]; then
-  pkill -9 -f "calibre.*${DESIGN_NAME}.*drc" 2>/dev/null || true
+# the renamed layout copy is the size of the GDS; the reports and logs are what is kept
+rm -f "$WORK/drc.gds" "$WORK/group_A/test.gds" "$WORK/group_B/test.gds" 2>/dev/null || true
+if [[ -f "$DRC_DIR/drc_result.json" && -n "$RUN_DRC_DIR" ]]; then
+  mkdir -p "$RUN_DRC_DIR"
+  cp "$DRC_DIR/drc_result.json" "$RUN_DRC_DIR/" 2>/dev/null || true
 fi
+echo "Results: $DRC_DIR/drc_result.json"
 
-# Detect a deck/version load failure explicitly (the #1 integration risk) so the
-# operator gets an actionable status instead of a generic non-zero.
-if grep -qaiE "encrypt.*(version|incompatible)|not compatible|unable to (open|read) rule|ERROR: .*rule file|license" "$RUN_LOG" 2>/dev/null; then
-  _emit_skip incompatible "calibre_deck_load_failed (version/license/rule-parse; see $RUN_LOG) — deck targets 2017.4, this Calibre is $($CALIBRE_EXE -version 2>/dev/null | head -1 | tr -d '/')"
-  exit 0
-fi
-if [[ $CAL_STATUS -eq 124 || $CAL_STATUS -eq 137 ]]; then
-  _emit_skip timeout "calibre_drc_timeout_${CALIBRE_DRC_TIMEOUT}s"
-  exit 0
-fi
-
-# ── 7. extract the verdict from the results DB / summary ──
-EXTRACT="${R2G_EXTRACT_CALIBRE_DRC:-$(dirname "${BASH_SOURCE[0]}")/../extract/extract_calibre_drc.py}"
-python3 "$EXTRACT" "$PROJECT_DIR" "$RESULT_JSON" 2>/dev/null \
-  || _emit_skip unknown "extract_failed (exit=$CAL_STATUS; see $RUN_LOG)"
-
-echo "Results: $RESULT_JSON"
-exit 0
+[[ -f "$WORK/group_A/run.log" ]] && python3 "$KNOWLEDGE_DIR_J/journal_db.py" summarize \
+  --project "$PROJECT_DIR" --stage drc --tool calibre --log "$WORK/group_A/run.log" \
+  ${R2G_JOURNAL_DB:+--db "$R2G_JOURNAL_DB"} 2>/dev/null || true
+exit $RC

@@ -89,10 +89,12 @@ def _refuse_unsupported_platform(platform: str) -> None:
         return                       # never block on a probe import failure
     reason = pc.unsupported_reason(platform)
     if reason:
-        print(f"ERROR: platform '{platform}' is NOT SUPPORTED in this version: {reason}\n"
-              f"       Supported: nangate45, sky130hd, sky130hs, gf180, ihp-sg13g2.\n"
+        print(f"ERROR: platform '{platform}' is NOT AVAILABLE on this host: {reason}\n"
+              f"       (a conditional platform is on only where its signoff apparatus is found;\n"
+              f"       see `check_env.sh --platform {platform}`).\n"
+              f"       Always available: nangate45, sky130hd, sky130hs, gf180, ihp-sg13g2.\n"
               f"       Set R2G_ALLOW_UNSUPPORTED_PLATFORM=1 to proceed anyway "
-              f"(results are NOT sign-off quality).", file=sys.stderr)
+              f"(signoff will read SKIPPED, never clean).", file=sys.stderr)
         raise SystemExit(65)
 
 

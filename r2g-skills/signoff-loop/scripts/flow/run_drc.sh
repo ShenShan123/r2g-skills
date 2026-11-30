@@ -17,6 +17,13 @@ else
   FLOW_VARIANT="base"
 fi
 
+# ASAP7 is graded ONLY by Calibre with the official r1p7 deck (conditional platform,
+# references/calibre-signoff.md). The open KLayout path below is never an ASAP7 verdict;
+# without the apparatus run_calibre_drc.sh records `skipped`, which is not a pass.
+if [[ "$PLATFORM" == "asap7" ]]; then
+  exec bash "$(dirname "${BASH_SOURCE[0]}")/run_calibre_drc.sh" "$PROJECT_DIR" "$PLATFORM" "$FLOW_VARIANT"
+fi
+
 # DRC_BEOL_ONLY=1 → skip FEOL checks (std cells are pre-verified library; only
 # BEOL metal/via/antenna routing varies per design).  See
 # references/failure-patterns.md §"KLayout DRC Stuck on `or`".

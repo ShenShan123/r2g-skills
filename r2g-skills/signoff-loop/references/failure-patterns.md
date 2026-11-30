@@ -3255,6 +3255,75 @@ verdicts in the `extract_drc` schema). When the deck lands and smoke-passes on t
 deck's 2017.4 target — a real version risk), asap7 DRC-clean becomes achievable and this "no asap7
 promotion is honest" premise must be revisited. Full runbook + integration steps: `references/calibre-signoff.md`.
 
+### ASAP7 became a CONDITIONAL platform (2026-11-25) — what changed, what did not
+
+The premise above was revisited once the decks ran: ASAP7 is now supported **exactly on hosts that have
+the Calibre apparatus** (`references/calibre-signoff.md`). What this section establishes still holds
+everywhere else, and is why the platform is conditional rather than simply "supported":
+
+- `asap7.lydrc` is still never an ASAP7 verdict. `run_drc.sh` / `run_lvs.sh` hand every asap7 call to
+  `run_calibre_drc.sh` / `run_calibre_lvs.sh`; without the apparatus those write `skipped` (exit 0), and
+  `extract_drc.py` refuses to read a zero-count KLayout artifact on an asap7 project as clean
+  (`reason: asap7_requires_calibre_drc`). **A skipped or missing checker is never a pass.**
+- The gate is a capability probe, not a list: `platform_capability.py` tier `conditional_unavailable`
+  (any item missing) or `strict_signoff_ready` (all present). `run_orfs.sh` exit 65 names the missing
+  items. The scaffold `extract_calibre_drc.py` is gone; the runner is `scripts/flow/calibre_signoff.py`.
+- A Calibre `clean` requires the WHOLE deck: both rule groups complete, zero results, and the expected
+  334 rule checks executed. `ACTIVE.AUX.3` unfinished ⇒ `timeout`, never clean.
+
+**Pin access on stock OpenROAD (measured 2026-11-25, host 203, official decks).** With the frozen
+apparatus and the edge pin-window cell LEF, the stock OpenROAD `26Q3-318-g6b9d7fb806` read
+`V0.M1.AUX.3` / `M1.S.6` on **7 of 7** designs (33 to 8.4k cells); the build with the pin-access fix
+read none on the same designs. Cause: stock pin access skips the Y enclosure check for access points
+within three M1 widths of a cell side, so a VIA12 landing can leave the pin there. Lower placement
+density did not help (5 of 5 still dirty). What did, without touching the router:
+`assets/platforms/asap7/asap7sc7p5t_R_side_safe_pin_window.lef` — inside the side zone a signal pin
+keeps only the points where a landing stays on real metal (pin metal eroded 14 nm in Y; the rest stays
+OBS). That is now the default route (`stock`); declaring `R2G_ASAP7_OPENROAD_EXE` selects the fixed
+build + edge LEF (`patched`). **Symptom to recognise:** `V0.M1.AUX.3` and/or `M1.S.6` on an ASAP7
+design ⇒ the edge pin-window LEF (or its `obsbloat10` recipe LEF) is being routed by a stock OpenROAD;
+`run_orfs.sh` warns about that combination. Numbers: `docs/asap7_conditional_platform_20261125.md`.
+
+**A recipe's `TECH_LEF` edit was a silent no-op (found and fixed 2026-11-25).** The first time the
+ASAP7 recipes ran through `fix_signoff.sh`, `asap7_gate_pad1_um` wrote
+`export TECH_LEF = …/asap7_tech_um_skip.lef` into the auto block. make ignored it: the ORFS asap7
+platform config assigns `TECH_LEF` with a plain `=` after the design config, and the frozen apparatus
+sets it with `override`. The reflow used the same router LEF (the padding half of the recipe still
+took effect, which is why that design cleared). `asap7_upper_metal_skip`, whose whole effect is the
+LEF, would have reflowed an unchanged layout and been judged "no effect". Fix: both recipes declare
+`"override_keys": ["TECH_LEF"]`, so the edit is written `override export` and, being last, wins
+(`tests/test_asap7_recipes.py::test_tech_lef_recipes_are_written_with_override`). **Rule:** a recipe
+that edits a variable the platform config assigns with `=` must declare it in `override_keys`
+(`platform_assigned_keys()` lists them); check the reflow's log for the file actually read.
+
+**A LEF swap resumed from floorplan does not reach the layout (same day, same first runs).** ORFS bakes
+the LEFs into `1_synth.odb` (the synth stage's `synth_odb` step); floorplan and everything after it
+read that database, not the LEFs. The three LEF-swapping ASAP7 recipes asked for
+`rerun_from: floorplan`, with two outcomes, both wrong:
+- `asap7_v1_obs_bloat` (`SC_LEF`): make saw no prerequisite newer than `1_synth.odb`, reused it, and the
+  reflow routed against the OLD cell LEF. The loop recorded `11 -> 11 no_improvement` for a recipe that
+  was never tried. The flow log is the tell: no `ODB-0227 LEF file: …obsbloat10.lef` line.
+- `asap7_upper_metal_skip` (`TECH_LEF`, a file newer than the database): make regenerated
+  `1_synth.odb` inside a run whose stage ledger starts at floorplan. The new layout was Calibre-clean
+  (1 → 0, all 334 rule checks), but the reused `synth` artifact no longer matched its recorded digest,
+  the run resolved `partial`, and the loop rolled the repair back as
+  `orfs_regression:complete->partial`.
+Fix: those three recipes re-run from `synth` (`_ASAP7_LEF_RERUN`), like the nangate45 antenna-ratio
+`TECH_LEF` repair; the padding-only `asap7_gate_pad2` still resumes from floorplan
+(`tests/test_asap7_recipes.py::test_lef_swapping_recipes_rerun_from_synth`). **Rule:** any repair
+that changes a LEF re-runs from synth.
+
+**An accepted `override` edit lost its `override` when the next fix was stacked (same day; a general
+`apply_edits` defect, not ASAP7-only).** `apply_edits` rewrites the whole auto block and wrote
+`override export` only for the keys of the fix being applied NOW. `asap7_upper_metal_skip` was
+accepted (5 → 1); the V1 recipe applied next rewrote its line as a plain `export TECH_LEF`, make went
+back to the platform's value, the reflow routed with the old tech LEF, `M5.S.5` came back and the V1
+recipe was rolled back as a regression (`new_drc_class:M5.S.5`). The same would undo nangate45's
+antenna-ratio `TECH_LEF` or a `DONT_USE_CELLS` edit under any later stacked fix. Fix: a key that is in
+the block as `override export` stays one unless the new edit sets that key again
+(`test_an_accepted_override_survives_the_next_stacked_fix`). The tell is in the reflow's flow log: which
+LEF `ODB-0227` names.
+
 ## Missing Hard-Memory Wrapper Stubs (BSG Macro Designs)
 
 **Symptoms:**
@@ -6241,6 +6310,31 @@ remedy — and re-check that the remedy still works.*
   `ok_with_label_gaps` still fails the `manifest.status` checks, so the gap stays visible.
 - **Test:** `test_verify_graph_dataset_helpers.py::test_expected_label_series_tolerates_a_quarantined_label_csv`.
   It fails on the old code.
+
+### 73. ASAP7 timing labels and `freq_Hz` were in the library's ps under `_ns` / Hz names (2026-11-25)
+
+**Symptom.** On an ASAP7 dataset `timing_features.csv` `Path_Delay_ns` read 223.57 for a design with a
+300 ps clock, `Cell_Slack_ns` likewise, the timing label `log1p(223.57)`, and `metadata.csv` `freq_Hz`
+3333333 (3.3 MHz) for a 3.33 GHz clock. Every check was green: the verifier compared the label with the
+SDC period in the same wrong unit, so it agreed with itself.
+
+**Cause.** ASAP7's liberty `time_unit` is 1 ps; every other platform here is 1 ns. STA, the SDC and
+`get_property … slack_max` speak the library unit. Nothing converted, so an ASAP7 label was 1000× a
+same-named label of any other platform and `freq_Hz` 1000× too low. Invisible until ASAP7 could build a
+dataset at all (it became a conditional platform the same day).
+
+**Fix.** `techlib/profile.py time_unit_ns()` (ns per STA unit: 0.001 for asap7, else 1.0).
+`run_labels.sh` exports it as `R2G_TIME_UNIT_NS`; `extract_timing.tcl` scales slack and path delay
+before writing; `features/metadata.py` scales the SDC period before `freq_Hz`. Unscaled platforms are
+untouched (the scaling branch is skipped when the unit is 1). **Guard:** `tools/verify_graph_dataset.py`
+now reads `time_unit` from the raw liberty itself (not from the profile table), scales the SDC period by
+it for the `Path_Delay == clk_period − slack` identity, and checks that `freq_Hz` is a frequency in Hz
+for that period in ns (a unit check, within 30×: the feature reads the project's `constraint.sdc`, the
+verifier the run's `6_final.sdc`, and an Fmax search may leave those a few × apart; a ps/ns mix-up is
+exactly 1000×). Both are proven to fail on a deliberate corruption (`test_verify_comprehensive.py`).
+After the fix the same design reads `Path_Delay_ns` ≤ 0.2236 and `freq_Hz` 3333333333; 297/297 checks.
+ASAP7 datasets built before this fix (none were published) carry ps values. The four-stage dataset
+(`run_stage_dataset.sh`) reads raw STA values and has not been reviewed for ASAP7.
 
 ## Strict-Gate Pilot Failures (round-2 pilot 2026-07-21 — failure-patterns #53)
 

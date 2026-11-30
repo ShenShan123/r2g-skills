@@ -159,6 +159,21 @@ def test_matrix_row_matches_probe(row):
         pytest.skip(f"{platform} not installed in this ORFS checkout")
 
     caps = pc.probe_platform(FLOW_DIR, platform, env=_PROBE_ENV)
+    if _strip_footnote(row["Tier"]) == "conditional":
+        # A conditional platform (asap7) has no fixed tier: it is strict-ready exactly
+        # when the host has its Calibre apparatus, refused otherwise. The matrix may
+        # therefore claim NO open-source checker for it, on any host.
+        assert caps.get("conditional") is True, f"{platform} is documented conditional: {caps}"
+        assert caps.get("tier") in ("strict_signoff_ready", "conditional_unavailable"), caps.get("tier")
+        assert caps["strict_signoff_ready"] == (not pc.asap7_missing(caps["apparatus"]))
+        for column in ("KLayout DRC", "KLayout LVS", "Magic DRC", "Netgen LVS"):
+            assert not _cell_says_yes(row[column]), (
+                f"SKILL.md claims {platform} {column}={row[column]!r}; an ASAP7 verdict "
+                f"is only ever read from Calibre with the official decks")
+        if caps["strict_signoff_ready"]:
+            assert caps["drc_deck"]["engine"] == caps["lvs"]["engine"] == "calibre"
+            assert _cell_says_yes(row["RCX"]) == bool(caps["rcx"]["ok"])
+        return
     if caps.get("tier") != _strip_footnote(row["Tier"]):
         reasons = _unprovisioned_reasons(caps)
         if reasons:

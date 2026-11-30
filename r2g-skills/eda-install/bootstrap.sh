@@ -34,6 +34,7 @@ GRAPH_VENV_SUBPATH="pyenvs/r2g-graph"
 # ---- args --------------------------------------------------------------------
 do_dry=0; do_yes=0; prefix=""; graph_python=""; plan_from=""; tiers_arg=""
 do_deploy=0; deploy_link=0; min_free=""; strict_platforms="${R2G_STRICT_PLATFORMS:-}"
+with_asap7=0
 
 print_help() {
   cat <<EOF
@@ -42,7 +43,7 @@ Provision the EDA toolchain for ${PLUGIN_NAME} (detect → plan → install → 
 Usage:
   $(basename "$0") [--dry-run] [--yes] [--prefix DIR] [--tiers a,b,c]
                    [--graph-python PATH] [--min-free-gb N]
-                   [--deploy [--link]]
+                   [--deploy [--link]] [--with-asap7]
   $(basename "$0") --plan-from FILE          # print the plan for a saved detect dump (implies --dry-run)
 
 Options:
@@ -62,7 +63,16 @@ Options:
   --min-free-gb N    Free-space threshold for the big-volume picker (default 15).
   --plan-from FILE   Use a saved 'detect_env.sh' KEY=VALUE dump instead of probing (for review/tests).
   --deploy [--link]  After provisioning, run install.sh to deploy the skills (--link recommended).
-  -h, --help         Show this help.
+  --with-asap7       OPT-IN, and OPTIONAL even for ASAP7: build an OpenROAD with the ASAP7
+                     pin-access fix from a patch file YOU supply (R2G_ASAP7_OPENROAD_PATCH)
+                     and pin it as R2G_ASAP7_OPENROAD_EXE — used by the ASAP7 flow only; the
+                     OpenROAD every other platform runs is untouched. ASAP7 does not need
+                     it: by default the pinned stock OpenROAD routes ASAP7 with the
+                     side-safe cell LEF. ~15 min / ~0.4 GB when ORFS was built from source
+                     here (one file recompiled, relinked); install_asap7.sh --full does a
+                     full build (1-2 h, ~15 GB). The default install does none of this.
+                     What ASAP7 does need is yours to provide: Calibre, a licence and the
+                     official r1p7 decks (signoff-loop/references/calibre-signoff.md).
 EOF
 }
 
@@ -78,6 +88,7 @@ while [[ $# -gt 0 ]]; do
     --plan-from)    plan_from="${2:-}"; do_dry=1; shift 2 ;;
     --deploy)       do_deploy=1; shift ;;
     --link)         deploy_link=1; shift ;;
+    --with-asap7)   with_asap7=1; shift ;;
     -h|--help)      print_help; exit 0 ;;
     *) echo "unknown arg: $1" >&2; print_help >&2; exit 2 ;;
   esac
@@ -243,6 +254,15 @@ eval_tier() {
       else
         TIER_STATUS="$_need_status"; TIER_ACTION="install bundled platform rule decks (install_platform_rules.sh: $_plats) — strict signoff impossible until then"
       fi ;;
+    asap7)
+      # Only present in the plan with --with-asap7. The OpenROAD half of the ASAP7
+      # apparatus is the one part an installer can provide.
+      local _a7="${R2G_ASAP7_OPENROAD_EXE:-}"
+      if [[ -n "$_a7" && -x "$_a7" ]]; then
+        TIER_STATUS="OK"; TIER_ACTION="present ($_a7)"
+      else
+        TIER_STATUS="MISS"; TIER_ACTION="build an OpenROAD with the ASAP7 pin-access fix from R2G_ASAP7_OPENROAD_PATCH (relink ~15 min / ~0.4 GB) -> R2G_ASAP7_OPENROAD_EXE"
+      fi ;;
     *) TIER_STATUS="?"; TIER_ACTION="unknown tier" ;;
   esac
 }
@@ -255,6 +275,7 @@ tier_need() {
     # requested strict platform cannot complete installation best-effort
     # (RMD2-P1-01).
     platform_rules) [[ -n "$strict_platforms" ]] && echo req || echo opt ;;
+    asap7) echo req ;;          # only ever selected by an explicit --with-asap7
     *) echo opt ;;
   esac
 }
@@ -264,6 +285,8 @@ SELECTED=("${ALL_TIERS[@]}")
 if [[ -n "$tiers_arg" ]]; then
   IFS=',' read -r -a SELECTED <<< "$tiers_arg"
 fi
+# ASAP7 is opt-in: the tier exists only when asked for, so the default plan is unchanged.
+[[ "$with_asap7" == "1" ]] && SELECTED+=(asap7)
 
 # ---- plan table --------------------------------------------------------------
 print_preamble() {

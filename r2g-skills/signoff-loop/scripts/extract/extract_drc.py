@@ -100,6 +100,16 @@ def parse_drc_log(drc_dir: Path) -> dict:
     return info
 
 
+def _project_platform(project_root: Path) -> str:
+    """PLATFORM of the project's config.mk ('' when unreadable)."""
+    try:
+        text = (project_root / 'constraints' / 'config.mk').read_text(encoding='utf-8', errors='ignore')
+    except OSError:
+        return ''
+    m = re.search(r'^\s*(?:export\s+)?PLATFORM\s*[:?]?=\s*(\S+)', text, re.M)
+    return m.group(1).strip().lower() if m else ''
+
+
 def artifacts_stale(drc_dir: Path, tol: float = 2.0) -> bool:
     """True when a fresh drc_run.log post-dates the local DRC count/lyrdb.
 
@@ -192,7 +202,36 @@ def main():
 
     stale = artifacts_stale(drc_dir)
 
-    if drc_result and drc_result.get('status') in ('stuck', 'timeout', 'failed', 'skipped'):
+    # Calibre (ASAP7, references/calibre-signoff.md): run_calibre_drc.sh writes the whole
+    # verdict into drc_result.json — per-rule counts from Calibre's own report, clean only
+    # when the complete official deck ran with zero results. No KLayout artifact is read,
+    # so the lyrdb/count staleness test does not apply.
+    calibre = bool(drc_result) and drc_result.get('engine') == 'calibre'
+    if calibre:
+        stale = False
+        categories = {}
+        for name, c in (drc_result.get('categories') or {}).items():
+            key = _symptom.normalize_class(name) or 'unknown'
+            categories[key] = {'count': int((c or {}).get('count') or 0),
+                               'description': (c or {}).get('description') or ''}
+        raw = -1
+        tv = drc_result.get('total_violations')
+        total_count = int(tv) if isinstance(tv, int) else -1
+    # ASAP7 has no other DRC authority: a project on asap7 without a Calibre verdict is
+    # not signed off, whatever an open-deck artifact lying in drc/ might say.
+    asap7_unofficial = (not calibre) and _project_platform(project_root) == 'asap7'
+
+    if calibre and drc_result.get('status') == 'clean' and total_count == 0:
+        status = 'clean'
+    elif calibre and drc_result.get('status') == 'violations' and total_count > 0:
+        status = 'fail'
+    elif calibre:
+        st = drc_result.get('status')
+        status = st if st in ('timeout', 'failed', 'skipped') else 'unknown'
+    elif asap7_unofficial:
+        status = (drc_result or {}).get('status') if (drc_result or {}).get('status') in (
+            'stuck', 'timeout', 'failed', 'skipped') else 'skipped'
+    elif drc_result and drc_result.get('status') in ('stuck', 'timeout', 'failed', 'skipped'):
         status = drc_result['status']
     elif total_count == 0:
         status = 'clean_beol' if beol_only else 'clean'
@@ -221,6 +260,13 @@ def main():
     if stale:
         result['note'] = ('stale local DRC artifacts (older than drc_run.log); '
                           'fresh 6_drc_count.rpt/6_drc.lyrdb not copied in')
+    if calibre:
+        result['engine'] = 'calibre'
+    if asap7_unofficial:
+        result['total_violations'] = None
+        result['reason'] = (drc_result or {}).get('reason') or 'asap7_requires_calibre_drc'
+        result['note'] = ('ASAP7 is graded only by Calibre with the official r1p7 deck; '
+                          'no Calibre verdict exists for this run, so it is not signed off')
     if drc_result:
         # Carry through extra context (stuck_at_rule, reason, timeout_s, drc_mode)
         # plus the strong-provenance fields run_drc.sh records (RMD-P0-02): the
@@ -233,7 +279,9 @@ def main():
                   'checker', 'run_tag', 'gds_path', 'gds_sha256',
                   'deck_path', 'deck_sha256', 'klayout_version',
                   'started_at', 'ended_at',
-                  'cell_count', 'gds_bytes', 'wall_s', 'peak_rss_kb'):
+                  'cell_count', 'gds_bytes', 'wall_s', 'peak_rss_kb',
+                  'calibre_version', 'rules_executed', 'rules_expected', 'groups',
+                  'missing', 'slow_check_skipped_after_violations'):
             if k in drc_result and k not in result:
                 result[k] = drc_result[k]
 

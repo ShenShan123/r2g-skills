@@ -451,12 +451,21 @@ Details: [`signoff-loop/knowledge/README.md`](r2g-skills/signoff-loop/knowledge/
 | `sky130hs` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `gf180` | ✓ | ✓ | — | — | ✓ | ✓ |
 | `ihp-sg13g2` | ✓ | ✓ | — | — | ✓ | — |
+| `asap7` (conditional) | — | — | — | — | ✓ | ✓ † |
+
+† **ASAP7 requires your own Calibre licence and the official ASAP7 r1p7 Calibre DRC/LVS decks.** They are not
+shipped with r2g and no open checker can replace them, so ASAP7's DRC and LVS are Calibre only.
 
 - **SKY130.** Netgen LVS is the production path; antenna-diode designs and port-to-port feedthroughs are
   handled automatically or with a stage hook.
 - **Platforms without LVS rules.** LVS reports `skipped` rather than failing.
-- **ASAP7** is not supported in this version (`run_orfs.sh` refuses it): no open deck can reach a clean
-  verdict. Set `R2G_ALLOW_UNSUPPORTED_PLATFORM=1` to experiment anyway; results are not signoff quality.
+- **ASAP7 is a conditional platform.** It switches on by itself on a host where r2g finds a Calibre
+  executable, a reachable Calibre licence, and the official ASAP7 Calibre DRC and LVS decks
+  (`CALIBRE_EXE`, `MGLS_LICENSE_FILE`, `ASAP7_CALIBRE_DRC_DECK`, `ASAP7_CALIBRE_LVS_DECK`). On any other
+  host `run_orfs.sh` refuses it and names what is missing, and the web app shows it as unavailable with the
+  same list. Without Calibre an ASAP7 check reads `skipped`, which is never a pass. See
+  [`references/calibre-signoff.md`](r2g-skills/signoff-loop/references/calibre-signoff.md); check a host
+  with `bash r2g-skills/signoff-loop/scripts/flow/check_env.sh --platform asap7`.
 
 ## Validation
 

@@ -867,12 +867,14 @@ def main():
             _pc = None                       # never block on a probe import failure
         _reason = _pc.unsupported_reason(platform_override) if _pc else None
         if _reason:
-            print(f"ERROR: platform '{platform_override}' is NOT SUPPORTED in this "
-                  f"version: {_reason}\n"
-                  f"       Supported: nangate45, sky130hd, sky130hs, gf180, ihp-sg13g2.\n"
+            print(f"ERROR: platform '{platform_override}' is NOT AVAILABLE on this "
+                  f"host: {_reason}\n"
+                  f"       (a conditional platform is on only where its signoff apparatus is "
+                  f"found; see `check_env.sh --platform {platform_override}`).\n"
+                  f"       Always available: nangate45, sky130hd, sky130hs, gf180, ihp-sg13g2.\n"
                   f"       Refusing to re-target the corpus. Set "
-                  f"R2G_ALLOW_UNSUPPORTED_PLATFORM=1 to proceed anyway (results are NOT "
-                  f"sign-off quality).", file=_sys.stderr)
+                  f"R2G_ALLOW_UNSUPPORTED_PLATFORM=1 to proceed anyway (signoff will read "
+                  f"SKIPPED, never clean).", file=_sys.stderr)
             raise SystemExit(65)
 
 

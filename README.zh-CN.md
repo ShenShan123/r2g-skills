@@ -435,11 +435,19 @@ flowchart TD
 | `sky130hs` | ✓ | ✓ | ✓ | ✓ | ✓ | — |
 | `gf180` | ✓ | ✓ | — | — | ✓ | ✓ |
 | `ihp-sg13g2` | ✓ | ✓ | — | — | ✓ | — |
+| `asap7`（条件平台） | — | — | — | — | ✓ | ✓ † |
+
+† **ASAP7 需要自备 Calibre 许可证和官方 ASAP7 r1p7 Calibre DRC/LVS 规则文件。** r2g 不附带这些文件，
+也没有开源检查器可以替代，所以 ASAP7 的 DRC 和 LVS 只用 Calibre。
 
 - **SKY130**：以 Netgen LVS 为正式路径；天线二极管设计与端口直通由流程自动处理或通过阶段钩子处理。
 - **没有 LVS 规则的平台**：LVS 报告 `skipped`，不算失败。
-- **ASAP7**：当前版本不支持（`run_orfs.sh` 会拒绝），因为没有开源规则能得到干净结论。如仍想试验可设置
-  `R2G_ALLOW_UNSUPPORTED_PLATFORM=1`，结果不具备签核质量。
+- **ASAP7 是条件平台**：本机检测到 Calibre 可执行文件、可连通的 Calibre 许可证、官方 ASAP7 Calibre DRC
+  和 LVS 规则文件（`CALIBRE_EXE`、`MGLS_LICENSE_FILE`、`ASAP7_CALIBRE_DRC_DECK`、
+  `ASAP7_CALIBRE_LVS_DECK`）后自动启用，不需要任何开关。其他机器上 `run_orfs.sh` 会拒绝并列出缺少的项，
+  网页界面把它显示为不可用并给出同一份清单。没有 Calibre 时 ASAP7 的检查结果是 `skipped`，不算通过。
+  详见 [`references/calibre-signoff.md`](r2g-skills/signoff-loop/references/calibre-signoff.md)；用
+  `bash r2g-skills/signoff-loop/scripts/flow/check_env.sh --platform asap7` 查看本机状态。
 
 ## 验证情况
 

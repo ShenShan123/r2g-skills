@@ -29,8 +29,9 @@ fi
 # taskset-compatible CPU list; concurrent workers need DISJOINT sets.
 
 PROJECT_DIR="${1:-}"
-PLATFORM="${2:-sky130hd}"   # asap7 is unsupported in this version (#57); sky130hd is
-                            # the reference platform: STRICT-READY and clean-able
+PLATFORM="${2:-sky130hd}"   # sky130hd is the reference platform: STRICT-READY and
+                            # clean-able. asap7 is CONDITIONAL (#57): it runs only on a
+                            # host with the Calibre apparatus, see the gate below
 # Derive FLOW_VARIANT from project directory basename to isolate ORFS work dirs
 # per project config (e.g., swerv_cfg1 vs swerv_cfg2 get separate directories).
 # This prevents directory collisions when multiple configs share the same DESIGN_NAME.
@@ -192,10 +193,14 @@ if [[ ! -f "$CONFIG_MK" ]]; then
   exit 1
 fi
 
-# Product-scope gate: refuse a platform this version does not support BEFORE any ORFS
-# work. The single source of truth is platform_capability.UNSUPPORTED_PLATFORMS, so the
-# flow and the capability table can never disagree. Exit 65 == R2G_UNSUPPORTED_PLATFORM.
-# Deliberate experimentation stays available via R2G_ALLOW_UNSUPPORTED_PLATFORM=1.
+# Platform gate: refuse BEFORE any ORFS work a platform this host cannot sign off.
+# The single source of truth is platform_capability.unsupported_reason(), so the flow,
+# check_env.sh, the agent and the UI can never disagree. asap7 is CONDITIONAL: it runs
+# exactly when the Calibre apparatus is present (Calibre, a reachable licence, the
+# official r1p7 DRC and LVS decks, the ASAP7-capable OpenROAD); the refusal lists what
+# is missing. Exit 65 == R2G_UNSUPPORTED_PLATFORM.
+# R2G_ALLOW_UNSUPPORTED_PLATFORM=1 lets a deliberate FLOW experiment through; signoff
+# still reads `skipped` without the apparatus, never clean.
 _UNSUP=$(python3 -c '
 import os, sys
 sys.path.insert(0, os.path.dirname("'"${BASH_SOURCE[0]}"'") or ".")
@@ -203,17 +208,41 @@ try:
     import platform_capability as pc
 except Exception:
     sys.exit(0)                     # never block a flow on a probe import failure
-r = pc.unsupported_reason(sys.argv[1])
+r = pc.unsupported_reason(sys.argv[1], env=dict(os.environ), flow_dir=os.environ.get("FLOW_DIR"))
 print(r or "", end="")
 ' "$PLATFORM" 2>/dev/null || true)
 if [[ -n "$_UNSUP" ]]; then
-  echo "ERROR: platform '$PLATFORM' is NOT SUPPORTED in this version: $_UNSUP" >&2
-  echo "       Supported: nangate45, sky130hd, sky130hs, gf180, ihp-sg13g2." >&2
+  echo "ERROR: platform '$PLATFORM' is NOT AVAILABLE on this host: $_UNSUP" >&2
+  echo "       '$PLATFORM' is a conditional platform: it is enabled automatically once every" >&2
+  echo "       item is configured (references/calibre-signoff.md). See what is missing with:" >&2
+  echo "         bash $(dirname "${BASH_SOURCE[0]}")/check_env.sh --platform $PLATFORM" >&2
+  echo "       Always available: nangate45, sky130hd, sky130hs, gf180, ihp-sg13g2." >&2
   echo "       Re-target this project with:" >&2
   echo "         python3 tools/setup_rtl_designs.py --platform sky130hd --force" >&2
-  echo "       To experiment anyway (results are NOT sign-off quality):" >&2
+  echo "       To run the flow anyway (signoff will read SKIPPED, never clean):" >&2
   echo "         R2G_ALLOW_UNSUPPORTED_PLATFORM=1 $0 $*" >&2
   exit 65
+fi
+
+if [[ "$PLATFORM" == "asap7" ]]; then
+  # ASAP7 runs its own OpenROAD only when one is declared (the pin-access-fix build);
+  # otherwise the pinned stock OpenROAD with the side-safe cell LEF. Every other platform
+  # is untouched either way.
+  if [[ -n "${R2G_ASAP7_OPENROAD_EXE:-}" ]]; then
+    export OPENROAD_EXE="$R2G_ASAP7_OPENROAD_EXE"
+    echo "NOTE: asap7 flow uses R2G_ASAP7_OPENROAD_EXE=$OPENROAD_EXE (pin-access route: patched)"
+  else
+    echo "NOTE: asap7 flow uses the stock OpenROAD + side-safe cell LEF (pin-access route: stock)"
+  fi
+  # The frozen baseline apparatus (asymmetric-VIA12 tech LEF, the route's pin-window cell
+  # LEF, M1/M2/M3 PDN, via-in-pin on M1) is part of the platform: a config that does not set
+  # it gets it appended, so config.mk stays the record of what ran. A repair recipe's
+  # or the user's own TECH_LEF/SC_LEF is left alone. R2G_ASAP7_NO_APPARATUS=1 opts out.
+  if [[ "${R2G_ASAP7_NO_APPARATUS:-0}" != "1" ]]; then
+    _A7_ADDED="$(python3 "$(dirname "${BASH_SOURCE[0]}")/platform_capability.py" \
+                  --ensure-asap7-config "$CONFIG_MK" || true)"
+    [[ -n "$_A7_ADDED" ]] && echo "NOTE: asap7 frozen apparatus appended to config.mk: $_A7_ADDED"
+  fi
 fi
 
 if [[ ! -f "$SDC_FILE" ]]; then

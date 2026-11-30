@@ -104,6 +104,21 @@ _SUPPLY_VOLTAGE_STR = {
 }
 _DEFAULT_SUPPLY_VOLTAGE_STR = "1.0"  # shell's `*) SUPPLY_VOLTAGE=1.0`
 
+# --- time unit ---------------------------------------------------------------
+# The liberty `time_unit` of each platform's libraries, in ns. STA, the SDC and every
+# report speak this unit; the dataset speaks ns (Path_Delay_ns, Cell_Slack_ns, freq_Hz).
+# Every ORFS platform here is 1 ns except ASAP7, whose libraries are in ps -- left
+# unscaled, an ASAP7 timing label was 1000x the true ns under a column named `_ns`
+# and `freq_Hz` 1000x too low (2026-11-25, failure-patterns "Dataset-Extraction
+# Silent-Value Defects"). The verifier re-derives the unit from the raw liberty.
+_TIME_UNIT_NS = {"asap7": 0.001}
+
+
+def time_unit_ns(platform: str) -> float:
+    """ns per SDC/STA time unit for `platform` (1.0 unless the liberty says otherwise)."""
+    return _TIME_UNIT_NS.get((platform or "").lower(), 1.0)
+
+
 # --- tap-pattern extras ------------------------------------------------------
 # Verbatim from techlib/liberty.py (== features/lib_db.py) `_PLATFORM_TAP_EXTRA`; the
 # base pattern is the `["TAP"]` in `_tap_patterns`. Only gf180 has extras (its well-tap/

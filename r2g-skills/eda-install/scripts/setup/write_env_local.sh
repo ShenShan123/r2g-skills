@@ -89,6 +89,20 @@ if [[ -z "$graph_python" ]]; then
   done
 fi
 
+# ASAP7 conditional platform (signoff-loop/references/calibre-signoff.md): the operator's
+# Calibre/deck pins are not autodetectable, so a regeneration must carry them over or it
+# would silently switch ASAP7 off. Non-secret paths are re-emitted from the recalled
+# environment; the LICENCE lines are copied VERBATIM from the previous pin file only —
+# a licence server named in the ambient shell is never written into a file by this script.
+_a7_licence_lines=""
+for _t in "${TARGETS[@]}"; do
+  if [[ -f "$_t/env.local.sh" ]]; then
+    _a7_licence_lines="$(grep -E '^export (MGLS_LICENSE_FILE|SALT_LICENSE_SERVER|LM_LICENSE_FILE|USE_CALIBRE_VCO)=' \
+                          "$_t/env.local.sh" 2>/dev/null || true)"
+    break
+  fi
+done
+
 _orfs_install_prefix="${ORFS_ROOT:-}/tools/install/"
 
 # emit_export VAR VALUE [skip_if_under_prefix]
@@ -137,6 +151,18 @@ HDR
   if [[ -n "${PDK_ROOT:-}" && -d "${PDK_ROOT}" ]]; then
     printf 'export PDK_ROOT="%s"\n' "$PDK_ROOT"
     printf '[ -d "$PDK_ROOT/sky130A" ] && export SKY130A_DIR="$PDK_ROOT/sky130A"\n'
+  fi
+  if [[ -n "${R2G_ASAP7_OPENROAD_EXE:-}${CALIBRE_EXE:-}${MGC_HOME:-}${ASAP7_CALIBRE_DRC_DECK:-}${ASAP7_CALIBRE_LVS_DECK:-}${_a7_licence_lines}" ]]; then
+    echo
+    echo "# --- ASAP7 conditional platform (on only when ALL of these resolve) -------"
+    [[ -x "${R2G_ASAP7_OPENROAD_EXE:-}" ]] && emit_export R2G_ASAP7_OPENROAD_EXE "$R2G_ASAP7_OPENROAD_EXE"
+    emit_export CALIBRE_EXE            "${CALIBRE_EXE:-}"
+    emit_export MGC_HOME               "${MGC_HOME:-}"
+    emit_export ASAP7_CALIBRE_DRC_DECK "${ASAP7_CALIBRE_DRC_DECK:-}"
+    emit_export ASAP7_CALIBRE_LVS_DECK "${ASAP7_CALIBRE_LVS_DECK:-}"
+    emit_export ASAP7_PDK_DIR          "${ASAP7_PDK_DIR:-}"
+    emit_export ASAP7_LVS_CELL_CDL     "${ASAP7_LVS_CELL_CDL:-}"
+    [[ -n "$_a7_licence_lines" ]] && printf '%s\n' "$_a7_licence_lines"
   fi
   echo
   echo "# --- Graph-dataset stage (def-graph run_graphs.sh) -----------------------"

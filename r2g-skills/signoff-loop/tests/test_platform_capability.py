@@ -171,54 +171,58 @@ def test_cli_strict_exit(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# product scope: asap7 is not supported in this version                       #
+# asap7 is a CONDITIONAL platform                                             #
 # --------------------------------------------------------------------------- #
-# 2026-07-25. This is a SCOPE decision, not a capability gap — asap7's platform dir is
-# present and its DRC deck resolves, so every installed-capability check would award it
-# `research_ready` and happily let a campaign spend hours on it. It can never read
-# DRC-clean (irreducible false-violation floor), has no LVS deck, and its authoritative
-# Calibre deck is not installed, so it can never promote a recipe.
-def test_unsupported_platform_is_never_strict_ready(tmp_path):
-    caps = pc.probe_platform(str(tmp_path), "asap7")
-    assert caps["supported"] is False
-    assert caps["tier"] == "unsupported"
+# 2026-11-25 (was: unsupported, 2026-07-25). An ASAP7 pass means something only under
+# the official Calibre r1p7 decks, which are never shipped. So the platform is on
+# exactly when the host has the apparatus, and refused otherwise — item by item, and
+# closed on every doubt. The full matrix is tests/test_asap7_conditional.py.
+def test_asap7_without_apparatus_is_never_strict_ready(tmp_path):
+    caps = pc.probe_platform(str(tmp_path), "asap7", env={"PATH": ""})
+    assert caps["supported"] is False and caps["conditional"] is True
+    assert caps["tier"] == "conditional_unavailable"
     assert caps["strict_signoff_ready"] is False
-    assert caps["unsupported_reason"]
+    assert caps["unsupported_reason"].startswith("needs: ")
 
 
-def test_unsupported_verdict_does_not_depend_on_what_is_installed(tmp_path):
-    """Even a FULLY provisioned asap7 stays unsupported — scope outranks capability."""
+def test_an_installed_open_deck_does_not_make_asap7_available(tmp_path):
+    """The community KLayout deck resolving is NOT a capability: scope outranks it."""
     pdir = tmp_path / "platforms" / "asap7"
     (pdir / "drc").mkdir(parents=True)
     (pdir / "drc" / "asap7.lydrc").write_text("# deck\n")
     (pdir / "config.mk").write_text("export RCX_RULES = rules\nexport LIB_FILES = x.lib\n")
-    caps = pc.probe_platform(str(tmp_path), "asap7")
-    assert caps["tier"] == "unsupported"
+    caps = pc.probe_platform(str(tmp_path), "asap7", env={"PATH": ""})
+    assert caps["tier"] == "conditional_unavailable"
     assert caps["strict_signoff_ready"] is False
+    assert "drc_deck" not in caps or caps["drc_deck"].get("engine") == "calibre"
 
 
 def test_supported_platforms_are_unaffected(tmp_path):
     # tmp_path has no platforms/ dir, so this takes the pre-existing 'missing_platform'
     # early return — which carries no `tier` and must keep not carrying one. The point
-    # here is only that the SCOPE gate does not fire on a supported platform.
+    # here is only that the conditional gate does not fire on an ordinary platform.
     caps = pc.probe_platform(str(tmp_path), "sky130hd")
     assert caps.get("supported") is not False
-    assert caps.get("tier") != "unsupported"
-    assert "unsupported_reason" not in caps
+    assert caps.get("tier") not in ("unsupported", "conditional_unavailable")
+    assert "unsupported_reason" not in caps and "conditional" not in caps
 
 
 def test_unsupported_reason_reads_as_the_gate_answer(monkeypatch):
     monkeypatch.delenv("R2G_ALLOW_UNSUPPORTED_PLATFORM", raising=False)
-    assert pc.unsupported_reason("asap7")
-    assert pc.unsupported_reason("sky130hd") is None
+    assert pc.unsupported_reason("asap7", env={"PATH": ""}).startswith("needs: Calibre executable")
+    assert pc.unsupported_reason("sky130hd", env={"PATH": ""}) is None
 
 
 def test_explicit_override_lets_a_deliberate_experiment_through(monkeypatch):
-    """The escape hatch clears the gate — but the probe still reports the truth."""
+    """The escape hatch clears the FLOW gate — the probe still reports the truth."""
     monkeypatch.setenv("R2G_ALLOW_UNSUPPORTED_PLATFORM", "1")
-    assert pc.unsupported_reason("asap7") is None
+    assert pc.unsupported_reason("asap7", env={"PATH": ""}) is None
+    assert pc.probe_platform("/nonexistent", "asap7", env={"PATH": ""})["strict_signoff_ready"] is False
 
 
-def test_summary_line_says_unsupported(tmp_path):
-    line = pc._summary_line(pc.probe_platform(str(tmp_path), "asap7"))
-    assert "UNSUPPORTED" in line
+def test_summary_line_says_what_is_missing(tmp_path):
+    line = pc._summary_line(pc.probe_platform(str(tmp_path), "asap7", env={"PATH": ""}))
+    assert "NOT AVAILABLE" in line and "MISS Calibre executable" in line
+    assert "STRICT-READY" not in line
+
+

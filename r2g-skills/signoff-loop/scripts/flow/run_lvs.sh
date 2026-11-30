@@ -16,6 +16,13 @@ elif [[ -n "$PROJECT_DIR" && -d "$PROJECT_DIR" ]]; then
 else
   FLOW_VARIANT="base"
 fi
+# ASAP7 is graded ONLY by Calibre with the official r1p7 deck (conditional platform,
+# references/calibre-signoff.md). The open KLayout path below is never an ASAP7 verdict;
+# without the apparatus run_calibre_lvs.sh records `skipped`, which is not a pass.
+if [[ "$PLATFORM" == "asap7" ]]; then
+  exec bash "$(dirname "${BASH_SOURCE[0]}")/run_calibre_lvs.sh" "$PROJECT_DIR" "$PLATFORM" "$FLOW_VARIANT"
+fi
+
 # Use the same production Magic/Netgen checker for initial signoff and repairs.
 case "$PLATFORM" in
   sky130hd|sky130hs|gf180)

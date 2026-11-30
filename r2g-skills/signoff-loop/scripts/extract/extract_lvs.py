@@ -292,6 +292,43 @@ def main():
     # (its gates check fail<->event parity, not whether a clean/skip verdict is real). Genuine
     # asap7 has no netgen_lvs_result.json (mtime 0) -> skip still honored, byte-identical.
     # See references/failure-patterns.md "Stale prior-platform signoff report".
+    # Calibre path (ASAP7; references/calibre-signoff.md): run_calibre_lvs.sh writes the
+    # verdict to calibre_lvs_result.json. Same tool-precedence rule as Netgen below — the
+    # MOST-RECENTLY-RUN LVS tool is authoritative — and the status is passed through as
+    # written: clean only on "LVS completed. CORRECT.", `skipped` when the apparatus is
+    # missing (never a pass), timeout/error when Calibre gave no verdict.
+    calibre_file = lvs_dir / 'calibre_lvs_result.json'
+    _other_mtime = max(
+        (p.stat().st_mtime for p in (lvs_dir / '6_lvs.lvsdb', lvs_dir / '6_lvs.log',
+                                     lvs_dir / 'lvs_run.log', lvs_dir / 'lvs_result.json',
+                                     lvs_dir / 'netgen_lvs_result.json') if p.exists()),
+        default=0.0)
+    if calibre_file.exists() and calibre_file.stat().st_mtime >= _other_mtime:
+        try:
+            cal = json.loads(calibre_file.read_text(encoding='utf-8'))
+        except (ValueError, OSError):
+            cal = None
+        if isinstance(cal, dict) and cal.get('tool') == 'calibre':
+            st = cal.get('status')
+            if st not in ('clean', 'fail', 'skipped', 'timeout', 'error'):
+                st = 'unknown'
+            if st == 'clean' and cal.get('verdict') != 'CORRECT':
+                st = 'unknown'                      # clean is Calibre's word, never inferred
+            out = {'status': st, 'mismatch_count': 0 if st == 'clean' else None, 'lvsdb': {},
+                   'log_info': {'tool': 'calibre', 'match': cal.get('match'),
+                                'report_file': cal.get('report_file'),
+                                'log_file': cal.get('log_file')},
+                   'tool': 'calibre'}
+            for k in ('verdict', 'mismatch_class', 'reason', 'missing', 'run_tag', 'gds_path',
+                      'gds_sha256', 'deck_sha256', 'calibre_version', 'wall_s', 'inputs'):
+                if cal.get(k) is not None:
+                    out[k] = cal[k]
+            report_io.stamp_run_provenance(out, project_root, run_dir)
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            report_io.write_json_atomic(out_path, out)
+            print(out_path)
+            return
+
     skip_file = lvs_dir / 'lvs_result.json'
     _skip_supersede_mtime = max(
         (p.stat().st_mtime for p in (lvs_dir / '6_lvs.lvsdb', lvs_dir / '6_lvs.log',

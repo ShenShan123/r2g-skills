@@ -134,11 +134,19 @@ without them 11 test files fail to collect on numpy/torch and 3 more on jsonsche
 check before a large install rather than trusting this line; the "never install into `$HOME`" rule
 was about 203/208, where it was full. `check_env.sh` reads STRICT-READY on `nangate45`, `sky130hd` and
 `sky130hs`. Platforms in this checkout: `nangate45`, `sky130hd` (default), `sky130hs`, `gf180`,
-`gt2n`, `ihp-sg13g2` (plus the `sky130io`/`sky130ram`/`common` support decks). **`asap7` is NOT SUPPORTED in
-this version** — `run_orfs.sh` refuses it (exit 65) and `platform_capability.py` reports tier
-`unsupported`; it can never read DRC-clean (irreducible false-violation floor, no LVS deck, Calibre
-not installed), so it can never promote a recipe. Override for experiments only:
-`R2G_ALLOW_UNSUPPORTED_PLATFORM=1`. The nangate45 LVS rule is
+`gt2n`, `ihp-sg13g2` (plus the `sky130io`/`sky130ram`/`common` support decks). **`asap7` is a CONDITIONAL platform**
+(2026-11-25): an ASAP7 pass means something only under the official Calibre r1p7 DRC/LVS decks, which
+are licensed + encrypted and NEVER in this repo (nor is a licence). `platform_capability.py` probes the
+apparatus item by item — Calibre executable, reachable licence, DRC deck, LVS deck (`CALIBRE_EXE`,
+`MGLS_LICENSE_FILE`, `ASAP7_CALIBRE_DRC_DECK`, `ASAP7_CALIBRE_LVS_DECK`), plus OpenROAD/KLayout/the ORFS
+platform dir. All present ⇒ tier `strict_signoff_ready`, on automatically: the flow runs the frozen ASAP7
+apparatus, `run_drc.sh`/`run_lvs.sh` hand over to `run_calibre_{drc,lvs}.sh`, the fix loop offers the
+four ASAP7 recipes. Any item missing ⇒ tier `conditional_unavailable`: `run_orfs.sh` refuses (exit 65)
+naming what is missing, and the agent/UI list the platform as unavailable with the same list. Without
+Calibre every ASAP7 check reads `skipped` — never clean (the KLayout `asap7.lydrc` is never an ASAP7
+verdict). `R2G_ALLOW_UNSUPPORTED_PLATFORM=1` lets a flow experiment through; it changes none of that.
+This box (208) has no Calibre, so ASAP7 is unavailable here; 203 and 216 have it. Detail:
+`signoff-loop/references/calibre-signoff.md`. The nangate45 LVS rule is
 bundled (`tools/install_nangate45_lvs.sh`).
 
 ## Hard Rules (skill-level)
@@ -479,6 +487,7 @@ This skill's failure mode is a plausible-looking CSV with **wrong values**. Full
 | Fmax search (loose-first fastest period; place-proxy + deterioration model) | `r2g-skills/signoff-loop/references/orfs-playbook.md` ("Fmax Search") + `SKILL.md` step 5a |
 | A specific flow/signoff failure (DRC stuck, route congestion, CDL, …) | `r2g-skills/signoff-loop/references/failure-patterns.md`  |
 | What each platform CHECKS, what is official vs r2g-supplied, what counts as a pass | `r2g-skills/signoff-loop/references/signoff-contract.md` |
+| ASAP7: what the conditional platform needs, how it is configured, what its Calibre verdicts mean | `r2g-skills/signoff-loop/references/calibre-signoff.md` |
 | The FROZEN baseline parameters (period/utilization/die/PDN floor) + why each is what it is | `experiments/make_spec_table.py` (the ONE place the die is computed) |
 | The frozen SDC constants + what a pass is | `experiments/conformance_check.py`, `experiments/rerun_tally.py` |
 | The frozen dev / held-out split required by E2 | `experiments/splits/README.md` |

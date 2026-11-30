@@ -268,6 +268,10 @@ fi
 # (an expansion like ${X:+CLOCK_PORT=$X} would be parsed as a command word, not
 # an assignment); extract_timing.tcl treats an empty CLOCK_PORT as auto-detect.
 TIMING_LIBS="$LIB_FILES $ADDITIONAL_LIBS"
+# ns per STA time unit (1 except ASAP7's ps libraries): the CSV's *_ns columns are true ns.
+R2G_TIME_UNIT_NS="$(PYTHONPATH="$SKILL_DIR/scripts/extract${PYTHONPATH:+:$PYTHONPATH}" python3 -c \
+  'import sys; from techlib.profile import time_unit_ns; print(time_unit_ns(sys.argv[1]))' "$PLATFORM" 2>/dev/null || echo 1.0)"
+export R2G_TIME_UNIT_NS
 if [[ -n "$ODB" ]]; then
   ODB_FILE="$ODB" R2G_LIB_FILES="$TIMING_LIBS" OUTPUT_CSV="$LABELS_DIR/timing_features.csv" \
     CLOCK_PERIOD="$CLOCK_PERIOD" CLOCK_PORT="$CLOCK_PORT" DESIGN_NAME="$DESIGN_NAME" \

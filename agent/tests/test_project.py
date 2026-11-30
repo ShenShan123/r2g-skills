@@ -82,7 +82,10 @@ def test_period_bins():
 
 def test_unsupported_platform():
     with pytest.raises(ValueError):
-        platforms.get("asap7")
+        platforms.get("tsmc28")
+    # asap7 is KNOWN (its sizing rules are here) but CONDITIONAL: whether it may be used is
+    # availability(), never get() -- see tests/test_asap7_platform.py
+    assert platforms.get("asap7").time_scale == 1000.0 and "asap7" in platforms.CONDITIONAL
 
 
 def test_infer_top(tmp_path):

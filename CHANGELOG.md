@@ -4,6 +4,34 @@ Notable changes to the `r2g-skills` collection. Earlier history lives in the
 git log (the commit messages are the long-term record — see CLAUDE.md "When
 You Fix a Bug").
 
+## 2026-11-25 — ASAP7 becomes a conditional platform (all skills, agent, web UI)
+
+ASAP7 is supported **only on a host that has the Calibre apparatus**, and switches on by itself there:
+a Calibre executable, a reachable licence, the official ASAP7 r1p7 Calibre DRC and LVS decks
+(`CALIBRE_EXE`, `MGLS_LICENSE_FILE`, `ASAP7_CALIBRE_DRC_DECK`, `ASAP7_CALIBRE_LVS_DECK`). Nothing licensed
+is shipped. Everywhere else it is refused, with the list of what is missing. Record of the real runs:
+`docs/asap7_conditional_platform_20261125.md`; contract: `signoff-loop/references/calibre-signoff.md`.
+
+- **Probe.** `platform_capability.py`: `UNSUPPORTED_PLATFORMS` → a capability probe. Tier
+  `strict_signoff_ready` with every item present, `conditional_unavailable` otherwise (fail closed, item by
+  item). `check_env.sh` prints each item; `run_orfs.sh` exit 65 names the missing ones.
+- **Signoff.** New `scripts/flow/calibre_signoff.py` + `run_calibre_drc.sh` / `run_calibre_lvs.sh`;
+  `run_drc.sh` / `run_lvs.sh` hand ASAP7 to them, so `tools/run_signoff.sh` and `fix_signoff.sh` are graded
+  by Calibre unchanged. `extract_drc.py` / `extract_lvs.py` read the Calibre verdicts; an ASAP7 project
+  without one is never clean. The scaffold `extract_calibre_drc.py` is removed.
+- **Flow.** `run_orfs.sh` appends the frozen ASAP7 apparatus to a config that does not set it.
+  Pin access has two routes: the stock OpenROAD with the new side-safe cell LEF (default, no modified
+  tool), or a declared OpenROAD with the pin-access fix (`R2G_ASAP7_OPENROAD_EXE`) with the edge LEF.
+- **Fix loop.** The two `TECH_LEF` recipes now write `override export` (a plain export was ignored by
+  make); the V1 recipe picks the LEF of the design's pin-access route.
+- **def-graph.** ASAP7 datasets build and verify. Timing labels and `freq_Hz` are now true ns / Hz
+  on ASAP7 (the libraries are in ps; failure-patterns #73); the verifier reads the unit from the liberty.
+- **Agent / web UI.** `asap7` is a known platform; `/api/platforms` lists every platform with `available`
+  and `missing`; tools, `POST /api/jobs` and the CLI refuse an unavailable platform with the same list;
+  the picker shows ASAP7 disabled with what is missing (zh/en). New `r2g platforms`.
+- **eda-install.** `bootstrap.sh --with-asap7` / `install_asap7.sh` (opt-in, optional): builds the
+  pin-access-fix OpenROAD from a patch file the operator supplies. The default install is unchanged.
+
 ## 2026-08-01 — def-graph gains the R2G2.0 four-stage dataset (failure-patterns #60)
 
 Ingested the manually-verified `Dataset_R2G2.0(B).zip` four-stage builder as a

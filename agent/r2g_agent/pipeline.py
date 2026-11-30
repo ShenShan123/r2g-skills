@@ -33,7 +33,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import backend, diagnosis, frontend, housekeeping, knowledge, profile
+from . import backend, diagnosis, frontend, housekeeping, knowledge, platforms, profile
 from . import project as proj
 from .jobs import CANCELLED, CANCELLING, FAILED, PASSED, RUNNING, JobStore
 from .processes import stop_orphan as stop_execution
@@ -142,6 +142,19 @@ def graph_python() -> str | None:
             m = re.search(r'^export R2G_GRAPH_PYTHON="?([^"\n]+)"?', pin.read_text(), re.M)
             if m:
                 return m.group(1)
+    # A tool file may set the pin indirectly (it sources another file, or builds the path from a
+    # variable): ask the shell what the flow scripts themselves would see. Found 2026-11-25 -- an
+    # env file that `.`-included its tool list hid the pin from the text match above, and three
+    # dual-clean designs were voided as zero-check verifications.
+    for pin in pins:
+        if pin.is_file():
+            try:
+                out = subprocess.run(["bash", "-c", 'source "$1" >/dev/null 2>&1; printf %s "${R2G_GRAPH_PYTHON:-}"',
+                                      "_", str(pin)], capture_output=True, text=True, timeout=60).stdout.strip()
+            except (OSError, subprocess.SubprocessError):
+                out = ""
+            if out:
+                return out
     return None
 
 
@@ -219,6 +232,7 @@ class Pipeline:
         """sources: [{"name":..., "path":..., "top": optional}]"""
         if output not in OUTPUTS:
             raise ValueError("output must be one of %s" % ", ".join(OUTPUTS))
+        platforms.require_available(platform)    # a conditional platform (asap7) without its apparatus
         profile.merge(platform, params)          # a bad value is refused here, not per design
         designs, seen = [], set()
         for s in sources:

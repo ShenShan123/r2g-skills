@@ -118,8 +118,30 @@ def cmd_run(a) -> int:
     return 0 if (j.get("result") or {}).get("passed") else 1
 
 
+def cmd_platforms(a) -> int:
+    """Every platform and whether this host can run it; a conditional one lists what is missing."""
+    from . import platforms
+    rows = platforms.listing()
+    if a.json:
+        print(json.dumps({"platforms": rows}, ensure_ascii=False, indent=1))
+        return 0
+    for r in rows:
+        print("%-10s %-22s %s" % (r["id"], r["label"], "可用 (available)" if r["available"]
+                                  else "不可用 (not available)"))
+        if r["conditional"]:
+            print("           %s" % r["note_zh"])
+        for m in r["missing"]:
+            print("           缺少 %s (%s)%s" % (m["label_zh"] or m["label"], m["label"],
+                                             " —— " + m["configure"] if m["configure"] else ""))
+    return 0
+
+
 def cmd_params(a) -> int:
-    from . import profile
+    from . import platforms, profile
+    msg = platforms.unavailable_message(a.platform) if a.platform in platforms.PLATFORMS else None
+    if msg:
+        print("错误：", msg)
+        return 2
     d = profile.describe(a.platform)
     print("默认流程参数（%s）—— 来源：%s" % (a.platform, d["source"]))
     for k, v in d["defaults"].items():
@@ -230,13 +252,15 @@ def main(argv=None) -> int:
     r.add_argument("paths", nargs="*"); r.add_argument("--example", action="append")
     r.add_argument("--platform", default="nangate45")
     r.add_argument("--batch", metavar="DIR", help="DIR 下每个子文件夹是一个设计，一次提交")
-    r.add_argument("--output", choices=["graph", "image"], default="graph")
+    r.add_argument("--output", choices=["graph", "image", "signoff"], default="graph")
     r.add_argument("--period", type=float, help="固定时钟周期 ns（默认按单元数分档）")
     r.add_argument("--util", type=float, help="利用率，默认 0.50")
     r.add_argument("--die", type=float, help="固定 die 边长 µm（默认自动）")
     r.add_argument("--params", help="参数 JSON 文件（键见 r2g params）"); r.set_defaults(fn=cmd_run)
     pp = sub.add_parser("params", help="显示默认流程参数（经验值）及可改范围")
     pp.add_argument("--platform", default="nangate45"); pp.set_defaults(fn=cmd_params)
+    pl = sub.add_parser("platforms", help="列出工艺平台及本机是否可用（ASAP7 会列出缺少的依赖）")
+    pl.add_argument("--json", action="store_true"); pl.set_defaults(fn=cmd_platforms)
     t = sub.add_parser("status"); t.add_argument("job", nargs="?"); t.set_defaults(fn=cmd_status)
     u = sub.add_parser("ui", help="启动本地网页界面")
     u.add_argument("--port", type=int); u.add_argument("--host"); u.set_defaults(fn=cmd_ui)

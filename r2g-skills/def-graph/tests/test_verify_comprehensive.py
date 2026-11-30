@@ -106,7 +106,8 @@ def _make_features_labels(tmp_path):
          "die_height", "core_area", "dbu_unit", "PLACE_DENSITY", "CORE_UTILIZATION",
          "ABC_AREA", "C_total", "tracks_per_layer", "V_nom", "freq_Hz", "tracks_detail"],
         # C_total = Σground(30) + 2*Σcoupling(5) = 40 (symmetric-SPEF convention)
-        [[DZ, 2, 2, 1, 1.5, 10, 10, 100, 2000, 0.6, 40, 0, 40.0, 1, 1.1, 1000000, "m1:1"]])
+        # freq_Hz = 1e9 / 2.0 ns, the period the timing rows below were built with
+        [[DZ, 2, 2, 1, 1.5, 10, 10, 100, 2000, 0.6, 40, 0, 40.0, 1, 1.1, 500000000, "m1:1"]])
     _wr(lab / "wirelength.csv", ["Design", "Net", "NetType", "WireLength_um", "label", "mask_wl"],
         [[DZ, "n0", "SIGNAL", 5.0, math.log1p(5.0), "true"],
          [DZ, "n1", "SIGNAL", 5.0, math.log1p(5.0), "true"]])
@@ -361,6 +362,44 @@ def test_signoff_timing_transform_violation(mini, monkeypatch, tmp_path):
                  mini["tensors"])
     assert ("signoff.timing Path_Delay==clk_period-slack (6_final.sdc) & label==log1p"
             in fails)
+
+
+FREQ_CHECK = "signoff.timing metadata freq_Hz is Hz for the clk period in ns (liberty time unit; within 30x)"
+TIMING_CHECK = "signoff.timing Path_Delay==clk_period-slack (6_final.sdc) & label==log1p"
+
+
+def test_signoff_freq_unit_clean_and_1000x_off(mini, monkeypatch):
+    """#73: a ps library read as ns leaves freq_Hz exactly 1000x too low. Clean passes; that fails;
+    an Fmax-search-sized difference between the two SDCs (a few x) is not a unit error."""
+    _write_signoff_stubs(mini["tmp"], period=2.0)
+    monkeypatch.setattr(vgd, "resolve_platform_files", lambda case: {})
+    args = (vgd.signoff_report_checks, mini["tmp"], DZ, mini["feat"], mini["lab"], mini["tensors"])
+    assert FREQ_CHECK not in _run(*args)
+    p = os.path.join(mini["feat"], "metadata.csv")
+    text = open(p).read()
+    open(p, "w").write(text.replace("500000000", "500000"))          # MHz for a GHz clock
+    assert FREQ_CHECK in _run(*args)
+    open(p, "w").write(text.replace("500000000", "125000000"))        # 4x: a retimed constraint
+    assert FREQ_CHECK not in _run(*args)
+
+
+def test_signoff_timing_uses_the_liberty_time_unit(mini, monkeypatch, tmp_path):
+    """ASAP7: the SDC says 2000 (ps), the label CSV says 2.0 - slack (ns). The verifier reads the unit
+    from the raw liberty, so that is consistent -- and an unscaled (ps) label CSV would not be."""
+    lib = tmp_path / "ps.lib"
+    lib.write_text('library (x) {\n  time_unit : "1ps";\n  capacitive_load_unit (1, ff);\n}\n')
+    assert vgd._liberty_time_unit_ns([str(lib)]) == pytest.approx(1e-3)
+    ns = tmp_path / "ns.lib"
+    ns.write_text('library (x) {\n  time_unit : "1ns" ;\n}\n')
+    assert vgd._liberty_time_unit_ns([str(ns)]) == 1.0 and vgd._liberty_time_unit_ns([]) == 1.0
+    _write_signoff_stubs(mini["tmp"], period=2000.0)                  # the SDC in ps
+    args = (vgd.signoff_report_checks, mini["tmp"], DZ, mini["feat"], mini["lab"], mini["tensors"])
+    monkeypatch.setattr(vgd, "resolve_platform_files", lambda case: {"LIB_FILES": str(lib)})
+    fails = _run(*args)
+    assert TIMING_CHECK not in fails and FREQ_CHECK not in fails
+    monkeypatch.setattr(vgd, "resolve_platform_files", lambda case: {"LIB_FILES": str(ns)})
+    fails = _run(*args)                                               # same files read as ns: both wrong
+    assert TIMING_CHECK in fails and FREQ_CHECK in fails
 
 
 def test_signoff_ctotal_bound_violation(mini, monkeypatch):

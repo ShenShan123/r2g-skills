@@ -168,6 +168,8 @@ export const EN: Record<string, string> = {
   "清除": "Clear", "顶层模块名（可不填，自动识别）": "Top module name (optional, auto-detected)",
   "没有现成的 RTL？先用示例试试：": "No RTL at hand? Try an example:",
   "选择工艺平台": "Choose a process platform", "工艺平台": "Process platform",
+  "本机不可用": "Not available on this host",
+  "缺少以下依赖，配齐后自动启用：": "Missing on this host (enabled automatically once all are present):",
   "选择数据集类型": "Choose a dataset type", "流程参数": "Flow parameters", "提交中…": "Submitting…",
   "开始处理 {n} 个设计": "Process {n:design}", "（自定义参数）": " (custom parameters)",
   "先在第 1 步选择设计": "Choose designs in step 1 first",

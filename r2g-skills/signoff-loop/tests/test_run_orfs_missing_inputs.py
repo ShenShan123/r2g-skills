@@ -96,25 +96,41 @@ def test_multi_file_verilog_list_checks_every_entry(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# unsupported platform: refuse BEFORE any ORFS work                           #
+# conditional platform without its apparatus: refuse BEFORE any ORFS work     #
 # --------------------------------------------------------------------------- #
 UNSUPPORTED_RC = 65
 
 
+_ASAP7_VARS = ("CALIBRE_EXE", "MGC_HOME", "CALIBRE_HOME", "MGLS_LICENSE_FILE", "SALT_LICENSE_SERVER",
+               "LM_LICENSE_FILE", "ASAP7_CALIBRE_DRC_DECK", "ASAP7_CALIBRE_LVS_DECK", "ASAP7_PDK_DIR",
+               "R2G_ASAP7_OPENROAD_EXE", "CALIBRE_DRC_RULES")
+
+
 def test_unsupported_platform_is_refused_before_orfs_runs(tmp_path):
-    """asap7 is out of scope in this version — the flow must not start at all."""
+    """asap7 without the Calibre apparatus — the flow must not start at all, and the
+    refusal must name what is missing."""
     proj = _project(tmp_path, str(tmp_path / "proj" / "rtl" / "widget.v"))
     env = dict(os.environ)
     env["R2G_SKIP_WORKSPACE_LOCK"] = "1"
+    env["R2G_IGNORE_ENV_LOCAL"] = "1"
     env.pop("R2G_ALLOW_UNSUPPORTED_PLATFORM", None)
+    env.pop("R2G_ENV_FILE", None)
+    for k in _ASAP7_VARS:
+        env.pop(k, None)
     r = subprocess.run(["bash", str(RUN_ORFS), str(proj), "asap7"],
                        cwd=REPO, env=env, capture_output=True, text=True, timeout=120)
     assert r.returncode == UNSUPPORTED_RC, (
         f"expected {UNSUPPORTED_RC}, got {r.returncode}: {r.stderr[-800:]}")
-    assert "NOT SUPPORTED" in r.stderr
+    assert "NOT AVAILABLE" in r.stderr
+    for item in ("Calibre executable", "Calibre licence", "official ASAP7 Calibre DRC deck",
+                 "official ASAP7 Calibre LVS deck"):
+        assert item in r.stderr, item
     # the operator must be told what to do instead, not just what is refused
+    assert "check_env.sh --platform asap7" in r.stderr
     assert "setup_rtl_designs.py" in r.stderr
     assert "R2G_ALLOW_UNSUPPORTED_PLATFORM=1" in r.stderr
+    # nothing was appended to the project's config: the gate fires before any edit
+    assert "r2g-asap7-apparatus" not in (proj / "constraints" / "config.mk").read_text()
 
 
 def test_supported_platform_passes_the_scope_gate(tmp_path):

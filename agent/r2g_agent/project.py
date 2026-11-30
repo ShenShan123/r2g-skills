@@ -340,10 +340,15 @@ def _write_config(project: Path, meta: dict, sizing: dict | None) -> None:
         lines.append("export CORE_UTILIZATION = %d" % round(prof["utilization"] * 100))
         period = prof.get("period_ns") or p.sizing_period_ns
     (project / "constraints" / "config.mk").write_text("\n".join(lines) + "\n")
+    # The SDC is written in the liberty's time unit (ASAP7: ps); every stored number stays true ns.
+    # Unscaled platforms get the exact text they always got.
+    hold = prof["hold_uncertainty_ns"]
+    if p.time_scale != 1.0:
+        period, hold = "%g" % (float(period) * p.time_scale), hold * p.time_scale
     (project / "constraints" / "constraint.sdc").write_text(
         SDC_TEMPLATE.format(top=meta["top"], ports=CLOCK_PORTS, period=period,
                             unc="%g" % (prof["setup_uncertainty_pct"] / 100.0),
-                            hold="%g" % prof["hold_uncertainty_ns"], io="%g" % (prof["io_pct"] / 100.0)))
+                            hold="%g" % hold, io="%g" % (prof["io_pct"] / 100.0)))
 
 
 _NUM = r"[\d.]+(?:[eE][+-]?\d+)?"

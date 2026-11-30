@@ -53,12 +53,13 @@ on a deck-less platform would mislabel every clean design.
 | ihp-sg13g2     | Yes (KLayout)  | **No deck**⁴     | Yes | GDS + DRC clean + `lvs=skipped` + RCX |
 | **gf180**      | **No deck**⁴   | **No deck**⁴     | No⁴ | GDS only — signs off NOTHING; see ⁴ |
 
-¹ **`asap7` is NOT SUPPORTED in this version** — `run_orfs.sh` refuses it with exit 65 and the
-capability probe reports tier `unsupported`. It could never reach a clean verdict (community deck
-has an irreducible false-violation floor, no LVS deck, Calibre not installed), so it could never
-promote a recipe. Do NOT open an asap7 round; re-target with `setup_rtl_designs.py --platform
-sky130hd --force`. The historical asap7 notes in failure-patterns.md are kept as the record of WHY
-(chasing an asap7 clean caused the 2026-06-30/07-01 fabricated-clean bug).
+¹ **`asap7` is a CONDITIONAL platform** — it runs only on a host with the Calibre apparatus (Calibre,
+a reachable licence, the official r1p7 DRC/LVS decks); elsewhere `run_orfs.sh` refuses it with exit 65
+naming what is missing, and the capability probe reports tier `conditional_unavailable`. Check with
+`check_env.sh --platform asap7`. Do NOT open an asap7 round on a host where that check fails; re-target
+with `setup_rtl_designs.py --platform sky130hd --force`. Without Calibre an asap7 check reads `skipped`,
+never clean (chasing an asap7 clean on the open deck caused the 2026-06-30/07-01 fabricated-clean bug —
+the historical notes in failure-patterns.md are kept as the record of WHY).
 
 ² **sky130 DRC gate = KLayout, not Magic** (2026-07-02, cd33f62+00351d8). Full-chip Magic reports ~4777
 std-cell-internal artifacts on a KLayout-clean design → never the gate; it runs as a non-fatal advisory
@@ -265,7 +266,7 @@ linkage, `L1/L2/L3` per-move, `K3` per-platform stall). Each below is a *lead* �
 - **sky130 `lvs=fail`** — check the *tool* first (KLayout-on-sky130 = 100% false-fail) and the match-then-writer-crash class; read the netgen **Final result** line, not intermediate "match uniquely" lines (2026-07-03).
 - **sky130hs DRC `no_count_report` with `exit_code=0` across a wave** — a *phantom symptom generator*, infra absence not design failure (#32): ORFS's "DRC not supported" echo. Verify `run_drc.sh` resolved the sibling `sky130hd.lydrc` (a missing sibling deck WARNs loudly + keeps the loud no_count_report path, never a silent skip). Pre-fix waves burned `recheck_unparsed → catalog_exhausted` escalations on violations that never existed — requeue those, don't chase them.
 - **sky130hs `lvs=fail` `top_pin_mismatch` with `mismatch_count=null` across the board** — the `.lyt` lefdef regression dropped ALL DEF geometry from the GDS (#33): `python3 tools/patch_sky130hs_lyt.py --check` (exit 2 = unpatched — re-patch, re-merge, re-LVS). The portless-SPICE guard must file `status:"error"`, never teach the learner a design `mismatch`.
-- **Fabricated `clean` from STALE artifacts** (2026-06-30/07-01, worst mode) — `honesty.py` does NOT catch it. Guarded by mtime freshness → `stale` (fail-closed). Invariant: `SELECT COUNT(*) FROM runs WHERE drc_status='stale' OR lvs_status='stale'` MUST be 0; spot-check a clean's `6_drc_count.rpt`/`6_lvs.lvsdb` is NEWER than its `*_run.log`. On asap7, ANY `drc/lvs_status='clean'` is an ALARM by construction (MUST be 0).
+- **Fabricated `clean` from STALE artifacts** (2026-06-30/07-01, worst mode) — `honesty.py` does NOT catch it. Guarded by mtime freshness → `stale` (fail-closed). Invariant: `SELECT COUNT(*) FROM runs WHERE drc_status='stale' OR lvs_status='stale'` MUST be 0; spot-check a clean's `6_drc_count.rpt`/`6_lvs.lvsdb` is NEWER than its `*_run.log`. On asap7, a `clean` whose report does not carry `engine: "calibre"` (DRC) / `tool: "calibre"` (LVS) is an ALARM by construction: only Calibre with the official decks can clear ASAP7.
 - **Fabricated `clean` with NO reports — the LEDGER lies while both DBs stay green** (2026-07-02, bug #7). Run **every tick**: `tools/check_ledger_signoff_backed.py --platform "$PLATFORM"` (non-zero on any fabrication; buckets `backed`/`fabricated`=ALARM/`not_ingested`=WARN→`reconcile_sky130_campaign.py --apply`). Don't hand-roll the join (the old `LIKE '%basename'` cried wolf on ~197/593 + masked ~500 real gaps).
 - **GHOST A/B arms** — `*_arm_incomplete` escalations for arm dirs a prior wipe removed (2026-07-03, bug #8). `ls design_cases/ | grep _ab` vs the ledger's `ab_arm` entries. Fixed: Tier-1 `isdir` filter + subject-less arms escalate `unvalidatable_insufficient_subjects`.
 - **`route_relief` cleared route but DRC comes back `stuck`** — big-die scan pattern (die inflated past the deck's 7200s scan bound → honest `stuck`, not a fabrication/hang). Die-size-dependent.

@@ -21,8 +21,8 @@ metadata:
     - Core skill operations are file-based and safe
     - Backend runs invoke make inside ORFS and may take several minutes
     - Default platform is sky130hd; change PLATFORM in config.mk for other PDKs
-    - asap7 is NOT SUPPORTED in this version — run_orfs.sh refuses it (exit 65)
-    - DRC uses KLayout (all platforms) or Magic (sky130 only); LVS uses KLayout or Netgen (sky130 only)
+    - asap7 is CONDITIONAL — on only where Calibre, a licence and the official ASAP7 decks are found; otherwise run_orfs.sh refuses it (exit 65)
+    - DRC uses KLayout or Magic (sky130 only); LVS uses KLayout or Netgen (sky130, gf180); asap7 DRC/LVS are Calibre only
     - RCX uses OpenRCX via OpenROAD
     - LVS/DRC gracefully skip when rules are absent for a platform
 ---
@@ -75,14 +75,33 @@ cp references/env.local.sh.template references/env.local.sh
 
 `nangate45`, `sky130hd`, `sky130hs`, `gf180`, `ihp-sg13g2` (default: `sky130hd`).
 
-**`asap7` is NOT SUPPORTED in this version.** `run_orfs.sh` refuses it before any ORFS work
-with exit 65, and `platform_capability.py` reports tier `unsupported` regardless of what is
-installed. The reason is that it cannot reach an honest clean verdict: the community KLayout
-deck carries an irreducible false-violation floor (min ~8 on a geometrically clean design),
-there is no LVS deck at all, and the authoritative Calibre deck is not installed here. A
-platform that can never read clean can never promote a recipe, so it yields only failure
-evidence the learning loop cannot close on. Deliberate experimentation:
-`R2G_ALLOW_UNSUPPORTED_PLATFORM=1` — results are NOT sign-off quality.
+**`asap7` is a CONDITIONAL platform** (2026-11-25). An ASAP7 pass means something only under
+the official Calibre r1p7 DRC/LVS decks, which are licensed and encrypted and are **never shipped
+with r2g** (nor is a Calibre licence). So ASAP7 switches on by itself on a host that has all of:
+
+| Needed | Configure (env, `$R2G_ENV_FILE`, or `references/env.local.sh`) |
+|---|---|
+| Calibre executable | `CALIBRE_EXE` (or `MGC_HOME`, or `calibre` on `PATH`) |
+| Calibre licence, reachable | `MGLS_LICENSE_FILE` (or `SALT_LICENSE_SERVER` / `LM_LICENSE_FILE`) |
+| Official ASAP7 Calibre DRC deck | `ASAP7_CALIBRE_DRC_DECK` |
+| Official ASAP7 Calibre LVS deck | `ASAP7_CALIBRE_LVS_DECK` |
+
+
+(plus the pinned OpenROAD, KLayout and the ORFS `asap7` platform directory, which a normal install
+has). Pin access: by default the stock OpenROAD routes ASAP7 with the side-safe cell LEF; declaring
+`R2G_ASAP7_OPENROAD_EXE` (a build with the pin-access fix, used for ASAP7 only) selects the edge
+pin-window LEF instead — see `references/calibre-signoff.md` "Pin access". There is no
+flag to set: `platform_capability.py` probes the items, and `check_env.sh --platform asap7`
+prints each one as `ok` or `MISS` with how to configure it. With **any** item missing the tier
+is `conditional_unavailable`, `run_orfs.sh` refuses before any ORFS work (exit 65) naming what
+is missing, and the agent and web UI show the platform as unavailable with the same list.
+With everything present the tier is `strict_signoff_ready`: `run_orfs.sh` runs the flow with the
+frozen ASAP7 apparatus (`assets/platforms/asap7/`), `run_drc.sh` /
+`run_lvs.sh` hand over to `run_calibre_drc.sh` / `run_calibre_lvs.sh`, and `fix_signoff.sh`
+offers the four ASAP7 recipes. The open KLayout `asap7.lydrc` is never what an ASAP7 verdict is
+read from, and without Calibre every ASAP7 check reads `skipped` — **a skipped checker is not a
+pass**. `R2G_ALLOW_UNSUPPORTED_PLATFORM=1` lets a deliberate *flow* experiment through the gate;
+it does not change any of that. Detail: `references/calibre-signoff.md`.
 
 ## Workflow
 
@@ -365,7 +384,7 @@ probe reports, and re-run that test.
 | sky130hs | strict_signoff_ready | Yes¹ | Yes | Yes | Yes² | Yes |
 | gf180 | strict_signoff_ready³ | Yes³ | No | No | Yes³ | Yes³ |
 | ihp-sg13g2 | research_ready⁴ | Yes | No | No | No | Yes |
-| asap7 | unsupported⁵ | No | No | No | No | No |
+| asap7 | conditional⁵ | No | No | No | No | Yes |
 
 ¹ sky130hs has no ORFS-shipped DRC deck; `run_drc.sh` deliberately reuses the sibling
 `sky130hd.lydrc` (pure sky130A tech-layer rules, no hd-specific content) via
@@ -387,9 +406,12 @@ local capability tier; older unprovisioned installations do not gain these check
 merely by updating the code.
 ⁴ ihp-sg13g2 ships `lvs/sg13g2.lvs` + `run_lvs.py`, not a KLayout `.lylvs` deck, so the
 KLayout LVS path resolves nothing; DRC/antenna/RCX are all real.
-⁵ asap7 is refused by `run_orfs.sh` (exit 65) and probes `unsupported` regardless of what
-is installed — see CLAUDE.md "Toolchain". Override for experiments only via
-`R2G_ALLOW_UNSUPPORTED_PLATFORM=1`.
+⁵ **asap7 is conditional**: DRC and LVS are Calibre with the official r1p7 decks — none of the
+open checkers in this table is ever an ASAP7 verdict, which is why those cells say No. The probe
+reports `strict_signoff_ready` on a host with the whole Calibre apparatus and
+`conditional_unavailable` (refused, exit 65) otherwise; see "Available platforms" above and
+`references/calibre-signoff.md`. RCX is OpenRCX with the platform's rules (Calibre xACT is not
+used). `R2G_ALLOW_UNSUPPORTED_PLATFORM=1` only lets the flow run; signoff still reads `skipped`.
 
 ### 7. Treat Artifacts as Source of Truth
 

@@ -2189,6 +2189,23 @@ def _find_backend_file(case, *relnames):
     return None
 
 
+def _liberty_time_unit_ns(lib_paths):
+    """ns per liberty time unit, read from the raw `time_unit : "1ps";` of the first
+    library that states one (independent of techlib.profile's per-platform table).
+    1.0 when no library states a unit."""
+    scale = {"s": 1e9, "ms": 1e6, "us": 1e3, "ns": 1.0, "ps": 1e-3, "fs": 1e-6}
+    for path in lib_paths:
+        if not path or not os.path.isfile(path):
+            continue
+        opener = __import__("gzip").open if path.endswith(".gz") else open
+        with opener(path, "rt", errors="ignore") as fh:
+            head = fh.read(200000)
+        m = re.search(r'\btime_unit\s*:\s*"?\s*([\d.eE+-]+)\s*([a-zA-Z]+)\s*"?', head)
+        if m and m.group(2).lower() in scale:
+            return float(m.group(1)) * scale[m.group(2).lower()]
+    return 1.0
+
+
 def _sdc_clock_period(case):
     # Prefer 6_final.sdc across ALL runs before falling back to updated_clks.sdc.
     # _find_backend_file is newest-run-major, so a newer INCOMPLETE run that holds
@@ -2351,6 +2368,10 @@ def signoff_report_checks(case, design, feat, labs, tensors):
 
     # --- timing LABEL <-> SDC clock-period constraint (exact transform) --------
     period = _sdc_clock_period(case)
+    # the SDC is in the liberty's time unit, the label CSV in ns (ASAP7: ps -> ns)
+    _tu = _liberty_time_unit_ns((plat.get("LIB_FILES", "") + " " + plat.get("ADDITIONAL_LIBS", "")).split())
+    if period:
+        period *= _tu
     tdf = _read_design_csv(labs, "timing_features.csv", design)
     if period and tdf is not None and len(tdf):
         bad = off_bad = chk = 0
@@ -2373,6 +2394,21 @@ def signoff_report_checks(case, design, feat, labs, tensors):
         check("signoff.timing Path_Delay==clk_period-slack (6_final.sdc) & label==log1p",
               bad == 0 and off_bad == 0 and chk > 0,
               f"bad={bad} off_bad={off_bad} inpath={chk} period={period}")
+        # freq_Hz must be a frequency in Hz for a clock of this period in ns. The two are read
+        # from different SDCs (the feature: the project's constraint.sdc; here: the run's
+        # 6_final.sdc), which an Fmax search may leave a few x apart -- so this is a UNIT check,
+        # not an identity: a liberty in ps read as ns is off by exactly 1000x (#73).
+        _mdf = _read_design_csv(feat, "metadata.csv", design)
+        if _mdf is not None and len(_mdf) and "freq_Hz" in _mdf.columns:
+            try:
+                _f = float(_mdf.iloc[0]["freq_Hz"])
+            except (ValueError, TypeError):
+                _f = 0.0
+            if _f > 0:
+                _ratio = _f * period / 1e9
+                check("signoff.timing metadata freq_Hz is Hz for the clk period in ns (liberty time unit; within 30x)",
+                      1.0 / 30.0 <= _ratio <= 30.0,
+                      f"freq_Hz={_f} period_ns={period} time_unit_ns={_tu} freq*period/1e9={_ratio:.4g}")
 
     # --- C_total feature bounded by RC labels (SPEF ground/coupling) ----------
     mdf = _read_design_csv(feat, "metadata.csv", design)

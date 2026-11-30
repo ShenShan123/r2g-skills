@@ -13,6 +13,7 @@ from collections import defaultdict
 from case_paths import resolve_case_paths
 from techlib.def_parse import parse_units
 from techlib.liberty import load_liberty_db
+from techlib.profile import time_unit_ns
 
 
 def _strip_inline_comment(s):
@@ -229,6 +230,10 @@ def main():
     freq_hz = sys.argv[idx + 4] if len(sys.argv) > (idx + 4) else "0"
     if freq_hz == "0":
         period_ns = parse_sdc_period_ns(sdc_path)
+        # the SDC is in the liberty's time unit (ASAP7: ps); freq_Hz needs true ns
+        unit = time_unit_ns(ctx.get("platform") or config_vals.get("PLATFORM", ""))
+        if period_ns and unit != 1.0:
+            period_ns *= unit
         if period_ns and period_ns > 0:
             freq_hz = str(int(round(1e9 / period_ns)))
 

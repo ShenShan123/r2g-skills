@@ -55,11 +55,17 @@ def replay_map() -> dict:
 
 
 def replay_platforms() -> list:
-    """Process platforms the tool schemas offer: the supported ones, plus (replay only) any platform a
-    recorded job in R2G_REPLAY_MAP ran on (asap7's recipe stage is replayed from recorded runs; R2G's
-    own flow does not run it)."""
+    """Process platforms the tool schemas offer: the known ones, plus (replay only) any platform a
+    recorded job in R2G_REPLAY_MAP ran on. A conditional platform (asap7) is in the schema on every
+    host; a tool called with it on a host without its apparatus refuses with the missing items."""
     extra = sorted({r.get("platform") for r in replay_map().values()} - set(platforms.PLATFORMS) - {None})
     return list(platforms.PLATFORMS) + extra
+
+
+def _replay_only(platform: str) -> bool:
+    """Replay answers for a platform recorded in R2G_REPLAY_MAP that this host cannot run itself."""
+    return (platform in {r.get("platform") for r in replay_map().values()}
+            and not platforms.availability(platform)["available"])
 
 
 def replay_log(rec: dict) -> None:
@@ -172,6 +178,12 @@ def start_job(designs: list, platform: str = "nangate45", output: str = "graph",
             return {"error": "each design needs 'example' or 'path'"}
     if not sources:
         return {"error": "no designs given"}
+    if not replay_map():
+        try:
+            platforms.require_available(platform)
+        except ValueError as e:
+            return {"error": str(e), "missing": platforms.availability(platform)["missing"]
+                    if platform in platforms.PLATFORMS else []}
     if replay_map():
         # a recorded job is found by design name, or by its source directory's name (the measurement copies each
         # design to inputs/<name>): a model that picks its own design name would get a real job in a live run
@@ -204,11 +216,12 @@ def start_job(designs: list, platform: str = "nangate45", output: str = "graph",
       "when the user wants their own (e.g. a fixed clock period).",
       _obj({"platform": {"type": "string", "enum": replay_platforms()}}))
 def flow_params(platform: str = "nangate45") -> dict:
-    if platform not in platforms.PLATFORMS and platform in replay_platforms():
+    if _replay_only(platform):
         replay_log({"event": "flow_params_replay_platform", "platform": platform})
         return {"platform": platform, "defaults": None,
                 "note": "replay: this platform's recorded jobs ran with its frozen baseline parameters; start_job uses them"}
     from . import profile
+    platforms.require_available(platform)       # ValueError naming what is missing
     return profile.describe(platform)
 
 
@@ -244,6 +257,10 @@ def start_batch(path: str, output: str = "graph", platform: str = "nangate45", t
     src = batch.sources(r)
     if not src:
         return {"error": "no design with a decidable top module under %s" % path}
+    try:
+        platforms.require_available(platform)
+    except ValueError as e:
+        return {"error": str(e)}
     try:
         jid = RT.pipeline.submit(src, platform=platform, output=output, params=params,
                                  session_id=CURRENT_SESSION.get(),
@@ -529,7 +546,7 @@ def dataset_info(job_id: str) -> dict:
 @tool("Check that the EDA toolchain needed for the platform is installed and working.",
       _obj({"platform": {"type": "string"}}))
 def check_environment(platform: str = "nangate45") -> dict:
-    if platform not in platforms.PLATFORMS and platform in replay_platforms():
+    if _replay_only(platform):
         # replay: the recorded jobs ran on that platform's own apparatus, which this host's check_env.sh does not cover
         replay_log({"event": "check_environment_replay_platform", "platform": platform})
         return {"ok": True, "platform": platform, "replay": True,
@@ -539,8 +556,14 @@ def check_environment(platform: str = "nangate45") -> dict:
     r = subprocess.run(["bash", str(signoff_scripts() / "flow" / "check_env.sh"), "--platform", platform],
                        cwd=repo_root(), capture_output=True, text=True, timeout=300)
     lines = [l for l in r.stdout.splitlines() if l.strip()]
-    # the verdict for the platform asked about; check_env.sh's exit code also counts
-    # platforms nobody asked for (asap7 is unsupported by design)
+    # the verdict for the platform asked about (check_env.sh's exit code also counts other things)
     ready = bool(re.search(r"^%s\s+STRICT-READY" % re.escape(platform), r.stdout, re.M))
-    return {"ok": ready, "platform": platform, "check_env_rc": r.returncode,
-            "summary": "\n".join(lines[-25:]), "knowledge": knowledge.summary()}
+    out = {"ok": ready, "platform": platform, "check_env_rc": r.returncode,
+           "summary": "\n".join(lines[-25:]), "knowledge": knowledge.summary()}
+    if platform in platforms.CONDITIONAL:
+        # a conditional platform is on exactly when its apparatus is complete: say what is missing
+        av = platforms.availability(platform, refresh=True)
+        out.update(ok=ready and av["available"], available=av["available"], missing=av["missing"])
+        if not av["available"]:
+            out["error"] = platforms.unavailable_message(platform, av)
+    return out

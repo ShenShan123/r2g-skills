@@ -310,7 +310,9 @@ def job_events(jid: str, after: int = 0, tail: int = 0):
 
 @app.get("/api/platforms")
 def available_platforms():
-    return {"platforms": [{"id": name, "label": platforms.LABELS[name]} for name in platforms.PLATFORMS]}
+    """Every platform with `available` and `missing`: a conditional platform (asap7) is listed even
+    when this host cannot run it, so the picker can say what is missing instead of hiding it."""
+    return {"platforms": platforms.listing()}
 
 
 @app.get("/api/params")
