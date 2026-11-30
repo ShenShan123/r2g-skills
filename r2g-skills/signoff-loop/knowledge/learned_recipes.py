@@ -253,7 +253,9 @@ _STAGE_RULES = [
     ("floorplan", re.compile(r"^(CORE_|DIE_|PDN_TCL|TAPCELL_TCL|IO_PLACER|PLACE_PINS|FLOORPLAN|.*_FLOORPLAN_TCL|MACRO_|IO_CONSTRAINTS)")),
     ("place", re.compile(r"^(PLACE_|GPL_|.*_GLOBAL_PLACE_TCL|.*_DETAIL_PLACE_TCL|.*_RESIZE_TCL|CELL_PAD|SKIP_GATE_CLONING|EARLY_SIZING)")),
     ("cts", re.compile(r"^(CTS_|.*_CTS_TCL|HOLD_|SETUP_|SKIP_CTS)")),
-    ("route", re.compile(r"^(ROUTING_|GRT_|DRT_|.*_GLOBAL_ROUTE_TCL|.*_DETAIL_ROUTE_TCL|SKIP_ANTENNA|MIN_ROUTING|MAX_ROUTING|DETAILED_ROUTE|GLOBAL_ROUTE)")),
+    # FILL_CELLS is consumed by ORFS's 5_3_fillcell step (inside the route stage), so a finish-only rerun would keep
+    # the old fillers and test nothing (found 2026-11-28, ASAP7 Sec. 4.3.2: the validated FILL_CELLS recipe).
+    ("route", re.compile(r"^(ROUTING_|GRT_|DRT_|.*_GLOBAL_ROUTE_TCL|.*_DETAIL_ROUTE_TCL|SKIP_ANTENNA|MIN_ROUTING|MAX_ROUTING|DETAILED_ROUTE|GLOBAL_ROUTE|FILL_CELLS$)")),
     ("finish", re.compile(r"^(.*_FINAL_REPORT_TCL|.*_DENSITY_FILL_TCL|FILL_|RECOVER_POWER|SKIP_REPORT_METRICS)")),
 ]
 
