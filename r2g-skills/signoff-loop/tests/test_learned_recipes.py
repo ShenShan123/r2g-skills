@@ -164,6 +164,39 @@ def test_inject_only_when_no_live_strategy_and_after_builtins(tmp_path):
     assert plan["strategies"] == []
 
 
+def test_no_verdict_no_offer(tmp_path):
+    """A checker that timed out shares only the missing class with a finished report: nothing is offered
+    (ASAP7 2026-11-28: one recipe offered at 31 DRC timeouts, none repaired)."""
+    c = _db(tmp_path); rec = lr.distill(_attempt())["recipe"]
+    lr.record(c, rec, "gf180_C1", "repoA", {}); lr.record(c, rec, "gf180_C2", "repoB", {})
+    proj = tmp_path / "proj"; proj.mkdir()
+    kw = dict(platform="gf180", sid=rec["symptom_id"], conn=c, live_pick=lambda p: None)
+    for status in lr.NO_VERDICT:
+        plan = lr.inject({"strategies": []}, proj, report_status=status, **kw)
+        assert plan["strategies"] == [] and status in plan["learned_withheld"]
+        assert not (proj / "hooks").exists()                               # nothing materialized either
+    for status in ("fail", "mismatch", None):                              # a verdict (or a caller that passes none)
+        plan = lr.inject({"strategies": []}, proj, report_status=status, **kw)
+        assert [s["id"] for s in plan["strategies"]] == ["learned:" + rec["recipe_id"]]
+
+
+def test_cli_withholds_learned_recipe_on_a_drc_timeout(tmp_path):
+    drc = {"status": "timeout", "total_violations": None, "categories": {}}
+    p = tmp_path / "proj"; (p / "reports").mkdir(parents=True); (p / "constraints").mkdir()
+    (p / "reports" / "drc.json").write_text(json.dumps(drc))
+    (p / "constraints" / "config.mk").write_text("export DESIGN_NAME = t\nexport PLATFORM = nangate45\n")
+    sig = symptom.canonical_signature("drc", None, symptom.predicates_for("drc", drc))
+    rec = lr.distill(_attempt(platform="nangate45", symptom=(sig, symptom.symptom_id(sig)),
+                              delta={"edits": {"FILL_CELLS": "FILLCELL_X1"}, "assets": {}, "rejected": [],
+                                     "ignored": {}}))["recipe"]
+    c = sqlite3.connect(tmp_path / "k.sqlite"); lr.record(c, rec, "nangate45_C1", "repoA", {})
+    lr.record(c, rec, "nangate45_C2", "repoB", {}); c.close()
+    env = {**os.environ, "R2G_KNOWLEDGE_DB": str(tmp_path / "k.sqlite")}
+    out = subprocess.run([sys.executable, str(MOD), str(p), "--check", "drc"],
+                         capture_output=True, text=True, env=env).stdout
+    assert "learned:" + rec["recipe_id"] not in out and "learned_withheld" in out
+
+
 # ---------------------------------------------------------------- end to end through the R2G CLI
 def test_cli_next_then_apply_reuses_learned_recipe(tmp_path):
     """R2G stops on an LVS symptom it has no strategy for (symmetric-matcher residual on nangate45);

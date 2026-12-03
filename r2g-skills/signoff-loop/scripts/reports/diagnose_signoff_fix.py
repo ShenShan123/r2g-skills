@@ -1193,7 +1193,8 @@ def _live_auto_strategy(plan: dict, rank_first: str | None = None) -> dict | Non
     return None
 
 
-def _inject_learned_recipes(plan: dict, proj, *, platform: str, sid: str | None, exclude=()) -> dict:
+def _inject_learned_recipes(plan: dict, proj, *, platform: str, sid: str | None, exclude=(),
+                            report_status: str | None = None) -> dict:
     """Learned-recipe reuse (knowledge/learned_recipes.py, 2026-11-08): when R2G has NO live
     strategy left for this symptom -- the point where a run would stop and escalate to the LLM
     fallback -- offer the recipes earlier fallbacks distilled for the same (symptom, platform) as
@@ -1214,7 +1215,7 @@ def _inject_learned_recipes(plan: dict, proj, *, platform: str, sid: str | None,
         try:
             learned_recipes.inject(plan, proj, platform=platform, sid=sid, conn=conn,
                                    exclude=exclude, live_pick=_live_auto_strategy,
-                                   policy_failure=_policy_failure)
+                                   policy_failure=_policy_failure, report_status=report_status)
         finally:
             conn.close()
     except Exception as exc:  # noqa: BLE001
@@ -2501,7 +2502,9 @@ def main(argv=None) -> int:
         "platform": plat,
     }
     _prioritize_geometric_pin_strategy(plan)
-    _inject_learned_recipes(plan, proj, platform=plat, sid=_sid, exclude=exclude)
+    # a learned recipe is matched to a symptom read from a FINISHED report; a timed-out / skipped checker has none
+    _inject_learned_recipes(plan, proj, platform=plat, sid=_sid, exclude=exclude,
+                            report_status=({"drc": drc, "lvs": lvs}.get(args.check) or {}).get("status"))
 
     if args.rank_first:
         head = [s for s in plan["strategies"] if s["id"] == args.rank_first]

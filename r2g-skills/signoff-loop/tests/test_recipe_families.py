@@ -141,3 +141,18 @@ def test_cli_writes_families_and_plan(tmp_path, capsys):
     res = json.loads((tmp_path / "f.json").read_text())
     assert res["distinct_recipes"] == 2 and len(res["families"]) == 1 and len(res["validation_plan"]) == 1
     assert "2 distinct recipes -> 1 families; 1 worth a validation run" in capsys.readouterr().out
+
+
+def test_candidates_come_straight_from_the_knowledge_db(tmp_path, capsys):
+    a = _recipe({"POST_DETAIL_PLACE_TCL": "@asset:t.tcl"}, {"t.tcl": TIE_A})
+    b = _recipe({"POST_CTS_TCL": "@asset:u.tcl"}, {"u.tcl": TIE_B})
+    db = tmp_path / "k.sqlite"
+    conn = sqlite3.connect(db)
+    lr.record(conn, a, "d1", "repoA", {}); lr.record(conn, b, "d2", "repoB", {}); lr.record(conn, b, "d3", "repoC", {})
+    lr.record_use(conn, b["recipe_id"], "d9", "repoZ", True, {})          # a reuse row is not a distilled candidate
+    got = rf.from_db(conn)
+    conn.close()
+    assert sorted((c["recipe"]["recipe_id"], c["design"], c["unit"]) for c in got) == sorted(
+        [(a["recipe_id"], "d1", "repoA"), (b["recipe_id"], "d2", "repoB"), (b["recipe_id"], "d3", "repoC")])
+    assert rf.main([str(db)]) == 0 and "2 distinct recipes -> 1 families" in capsys.readouterr().out
+    assert rf.from_db(sqlite3.connect(tmp_path / "empty.sqlite")) == []    # a store that never learned: nothing

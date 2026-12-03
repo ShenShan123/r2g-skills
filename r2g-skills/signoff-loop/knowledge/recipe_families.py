@@ -30,8 +30,9 @@ Similarity (deterministic, no model call)
   * otherwise 0 (a knob change and a script are different repairs).
   Families are the connected components of "similarity >= threshold" (single linkage).
 
-CLI:  recipe_families.py CANDIDATES.json [--threshold 0.5] [--targets 3] [--out families.json]
-      CANDIDATES.json = [{recipe: <learned_recipes.distill()["recipe"]>, design, unit}, ...]
+CLI:  recipe_families.py CANDIDATES.json | KNOWLEDGE.sqlite [--threshold 0.5] [--targets 3] [--out families.json]
+      CANDIDATES.json = [{recipe: <learned_recipes.distill()["recipe"]>, design, unit}, ...]; a .sqlite is read
+      (read-only) from its learned_recipes tables
 """
 from __future__ import annotations
 
@@ -185,14 +186,37 @@ def validation_plan(fams: list[dict], targets: int = 3, min_units: int = _lr.ADM
     return plan
 
 
+def from_db(conn) -> list[dict]:
+    """Candidates as the knowledge DB holds them: one per (recipe, design it was distilled on)."""
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learned_recipes'").fetchone() is None:
+        return []
+    out = []
+    for rid, sid, sig, platform, strat, assets in conn.execute(
+            "SELECT recipe_id, symptom_id, signature_json, platform, strategy_json, assets_json FROM learned_recipes"):
+        recipe = {"recipe_id": rid, "symptom_id": sid, "signature": json.loads(sig), "platform": platform,
+                  "strategy": json.loads(strat), "assets": json.loads(assets)}
+        for design, unit in conn.execute("SELECT design, unit FROM learned_recipe_evidence WHERE recipe_id=? "
+                                         "AND kind='distilled' ORDER BY design", (rid,)):
+            out.append({"recipe": recipe, "design": design, "unit": unit})
+    return out
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("candidates")
+    ap.add_argument("candidates", help="CANDIDATES.json, or a knowledge .sqlite to read learned_recipes from")
     ap.add_argument("--threshold", type=float, default=THRESHOLD)
     ap.add_argument("--targets", type=int, default=3)
     ap.add_argument("--out")
     a = ap.parse_args(argv)
-    cands = json.load(open(a.candidates))
+    if a.candidates.endswith((".sqlite", ".db")):
+        import sqlite3
+        conn = sqlite3.connect("file:%s?mode=ro" % a.candidates, uri=True)
+        try:
+            cands = from_db(conn)
+        finally:
+            conn.close()
+    else:
+        cands = json.load(open(a.candidates))
     fams = families(cands, a.threshold)
     plan = validation_plan(fams, a.targets)
     res = {"candidates": len(cands), "distinct_recipes": len({c["recipe"]["recipe_id"] for c in cands}),

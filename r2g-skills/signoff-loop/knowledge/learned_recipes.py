@@ -450,12 +450,24 @@ def as_strategy(recipe: dict, project_dir: Path | str, write_assets: bool = True
                                  "reuse_failure": recipe["reuse_failure"]}}
 
 
+# A checker that produced no verdict has no symptom to match. Its stop still keys as (check, class=None),
+# the same key as "violations of no dominant class", so without this a recipe learned on a FINISHED report is
+# offered to every timeout. Measured (ASAP7, 2026-11-28): one validated recipe offered at 42 stops, 31 of them
+# 6 h DRC timeouts; 40 of the 42 did not repair, each costing a flow re-run and another signoff.
+NO_VERDICT = ("timeout", "stuck", "skipped")
+
+
 def inject(plan: dict, project_dir, *, platform: str, sid: str | None, conn: sqlite3.Connection,
            exclude=(), exclude_units=(), live_pick=None, policy_failure=None, write_assets=True,
-           min_units: int = ADMIT_UNITS) -> dict:
+           min_units: int = ADMIT_UNITS, report_status: str | None = None) -> dict:
     """If R2G has no live strategy left for this symptom, offer learned recipes as authorized
-    candidate attempts (appended after every built-in strategy, so they never displace one)."""
+    candidate attempts (appended after every built-in strategy, so they never displace one).
+    `report_status` is the status of the checker report the symptom was read from: with no verdict
+    (NO_VERDICT) nothing is offered and the plan says why (`learned_withheld`)."""
     if not sid or (live_pick is not None and live_pick(plan) is not None):
+        return plan
+    if report_status in NO_VERDICT:
+        plan["learned_withheld"] = "the checker gave no verdict (status=%s): no symptom to match" % report_status
         return plan
     added = []
     for rec in retrieve(conn, sid, platform, exclude_units=exclude_units, min_units=min_units):
