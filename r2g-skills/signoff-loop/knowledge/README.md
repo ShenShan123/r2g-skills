@@ -503,6 +503,23 @@ a recipe keyed by R2G's own stop symptom (`symptom.from_fix_log_row`; synth stop
   store (which therefore offers nothing). Not yet wired: the synth front end (`agent/r2g_agent/pipeline.py`).
 - Evidence: `experiments/exp3_recipe_reuse/` (simulation over the Exp3 fallback attempts).
 
+### Recipe families (`recipe_families.py`, 2026-12-03)
+
+The identical-fix rule above starves when an LLM writes the same repair differently each time. On the ASAP7
+round of 2026-11-28, 49 candidates gave 48 distinct recipe ids and one validated recipe, although 18 of them
+were the same idea ("keep tie cells off the core boundary") under eleven hook file names.
+
+`recipe_families.py CANDIDATES.json` groups candidates of one platform + check whose repairs are similar
+(Tcl hooks by command vocabulary with the script's own variable names, comments and numbers removed; plain
+knob edits by `(knob, value)` with list-valued knobs as sets; a knob and a script never merge) and names each
+family's *representative* (closest to the rest, smallest first). On that round: 20 families, three supported
+by 12, 10 and 4 independent units.
+
+**A family is a hypothesis, never evidence.** `validation_plan` lists, per family with >= `ADMIT_UNITS` units,
+the designs of OTHER units to run the representative on. Each real outcome goes in through
+`learned_recipes.record_use`; admission is still decided by `retrieve` alone. Nothing here changes a
+recipe id, a recipe's content, or what is offered (tests: `tests/test_recipe_families.py`).
+
 ## Sharing the store across users
 
 `knowledge.sqlite` (git-tracked) ships the skill pre-trained, but a binary blob does not

@@ -4,6 +4,20 @@ Notable changes to the `r2g-skills` collection. Earlier history lives in the
 git log (the commit messages are the long-term record — see CLAUDE.md "When
 You Fix a Bug").
 
+## 2026-12-03 — Agent context management, `wait_for_job`, recipe families
+
+- **Agent: the model is sent a shortened view, the stored conversation stays whole** (`agent/r2g_agent/context.py`).
+  Old tool results become one-line stubs once they pass a threshold; if the view is still too long, the oldest
+  turns are omitted behind a digest of the earlier requests and every job id. Both work in blocks and record
+  their decision on the stored messages, so the cached prompt prefix is stable between compactions. Before
+  this the whole history, with every 12 k tool result, was re-sent on every call without limit.
+  `R2G_CONTEXT_COMPACT_CHARS` / `R2G_CONTEXT_MAX_CHARS` override the defaults.
+- **Agent: `wait_for_job`** returns when a design finishes or fails, the job ends, the user presses stop, or
+  the timeout passes: one call instead of repeated `job_status` polls.
+- **signoff-loop: recipe families** (`knowledge/recipe_families.py`): groups LLM-distilled candidates that are
+  the same repair written differently and plans the runs that could validate one representative. A family is a
+  hypothesis; admission stays with `learned_recipes.retrieve` (see `knowledge/README.md`).
+
 ## 2026-11-25 — ASAP7 becomes a conditional platform (all skills, agent, web UI)
 
 ASAP7 is supported **only on a host that has the Calibre apparatus**, and switches on by itself there:
