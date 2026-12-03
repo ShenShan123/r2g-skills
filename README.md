@@ -23,6 +23,7 @@ self-repair, and verified ML datasets from your Verilog.
 
 ## Contents
 
+- [Background](#background)
 - [Highlights](#highlights)
 - [How it works](#how-it-works)
 - [Quick start](#quick-start)
@@ -35,6 +36,33 @@ self-repair, and verified ML datasets from your Verilog.
 - [Repository layout](#repository-layout)
 - [Documentation](#documentation)
 - [License](#license)
+
+## Background
+
+Why this work matters. Much AI-for-EDA research wants models that predict, early on, where a circuit will be
+congested and which paths may have timing problems. That takes a large amount of real circuit data. Verilog taken
+from open-source repositories is not enough on its own: it has to be synthesized into standard cells, then placed and
+routed, before any of that physical information exists.
+
+The overall goal of R2GSkills is to organize this path from RTL to circuit image and graph datasets so that it keeps
+handling new designs. Images keep the spatial distribution of the layout, graphs keep the circuit's connectivity,
+and the generated data is checked independently. One step often stalls the whole path: fixing the physical design
+when something goes wrong.
+
+For example, the tools have produced a layout, but the final checks find metal wires that are too close together, or
+connections that are not what they should be. Two checks matter most here. DRC checks whether the layout obeys the
+design rules; LVS checks whether the circuit extracted from the layout matches the reference netlist. Put simply: are
+the layout's physical rules met, and does the circuit's connectivity line up?
+
+A failure like this usually means reading reports, finding the cause, changing the design or its parameters, then
+re-running and re-checking. For a single case, manual debugging may be manageable. When new designs keep arriving and
+the same kinds of problems keep recurring, trying again from scratch each time costs a lot of time. Letting a large
+language model explore from scratch also costs model calls and back-end re-runs.
+
+So we want a repair that worked once to become experience that can be reused. R2GSkills stores that experience as
+a **recipe**: a repair that states when it applies, exactly what it changes, which step to re-run from, and what to
+check at the end, all as executable code or configuration. Some recipes make local edits to specific cells or nets
+(engineering change orders, ECOs); others adjust flow parameters and re-run placement or routing.
 
 ## Highlights
 
