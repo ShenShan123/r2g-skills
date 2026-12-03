@@ -6336,6 +6336,34 @@ After the fix the same design reads `Path_Delay_ns` ≤ 0.2236 and `freq_Hz` 333
 ASAP7 datasets built before this fix (none were published) carry ps values. The four-stage dataset
 (`run_stage_dataset.sh`) reads raw STA values and has not been reviewed for ASAP7.
 
+### 74. IR-drop label: power from OpenSTA's default switching activity, not the documented 0.1 toggle (2026-12-02)
+
+**Symptom.** An ASAP7 agent job (`blur`, 3,750 cells, 1 ns, 34 µm die; Calibre DRC clean + LVS CORRECT
+after repair) failed dataset verification 296/297 on `ext.irdrop IR_Drop_mV physical (0..20% of
+supply)`: PDNSim reported total power 0.423 W and a 212 mV worst drop (27.6 % of 0.77 V). Smaller ASAP7
+designs (counter8/alu8/uart_tx, div, agr_fxp_mult, fm_nco8) stayed under the band and passed.
+
+**Cause.** `extract_irdrop.tcl` read the layout and liberty but no SDC and set no activity, so cell power
+— and with it every PDNSim current — came from OpenSTA's default activity. The documented convention
+(paper, multimodal IR study: "a uniform toggle rate of 0.1") was never applied. Measured on the blur
+layout: no SDC 0.423 W; run SDC only 0.417 W; run SDC + `set_power_activity -input -activity 0.1`
+0.059 W. The default is not a per-clock 0.1 toggle, so the label's absolute scale was not the stated one.
+
+**Fix.** `extract_irdrop.tcl` reads the run's SDC (`<layout>.sdc` next to the ODB/DEF, or `R2G_IR_SDC`)
+and sets `set_power_activity -input -activity $R2G_IR_TOGGLE` (default 0.1) before PDNSim, and logs the
+model (`IR activity model: input_toggle_0.1_per_clock`). Without a readable SDC it says so and keeps the
+old behaviour. Same blur layout after the fix: 0.059 W, worst 120 mV (15.6 %), average 8.9 mV.
+**Trap hit on the first deployment:** `run_labels.sh` usually picks the ODB from the run's `final/`, and
+`final/` holds no SDC — the "SDC beside the layout" lookup alone silently fell back to the default
+(the second agent take of blur failed the same check). `run_labels.sh` now passes `R2G_IR_SDC=$TIMING_SDC`
+(the sign-off SDC it already resolves for the timing labels, incl. `results/6_final.sdc`), and the
+verifier's recheck falls back to `results/6_final.sdc` too. Check `labels/irdrop.log` for the
+`IR activity model:` line — `opensta_default` there means the SDC was not found.
+Re-validated through the real path (`run_labels.sh` → `run_graphs.sh` → `verify_graph_dataset.py`): blur 297/297.
+**Consequence:** IR-drop labels on EVERY platform change scale; datasets built before this fix carry the
+default-activity values and must be regenerated (labels + graphs) before they are mixed with new ones.
+The verifier's opt-in `--signoff-recheck` PDNSim re-run must use the same activity model.
+
 ## Strict-Gate Pilot Failures (round-2 pilot 2026-07-21 — failure-patterns #53)
 
 The second fixed-protocol pilot (`docs/superpowers/plans/pilot_report.md` + `pilot_analysis.md`,

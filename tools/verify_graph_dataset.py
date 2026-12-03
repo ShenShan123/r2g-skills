@@ -2489,8 +2489,17 @@ def _signoff_recheck_irdrop(case, design, feat, labs):
             raw = os.path.join(tmp, "ir.raw")
             tcl = os.path.join(tmp, "ir.tcl")
             lib_lines = "\n".join(f"read_liberty {shlex.quote(l)}" for l in libs)
+            # Same activity model as extract_irdrop.tcl (failure-patterns #74): the run's SDC + a
+            # uniform input toggle per clock cycle, else the recheck disagrees with the label by design.
+            sdc = os.path.splitext(odb)[0] + ".sdc"
+            if not os.path.isfile(sdc):     # the chosen ODB often sits in final/, the SDC in results/
+                sdc = os.path.join(os.path.dirname(os.path.dirname(odb)), "results", "6_final.sdc")
+            toggle = os.environ.get("R2G_IR_TOGGLE", "").strip() or "0.1"
+            act_lines = (f"if {{![catch {{read_sdc {shlex.quote(sdc)}}}]}} {{ catch {{set_power_activity -input -activity {toggle}}} }}"
+                         if os.path.isfile(sdc) else "")
             script = f"""read_db {shlex.quote(odb)}
 {lib_lines}
+{act_lines}
 set target ""
 foreach n {{VDD VPWR vdd vpwr}} {{ if {{[get_nets -quiet $n] != ""}} {{ set target $n; break }} }}
 if {{$target eq ""}} {{ puts "R2G_NO_NET"; exit 0 }}

@@ -287,8 +287,10 @@ fi
 
 # --- IR drop (ODB) — liberty needed so PDNSim can compute cell power -------
 if [[ -n "$ODB" ]]; then
+  # R2G_IR_SDC: the same sign-off SDC as the timing labels, so the IR-drop power uses the documented
+  # per-clock toggle rate (failure-patterns #74). The chosen ODB often sits in final/, which holds no SDC.
   ODB_FILE="$ODB" R2G_LIB_FILES="$TIMING_LIBS" OUTPUT_RPT="$LABELS_DIR/ir_drop.csv" \
-    SUPPLY_VOLTAGE="$SUPPLY_VOLTAGE" DESIGN_NAME="$DESIGN_NAME" \
+    SUPPLY_VOLTAGE="$SUPPLY_VOLTAGE" DESIGN_NAME="$DESIGN_NAME" R2G_IR_SDC="$TIMING_SDC" \
     launch run_soft irdrop "$LABELS_DIR/ir_drop.csv" "$OPENROAD" -no_splash -exit "$LABELS_SRC/extract_irdrop.tcl"
 fi
 

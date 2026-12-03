@@ -140,6 +140,38 @@ if {$target_net == ""} {
     exit 1
 }
 
+# Power activity model. PDNSim's currents come from OpenSTA cell power, and cell power depends on
+# switching activity. Left at OpenSTA's default, the activity is not the documented one: on an ASAP7
+# design (blur, 3,750 cells, 1 ns) it gave 0.42 W and a 212 mV / 27.6 % worst drop, which the
+# dataset verifier rejects as unphysical (failure-patterns.md "IR-drop label: default switching
+# activity"). The documented convention is a uniform toggle rate of 0.1 per clock cycle on the
+# inputs (R2G_IR_TOGGLE overrides), so the run's own SDC is read first to define the clock.
+set ir_toggle 0.1
+if {[info exists ::env(R2G_IR_TOGGLE)] && [string trim $::env(R2G_IR_TOGGLE)] != ""} {
+    set ir_toggle $::env(R2G_IR_TOGGLE)
+}
+set sdc_file ""
+if {[info exists ::env(R2G_IR_SDC)] && [file exists $::env(R2G_IR_SDC)]} {
+    set sdc_file $::env(R2G_IR_SDC)
+} else {
+    foreach src [list $odb_file $def_file] {
+        if {$src eq ""} { continue }
+        set cand "[file rootname $src].sdc"
+        if {[file exists $cand]} { set sdc_file $cand; break }
+    }
+}
+set activity_model "opensta_default"
+if {$sdc_file ne "" && ![catch {read_sdc $sdc_file} sdc_err]} {
+    if {![catch {set_power_activity -input -activity $ir_toggle} act_err]} {
+        set activity_model "input_toggle_${ir_toggle}_per_clock"
+    } else {
+        puts "WARNING: set_power_activity failed ($act_err); IR drop uses OpenSTA's default activity."
+    }
+} else {
+    puts "WARNING: no readable SDC next to the layout; IR drop uses OpenSTA's default activity."
+}
+puts "IR activity model: $activity_model (sdc: [expr {$sdc_file eq "" ? "none" : $sdc_file}])"
+
 puts "Starting IR Drop Analysis on $target_net..."
 # PDNSim needs the rail voltage explicitly (else PSM-0079). Mirror ORFS
 # final_report.tcl: set power-net voltage, and ground (VSS/VGND) to 0.
