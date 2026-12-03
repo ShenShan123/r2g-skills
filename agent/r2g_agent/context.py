@@ -1,0 +1,162 @@
+"""Context management for the chat loop: what the model is sent, as opposed to what is stored.
+
+The stored conversation is never shortened (the UI shows it, and `usage` audits it). Before each
+model call the loop asks for a *wire view* of it, built in two tiers:
+
+1. **Old tool results become stubs.** Tool results dominate a long conversation (up to
+   MAX_TOOL_RESULT_CHARS each, re-sent on every call). Once the full-length results pass
+   `compact_at`, all but the newest few (`KEEP_RECENT`, `KEEP_SHARE`) are sent as a one-line stub (tool, arguments,
+   the result's short scalar fields). The model can call the tool again when it needs the detail.
+2. **Oldest turns are omitted.** If the view is still over `max_chars`, whole turns are left out
+   from the oldest end, down to `OMIT_TO` of the limit, and the first turn that is sent starts with
+   a digest of what was left out: the earlier requests and every job id they produced, so "the job
+   from before" stays answerable through `job_status`.
+
+Both tiers work in blocks and record their decision on the stored messages (`_compacted`,
+`_omitted`), so the prefix the provider caches stays byte-identical between compactions. A view
+rebuilt every call from a sliding window would change the prefix every call and pay full price
+for the whole conversation each time (the lesson of the 2026-11 repair harness, run_bare.py).
+
+Sizes are characters, not tokens: no tokenizer is shared by the supported providers, and for
+mixed Chinese/JSON text a character is between a third of a token and one token, so the defaults
+are sized for the worse case of a 128k-token model. `R2G_CONTEXT_COMPACT_CHARS` and
+`R2G_CONTEXT_MAX_CHARS` override them (a local model with a small window needs smaller values).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+
+COMPACT_AT_CHARS = 60_000      # full-length tool results in the view before tier 1 fires
+KEEP_RECENT = 4                # at most this many of the newest tool results stay whole after a compaction
+KEEP_SHARE = 0.3               # ...and at most this share of the threshold (at least one always stays)
+MAX_CHARS = 120_000            # the whole view before tier 2 fires
+OMIT_TO = 0.6                  # tier 2 trims down to this share of the limit (hysteresis)
+STUB_FIELD_CHARS = 80
+STUB_CHARS = 400
+JOB_ID = re.compile(r"\b\d{8}-[0-9a-f]{6}\b")      # jobs.JobStore.create_job: %m%d%H%M-<6 hex>
+
+STUB_NOTE = "[earlier tool result shortened to save context; call the tool again for the detail]"
+OMIT_NOTE = "[earlier conversation omitted to save context]"
+
+
+def _limit(env: str, default: int) -> int:
+    try:
+        v = int(os.environ.get(env, ""))
+        return v if v > 0 else default
+    except ValueError:
+        return default
+
+
+def limits() -> tuple[int, int]:
+    return _limit("R2G_CONTEXT_COMPACT_CHARS", COMPACT_AT_CHARS), _limit("R2G_CONTEXT_MAX_CHARS", MAX_CHARS)
+
+
+def _size(m: dict) -> int:
+    n = len(m.get("content") or "")
+    for tc in m.get("tool_calls") or []:
+        n += len(json.dumps(tc.get("arguments") or {}, ensure_ascii=False)) + len(tc.get("name") or "")
+    return n
+
+
+def stub(m: dict, call: dict | None) -> str:
+    """One line standing in for a tool result: which call it was and its short scalar fields."""
+    args = json.dumps((call or {}).get("arguments") or {}, ensure_ascii=False)[:160]
+    body = m.get("content") or ""
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        obj = None
+    if isinstance(obj, dict):
+        keep = {}
+        for k, v in obj.items():
+            if isinstance(v, (str, int, float, bool)) or v is None:
+                keep[k] = v if not isinstance(v, str) or len(v) <= STUB_FIELD_CHARS else v[:STUB_FIELD_CHARS] + "..."
+            elif isinstance(v, (list, dict)):
+                keep[k] = "<%d items>" % len(v)
+        head = json.dumps(keep, ensure_ascii=False)
+    else:
+        head = body[:240].replace("\n", " ")
+    return ("%s %s(%s) -> %s" % (STUB_NOTE, m.get("name"), args, head))[:STUB_CHARS + len(STUB_NOTE)]
+
+
+def _calls(messages: list[dict]) -> dict:
+    return {tc["id"]: tc for m in messages if m.get("role") == "assistant" for tc in m.get("tool_calls") or []}
+
+
+def _turn_starts(messages: list[dict]) -> list[int]:
+    return [i for i, m in enumerate(messages) if m.get("role") == "user"]
+
+
+def _digest(dropped: list[dict]) -> str:
+    asks = [(m.get("content") or "").strip().replace("\n", " ")[:80] for m in dropped if m.get("role") == "user"]
+    jobs: list[str] = []
+    for m in dropped:
+        if m.get("role") == "tool":
+            for j in JOB_ID.findall(m.get("content") or ""):
+                if j not in jobs:
+                    jobs.append(j)
+    lines = [OMIT_NOTE, "Earlier requests in this conversation: " + " | ".join(a for a in asks[-12:] if a)]
+    if jobs:
+        lines.append("Job ids they produced (use job_status / design_detail for their state): " + ", ".join(jobs[-40:]))
+    return "\n".join(lines)
+
+
+def plan(messages: list[dict]) -> bool:
+    """Decide, and record on the stored messages, what later views shorten. True if anything changed.
+
+    Called once per model call, before `view`. Idempotent between compactions.
+    """
+    compact_at, max_chars = limits()
+    changed = False
+    live = [m for m in messages if not m.get("_omitted")]
+    full = [m for m in live if m.get("role") == "tool" and not m.get("_compacted")]
+    if len(full) > KEEP_RECENT and sum(len(m.get("content") or "") for m in full) > compact_at:
+        # keep the newest results whole, but only up to KEEP_SHARE of the threshold: what is kept is
+        # the headroom before the next compaction, and a compaction that fires every other call
+        # rewrites the cached prefix every other call
+        keep, kept_chars = 0, 0
+        for m in reversed(full):
+            kept_chars += len(m.get("content") or "")
+            if keep >= KEEP_RECENT or (keep >= 1 and kept_chars > compact_at * KEEP_SHARE):
+                break
+            keep += 1
+        for m in full[:len(full) - keep]:
+            m["_compacted"] = True
+        changed = True
+    if view_size(messages) > max_chars:
+        starts = [i for i in _turn_starts(messages) if not messages[i].get("_omitted")]
+        # leave out whole turns from the oldest end (a turn = a user message and everything up to
+        # the next one, so a tool call is never separated from its result); the newest turn is always sent
+        for nxt in starts[1:]:
+            for m in messages[:nxt]:
+                if not m.get("_omitted"):
+                    m["_omitted"] = True
+                    changed = True
+            if view_size(messages) <= max_chars * OMIT_TO:
+                break
+    return changed
+
+
+def view_size(messages: list[dict]) -> int:
+    return sum(_size(w) for w in view(messages))
+
+
+def view(messages: list[dict]) -> list[dict]:
+    """The conversation as the model is sent it. Never mutates `messages`."""
+    calls = _calls(messages)
+    dropped = [m for m in messages if m.get("_omitted")]
+    out: list[dict] = []
+    digest = _digest(dropped) if dropped else None
+    for m in messages:
+        if m.get("_omitted"):
+            continue
+        w = {k: v for k, v in m.items() if not k.startswith("_")}
+        if m.get("role") == "tool" and m.get("_compacted"):
+            w["content"] = stub(m, calls.get(m.get("tool_call_id")))
+        if digest and m.get("role") == "user":
+            w["content"] = digest + "\n\n" + (w.get("content") or "")
+            digest = None
+        out.append(w)
+    return out

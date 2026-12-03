@@ -18,7 +18,7 @@ import weakref
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import tools
+from . import context, tools
 from .paths import PKG_DIR, r2g_home
 
 MAX_STEPS = 12
@@ -168,7 +168,10 @@ def _run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_
             'protocol': getattr(mc, 'protocol', None), 'step': step + 1,
             'usage_reported': False, 'stream_complete': False,
         })
-        stream = adapter.stream(messages, tools.specs(), system_prompt())
+        # what the model is sent is a shortened view; the stored conversation stays whole (context.py)
+        if context.plan(messages):
+            sessions.save(sid, messages, title)
+        stream = adapter.stream(context.view(messages), tools.specs(), system_prompt())
         try:
             for ev in stream:
                 if sessions.is_deleting(sid):
@@ -217,9 +220,11 @@ def _run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_
                 return
             yield {"type": "tool_call", "id": c["id"], "name": c["name"], "arguments": c["arguments"]}
             token = tools.CURRENT_SESSION.set(sid)
+            stop_token = tools.CURRENT_STOP.set(should_stop)
             try:
                 result = tools.call(c["name"], c["arguments"])
             finally:
+                tools.CURRENT_STOP.reset(stop_token)
                 tools.CURRENT_SESSION.reset(token)
             yield {"type": "tool_result", "id": c["id"], "name": c["name"], "result": result}
             messages.append({"role": "tool", "tool_call_id": c["id"], "name": c["name"], "content": _clip(result)})

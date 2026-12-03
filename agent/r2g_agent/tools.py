@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -33,6 +34,7 @@ class Runtime:
 
 RT = Runtime()
 CURRENT_SESSION = ContextVar('r2g_session', default=None)
+CURRENT_STOP = ContextVar('r2g_stop', default=None)       # the turn's should_stop(), for tools that wait
 REGISTRY: dict[str, dict] = {}
 
 # Replay (measuring another model's orchestration of finished R2G jobs without re-running EDA):
@@ -298,6 +300,55 @@ def job_status(job_id: str) -> dict:
                         "reason": det.get("reason")})
     return {"job_id": job_id, "status": j["status"], "title": j["title"], "result": j.get("result"),
             "designs": designs}
+
+
+ACTIVE_JOB = ("running", "pending", "cancelling", "finalizing")        # jobs.JobStore._job_filter
+WAIT_POLL_S = 1.0
+WAIT_MAX_S = 600
+
+
+def _job_marks(j: dict) -> tuple:
+    """What wait_for_job watches: the job's status and each design's status once it is no longer
+    pending/running (a design merely starting is not news worth returning for)."""
+    return j["status"], tuple(sorted((d["name"], d["status"] if d["status"] not in ("pending", "running") else "in progress")
+                                     for d in j["designs"]))
+
+
+@tool("Wait for a job instead of polling job_status: returns as soon as the job ends or any of its designs "
+      "finishes or fails, or after timeout_s. The answer is job_status's, plus `changed` (the designs whose "
+      "status changed while waiting) and `timed_out`. One call replaces many polls; use it only when the "
+      "user asked to be told when something finishes. A flow stage takes minutes: on `timed_out` report "
+      "the current stage and stop, do not call it again and again.",
+      _obj({"job_id": {"type": "string"},
+            "timeout_s": {"type": "integer", "description": "seconds to wait, default 120, max 600"}}, ["job_id"]))
+def wait_for_job(job_id: str, timeout_s: int = 120) -> dict:
+    j = RT.store.job(job_id)
+    if not j:
+        return {"error": "no such job"}
+    if job_id in REPLAY_PENDING:
+        return job_status(job_id)                # replay measures the chat, not the wait
+    try:
+        budget = max(0, min(int(timeout_s), WAIT_MAX_S))
+    except (TypeError, ValueError):
+        budget = 120
+    stop = CURRENT_STOP.get()
+    start, t_end = _job_marks(j), time.monotonic() + budget
+    stopped = False
+    while j["status"] in ACTIVE_JOB and _job_marks(j) == start and time.monotonic() < t_end:
+        if stop is not None and stop():
+            stopped = True
+            break
+        time.sleep(min(WAIT_POLL_S, max(0.0, t_end - time.monotonic())))
+        j = RT.store.job(job_id)
+        if not j:
+            return {"error": "the job was deleted while waiting"}
+    before = dict(start[1])
+    out = job_status(job_id)
+    out["changed"] = [{"name": n, "from": before.get(n), "to": s} for n, s in _job_marks(j)[1] if before.get(n) != s]
+    out["timed_out"] = bool(j["status"] in ACTIVE_JOB and not out["changed"] and not stopped)
+    if stopped:
+        out["stopped_by_user"] = True
+    return out
 
 
 def _batch_summary(j: dict) -> dict:

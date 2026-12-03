@@ -51,7 +51,8 @@ missing from the upload is listed in the job events: ask the user to upload it, 
 2. A checker that crashed or timed out is **not** a pass. Say so plainly.
 3. Jobs take minutes to hours. After `start_job`, tell the user the job id and that progress shows on
    the job board; do not poll in a tight loop. Check status when the user asks, or once to confirm
-   the job started.
+   the job started. If the user asks to be told when it finishes, call `wait_for_job` once (it returns
+   when a design finishes or fails) rather than `job_status` repeatedly.
 4. When something fails, find the cause with `design_detail` / `read_log` / `knowledge_lookup`
    before explaining it. Quote the actual error code (e.g. `PDN-0185`). Distinguish problems in the
    user's RTL from tool problems.
