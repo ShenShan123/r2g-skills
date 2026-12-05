@@ -515,6 +515,15 @@ knob edits by `(knob, value)` with list-valued knobs as sets; a knob and a scrip
 family's *representative* (closest to the rest, smallest first). On that round: 20 families, three supported
 by 12, 10 and 4 independent units.
 
+**Family trials (2026-12-04).** `retrieve` also offers, provisionally, the representative of a family whose members
+were verified on >= `FAMILY_ADMIT_UNITS` (3) independent units (`admitted_by: family_trial`), unless it only
+re-states a validated recipe of the same symptom; it is withdrawn once its reuse failures exceed its successes by
+more than one. Knob families use the consensus edit set as representative. `R2G_LEARNED_FAMILIES=0` turns trials
+off. The shipped store carries the learned recipes of the three-platform (2026-11-08) and ASAP7 rounds with their
+real reuse evidence (experiments/recipe_families_20261203/integrate_shipped.py; charged-not-executed outcomes are
+never written). First live trial: gf180 `IO_PLACER_V=Metal2` cleared the pin-PDN short on 8/8 designs but none
+became dual-clean alone (6 moved on to top_pin_mismatch) -> withdrawn.
+
 **A family is a hypothesis, never evidence.** `validation_plan` lists, per family with >= `ADMIT_UNITS` units,
 the designs of OTHER units to run the representative on. Each real outcome goes in through
 `learned_recipes.record_use`; admission is still decided by `retrieve` alone. Nothing here changes a

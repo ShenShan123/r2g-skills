@@ -399,15 +399,59 @@ def record_use(conn: sqlite3.Connection, rid: str, design: str, unit: str | None
     conn.commit()
 
 
+FAMILY_ADMIT_UNITS = 3     # independent units behind a FAMILY before its representative is offered on trial
+
+
+def _family_reps(conn, sid: str, platform: str, ex: set, admit_units: int) -> dict:
+    """{representative recipe_id: independent units of its family} for families of this symptom with at least
+    `admit_units` units outside `ex` (recipe_families groups the same repair written differently)."""
+    try:
+        from . import recipe_families as rf
+    except ImportError:  # pragma: no cover
+        import recipe_families as rf  # type: ignore
+    cands = [c for c in rf.from_db(conn) if c["recipe"]["symptom_id"] == sid and c["recipe"]["platform"] == platform
+             and (c.get("unit") or c["design"]) not in ex]
+    fams = rf.families(cands)
+    return {f["representative"]: f["units"] for f in fams
+            if f["units"] >= admit_units and len(f["members"]) >= 2}
+
+
+def _redundant_with(rep: dict, validated: list[dict], threshold: float = 0.3) -> str | None:
+    """The validated recipe a trial representative merely re-states (same repair at a looser similarity than the
+    family threshold), so it is not offered as a second attempt of the same idea. None = it is a new repair."""
+    try:
+        from . import recipe_families as rf
+    except ImportError:  # pragma: no cover
+        import recipe_families as rf  # type: ignore
+    fr = rf.features(rep)
+    for v in validated:
+        if rf.similarity(fr, rf.features(v)) >= threshold:
+            return v["recipe_id"]
+    return None
+
+
 def retrieve(conn: sqlite3.Connection, sid: str, platform: str, exclude_units=(), exclude_ids=(),
-             min_units: int = ADMIT_UNITS) -> list[dict]:
-    """VALIDATED recipes for (symptom, platform), best evidence first: at least `min_units` independent
-    units verified the identical fix (a candidate below that is stored, not offered). Evidence from
-    `exclude_units` is ignored; a recipe whose reuse failures outnumber its donor units + reuse successes
-    is withdrawn."""
+             min_units: int = ADMIT_UNITS, families: bool | None = None,
+             family_units: int = FAMILY_ADMIT_UNITS) -> list[dict]:
+    """Recipes to offer for (symptom, platform), best evidence first. Two ways in:
+
+    * VALIDATED: at least `min_units` independent units verified the identical fix (donors + reuse
+      successes); withdrawn once reuse failures outnumber that support.
+    * ON TRIAL (`families`, default on; R2G_LEARNED_FAMILIES=0 turns it off): the representative of a recipe
+      family -- the same repair written differently, recipe_families.py -- whose members were verified on at
+      least `family_units` independent units, although no single text was verified twice. It is offered
+      provisionally and judged by its own reuse record only: withdrawn as soon as its reuse failures exceed
+      its reuse successes by more than one. Measured on ASAP7 GATE.S.3 (2026-12-03): the three families with
+      >= 4 units confirmed 7 of 9 predictions on other repositories; the best one then repaired 51 of 57
+      stops R2G had escalated (each verified by Calibre DRC + LVS).
+
+    Evidence from `exclude_units` is ignored throughout."""
     if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='learned_recipes'").fetchone() is None:
-        return []                       # a store that never learned a recipe (e.g. the read-only shipped one)
+        return []                       # a store that never learned a recipe
+    if families is None:
+        families = os.environ.get("R2G_LEARNED_FAMILIES", "1") != "0"
     ex = set(exclude_units or ()); out = []
+    reps = _family_reps(conn, sid, platform, ex, family_units) if families else {}
     for rid, sig, strat, assets in conn.execute(
             "SELECT recipe_id, signature_json, strategy_json, assets_json FROM learned_recipes "
             "WHERE symptom_id=? AND platform=?", (sid, platform)):
@@ -417,12 +461,19 @@ def retrieve(conn: sqlite3.Connection, sid: str, platform: str, exclude_units=()
             "SELECT kind, unit, design FROM learned_recipe_evidence WHERE recipe_id=?", (rid,)) if u not in ex]
         units = {u or d for k, u, d in ev if k == "distilled"}
         ok = sum(k == "reuse_success" for k, _, _ in ev); bad = sum(k == "reuse_failure" for k, _, _ in ev)
-        if len(units) + ok < max(min_units, 1) or bad > len(units) + ok:
-            continue                   # withdrawn once reuse failures outweigh ALL supporting evidence
+        validated = len(units) + ok >= max(min_units, 1) and bad <= len(units) + ok
+        on_trial = not validated and rid in reps and bad <= ok + 1
+        if not (validated or on_trial):
+            continue                   # below admission, or withdrawn by its reuse record
         out.append({"recipe_id": rid, "signature": json.loads(sig), "strategy": json.loads(strat),
                     "assets": json.loads(assets), "evidence_units": len(units), "reuse_success": ok,
-                    "reuse_failure": bad})
-    out.sort(key=lambda r: (r["reuse_success"] - r["reuse_failure"], r["evidence_units"], r["recipe_id"]), reverse=True)
+                    "reuse_failure": bad, "admitted_by": "validated" if validated else "family_trial",
+                    "family_units": reps.get(rid)})
+    # a trial representative that re-states a validated recipe of the same symptom is not a second attempt
+    vals = [r for r in out if r["admitted_by"] == "validated"]
+    out = [r for r in out if r["admitted_by"] == "validated" or not _redundant_with(r, vals)]
+    out.sort(key=lambda r: (r["reuse_success"] - r["reuse_failure"], r["admitted_by"] == "validated",
+                            r["evidence_units"], r.get("family_units") or 0, r["recipe_id"]), reverse=True)
     return out
 
 
@@ -447,7 +498,9 @@ def as_strategy(recipe: dict, project_dir: Path | str, write_assets: bool = True
             "rerun_from": s.get("rerun_from"), "recheck": s.get("recheck"), "auto_apply": True,
             "requires_ab_promotion": True, "learned_recipe": True,
             "learned_evidence": {"units": recipe["evidence_units"], "reuse_success": recipe["reuse_success"],
-                                 "reuse_failure": recipe["reuse_failure"]}}
+                                 "reuse_failure": recipe["reuse_failure"],
+                                 "admitted_by": recipe.get("admitted_by", "validated"),
+                                 "family_units": recipe.get("family_units")}}
 
 
 # A checker that produced no verdict has no symptom to match. Its stop still keys as (check, class=None),

@@ -156,3 +156,70 @@ def test_candidates_come_straight_from_the_knowledge_db(tmp_path, capsys):
         [(a["recipe_id"], "d1", "repoA"), (b["recipe_id"], "d2", "repoB"), (b["recipe_id"], "d3", "repoC")])
     assert rf.main([str(db)]) == 0 and "2 distinct recipes -> 1 families" in capsys.readouterr().out
     assert rf.from_db(sqlite3.connect(tmp_path / "empty.sqlite")) == []    # a store that never learned: nothing
+
+
+def test_a_family_of_three_units_puts_its_representative_on_trial(tmp_path, monkeypatch):
+    """The relaxed gate: no single text verified twice, but the same repair verified on 3 independent units."""
+    TIE_C = TIE_B.replace("blk", "theblock").replace("1080", "810")
+    a = _recipe({"POST_DETAIL_PLACE_TCL": "@asset:t.tcl"}, {"t.tcl": TIE_A})
+    b = _recipe({"POST_CTS_TCL": "@asset:u.tcl"}, {"u.tcl": TIE_B})
+    c = _recipe({"POST_DETAIL_PLACE_TCL": "@asset:v.tcl"}, {"v.tcl": TIE_C})
+    conn = sqlite3.connect(tmp_path / "k.sqlite")
+    for r, d, u in ((a, "d1", "repoA"), (b, "d2", "repoB"), (c, "d3", "repoC")):
+        lr.record(conn, r, d, u, {})
+    got = lr.retrieve(conn, a["symptom_id"], "asap7")
+    assert len(got) == 1 and got[0]["admitted_by"] == "family_trial" and got[0]["family_units"] == 3
+    rep = got[0]["recipe_id"]
+    # off switch, and the caller's own unit never counts towards its own family
+    assert lr.retrieve(conn, a["symptom_id"], "asap7", families=False) == []
+    monkeypatch.setenv("R2G_LEARNED_FAMILIES", "0")
+    assert lr.retrieve(conn, a["symptom_id"], "asap7") == []
+    monkeypatch.delenv("R2G_LEARNED_FAMILIES")
+    assert lr.retrieve(conn, a["symptom_id"], "asap7", exclude_units=["repoA"]) == []
+    # judged by its own reuse record: one net failure tolerated, two withdraw it, a success brings it back
+    lr.record_use(conn, rep, "x1", "repoX", False, {})
+    assert lr.retrieve(conn, a["symptom_id"], "asap7")
+    lr.record_use(conn, rep, "x2", "repoY", False, {})
+    assert lr.retrieve(conn, a["symptom_id"], "asap7") == []
+    lr.record_use(conn, rep, "x3", "repoZ", True, {})
+    assert lr.retrieve(conn, a["symptom_id"], "asap7")[0]["recipe_id"] == rep
+    # enough reuse successes promote it to validated through the unchanged rule
+    lr.record_use(conn, rep, "x4", "repoW", True, {})
+    lr.record_use(conn, rep, "x5", "repoV", True, {})
+    assert lr.retrieve(conn, a["symptom_id"], "asap7")[0]["admitted_by"] == "validated"
+
+
+def test_inject_marks_a_trial_recipe(tmp_path):
+    TIE_C = TIE_B.replace("blk", "theblock")
+    recs = [_recipe({"POST_DETAIL_PLACE_TCL": "@asset:t.tcl"}, {"t.tcl": t}) for t in (TIE_A, TIE_B, TIE_C)]
+    conn = sqlite3.connect(tmp_path / "k.sqlite")
+    for i, r in enumerate(recs):
+        lr.record(conn, r, "d%d" % i, "repo%d" % i, {})
+    proj = tmp_path / "p"; proj.mkdir()
+    plan = lr.inject({"strategies": []}, proj, platform="asap7", sid=recs[0]["symptom_id"], conn=conn,
+                     live_pick=lambda p: None, report_status="fail")
+    st = plan["strategies"][0]
+    assert st["learned_evidence"]["admitted_by"] == "family_trial" and st["candidate_attempt_authorized"] is True
+
+
+def test_knob_family_representative_is_the_consensus_core():
+    core = _recipe({"IO_PLACER_V": "Metal2"})
+    extra = _recipe({"IO_PLACER_V": "Metal2", "GPL_TIMING_DRIVEN": "0"})
+    other = _recipe({"IO_PLACER_V": "Metal2", "IO_PLACER_H": "Metal3"})
+    fams = rf.families([_cand(core, "d1"), _cand(extra, "d2"), _cand(other, "d3")], threshold=0.3)
+    assert len(fams) == 1 and fams[0]["representative"] == core["recipe_id"]
+
+
+def test_a_trial_that_restates_a_validated_recipe_is_not_offered(tmp_path):
+    TIE_C = TIE_B.replace("blk", "theblock")
+    trial = [_recipe({"POST_DETAIL_PLACE_TCL": "@asset:t.tcl"}, {"t.tcl": t}) for t in (TIE_B, TIE_C)]
+    trial.append(_recipe({"POST_CTS_TCL": "@asset:w.tcl"}, {"w.tcl": TIE_B + "\\nputs done\\n"}))
+    val = _recipe({"POST_CTS_TCL": "@asset:v.tcl"}, {"v.tcl": TIE_A})
+    conn = sqlite3.connect(tmp_path / "k.sqlite")
+    for i, r in enumerate(trial):
+        lr.record(conn, r, "t%d" % i, "repoT%d" % i, {})
+    got = lr.retrieve(conn, val["symptom_id"], "asap7")
+    assert [g["admitted_by"] for g in got] == ["family_trial"]             # no validated recipe yet: the trial runs
+    lr.record(conn, val, "v1", "repoV1", {}); lr.record(conn, val, "v2", "repoV2", {})
+    got = lr.retrieve(conn, val["symptom_id"], "asap7")
+    assert [g["recipe_id"] for g in got] == [val["recipe_id"]]             # the same idea, validated: only that one

@@ -142,8 +142,18 @@ def families(candidates: list[dict], threshold: float = THRESHOLD) -> list[dict]
             def mean_sim(x):
                 rest = [m for m in members if m != x]
                 return sum(sim.get((min(x, m), max(x, m)), 0.0) for m in rest) / len(rest) if rest else 1.0
-            # the member closest to the rest; among equals the smallest fix (fewest edits, least code)
-            rep = max(members, key=lambda x: (round(mean_sim(x), 6), [-n for n in _size(by_id[x]["recipe"])], x))
+            # Script families: the member closest to the rest; among equals the smallest fix (fewest edits, least
+            # code). Knob families: the CONSENSUS edit set -- the member whose (knob, value) edits are all present in
+            # the most other members, smallest first. Measured on gf180 pin_pdn_short (2026-12-04): IO_PLACER_V=Metal2
+            # is in 4 of 5 members, but the closest-to-the-rest rule picked a member that adds an unrelated
+            # GPL_TIMING_DRIVEN=0, a riskier hypothesis than the shared core.
+            if not any(by_id[m]["f"]["has_hook"] for m in members):
+                def support(x):
+                    core = by_id[x]["f"]["plain"]
+                    return sum(1 for m in members if core <= by_id[m]["f"]["plain"])
+                rep = max(members, key=lambda x: (support(x), [-n for n in _size(by_id[x]["recipe"])], x))
+            else:
+                rep = max(members, key=lambda x: (round(mean_sim(x), 6), [-n for n in _size(by_id[x]["recipe"])], x))
             units = set().union(*(by_id[m]["units"] for m in members))
             classes = sorted({str(by_id[m]["recipe"]["signature"].get("class")) for m in members})
             out.append({"family_id": "fam_" + _lr._sha("|".join(members))[:12], "platform": platform, "check": check,
