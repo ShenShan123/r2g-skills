@@ -123,5 +123,7 @@ emit MAKE_EXE           "$(command -v make 2>/dev/null || true)"
 emit AWK_EXE            "$(command -v awk 2>/dev/null || true)"
 emit TIME_EXE           "$(type -P time 2>/dev/null || true)"
 emit GRAPH_PYTHON       "$GRAPH_PYTHON"
+# ASAP7 conditional platform: Calibre + official decks found on this host (never the licence value)
+[[ -f "$_SETUP_DIR/detect_asap7.sh" ]] && bash "$_SETUP_DIR/detect_asap7.sh" 2>/dev/null
 
 true

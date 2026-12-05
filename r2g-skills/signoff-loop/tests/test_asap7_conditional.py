@@ -40,6 +40,10 @@ def _exe(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
     return path
 
 
+CALIBRE_VERSION_STUB = "#!/bin/bash\necho '//  Calibre v2025.1_16.10    stub'\nexit 0\n"
+ITEMS = ITEMS + ("calibre_runs",)
+
+
 @pytest.fixture
 def licence_server():
     """A listening TCP socket standing in for a licence server (reachable = connectable)."""
@@ -66,7 +70,7 @@ def host(tmp_path, licence_server):
         (decks / n).write_text("#ENCRYPTED\n" + "x" * 4096)
     env = {
         "PATH": "/usr/bin:/bin",
-        "CALIBRE_EXE": str(_exe(tmp_path / "cal" / "bin" / "calibre")),
+        "CALIBRE_EXE": str(_exe(tmp_path / "cal" / "bin" / "calibre", CALIBRE_VERSION_STUB)),
         "MGLS_LICENSE_FILE": licence_server,
         "ASAP7_CALIBRE_DRC_DECK": str(decks / "drc.rul"),
         "ASAP7_CALIBRE_LVS_DECK": str(decks / "lvs.rul"),
@@ -92,9 +96,12 @@ def test_ready_when_every_item_is_present(host):
 def test_each_missing_item_alone_makes_it_unavailable(host, item):
     flow, env = host
     env = dict(env)
+    if item == "calibre_runs":                         # present, but cannot start on this host
+        env["CALIBRE_EXE"] = str(_exe(Path(env["CALIBRE_EXE"]).parent / "calibre_broken",
+                                      "#!/bin/bash\necho 'libnuma.so.1: cannot open shared object file' >&2\nexit 127\n"))
     for var in {"calibre_exe": ["CALIBRE_EXE"], "calibre_licence": ["MGLS_LICENSE_FILE"],
                 "drc_deck": ["ASAP7_CALIBRE_DRC_DECK"], "lvs_deck": ["ASAP7_CALIBRE_LVS_DECK"],
-                "openroad": ["OPENROAD_EXE"], "klayout": ["KLAYOUT_CMD"]}[item]:
+                "openroad": ["OPENROAD_EXE"], "klayout": ["KLAYOUT_CMD"], "calibre_runs": []}[item]:
         del env[var]
     env["PATH"] = ""                                   # nothing may be found by accident
     caps = pc.probe_platform(flow, "asap7", env=env)
@@ -580,3 +587,26 @@ def test_run_calibre_scripts_skip_without_the_apparatus(tmp_path):
         res = json.loads((proj / rel).read_text())
         assert res["status"] == "skipped" and "calibre_exe" in res["missing"], res
         assert _extract(extractor, proj)["status"] == "skipped"
+
+
+def test_calibre_runs_reports_why_a_present_calibre_cannot_start(tmp_path):
+    import platform_capability as pc
+    pc._RUNS_CACHE.clear()
+    bad = _exe(tmp_path / "c1" / "calibre", "#!/bin/bash\necho 'calibre: error while loading shared libraries: "
+                                            "libnuma.so.1: cannot open shared object file' >&2\nexit 127\n")
+    got = pc.calibre_runs(str(bad), {"PATH": "/usr/bin:/bin"})
+    assert got["ok"] is False and "libnuma" in got["detail"]
+    good = _exe(tmp_path / "c2" / "calibre", CALIBRE_VERSION_STUB)
+    assert pc.calibre_runs(str(good), {"PATH": "/usr/bin:/bin"}) == {"ok": True, "version": "//  Calibre v2025.1_16.10    stub"}
+
+
+def test_a_sh_launcher_runs_through_bash_where_sh_is_dash(tmp_path, monkeypatch):
+    import os, platform_capability as pc
+    sh = _exe(tmp_path / "sh_launcher", "#!/bin/sh\nexit 0\n")
+    bash_shebang = _exe(tmp_path / "bash_launcher", "#!/bin/bash\nexit 0\n")
+    real = os.path.realpath
+    monkeypatch.setattr(pc.os.path, "realpath", lambda p: "/usr/bin/dash" if p == "/bin/sh" else real(p))
+    assert pc.calibre_command(str(sh))[0].endswith("bash") and pc.calibre_command(str(sh))[1] == str(sh)
+    assert pc.calibre_command(str(bash_shebang)) == [str(bash_shebang)]
+    monkeypatch.setattr(pc.os.path, "realpath", lambda p: "/usr/bin/bash" if p == "/bin/sh" else real(p))
+    assert pc.calibre_command(str(sh)) == [str(sh)]                    # /bin/sh is bash: run it as is

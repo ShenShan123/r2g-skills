@@ -115,6 +115,30 @@ else
 fi
 done
 
+# ---- 3b. ASAP7 (conditional, optional) ---------------------------------------
+# ASAP7 needs a Calibre install, a reachable licence and the official r1p7 decks -- licensed, so never downloaded.
+# Where the machine has them (found by eda-install/scripts/setup/detect_asap7.sh, pinned into env.local.sh by
+# step 2), ASAP7 joins the install and the self-test automatically; elsewhere this only says what it would need.
+# Asking for it explicitly (--platforms ...,asap7) makes it required, like any platform above.
+if [[ ",$PLATFORMS," != *",asap7,"* ]]; then
+  A7="$(bash "$REPO/r2g-skills/signoff-loop/scripts/flow/check_env.sh" --platform asap7 2>&1 || true)"
+  if echo "$A7" | grep -qE "^asap7[[:space:]]+STRICT-READY"; then
+    ok "asap7：检测到 Calibre、许可证和官方规则文件，ASAP7 也已可用（自检会一并运行）"
+    PLATFORM_LIST+=(asap7)
+  else
+    MISS="$(echo "$A7" | grep -E "^[[:space:]]+MISS " | sed 's/^[[:space:]]*MISS /      - /' | head -8)"
+    FOUND="$(echo "$A7" | grep -E "^[[:space:]]+ok " | grep -ciE "calibre|deck" || true)"
+    if [[ "${FOUND:-0}" -gt 0 ]]; then
+      echo "    asap7：已找到一部分 ASAP7 签核条件，还缺："
+      echo "$MISS"
+      echo "      配好后运行  bash r2g-skills/signoff-loop/scripts/flow/check_env.sh --platform asap7  即可启用（无需重装）"
+    else
+      echo "    asap7（可选）：需要你自己的 Calibre、许可证和官方 ASAP7 r1p7 规则文件；配置方法见"
+      echo "      r2g-skills/signoff-loop/references/calibre-signoff.md"
+    fi
+  fi
+fi
+
 # ---- 4. agent -----------------------------------------------------------------
 say "4/7 安装 r2g agent"
 VENV="${R2G_AGENT_VENV:-${PREFIX:-$HOME/.r2g}/venv}"
@@ -174,7 +198,7 @@ fi
 
 cat <<EOF
 
-$(printf '\033[1;32m')安装完成。$(printf '\033[0m')
+$(printf '\033[1;32m')安装完成。$(printf '\033[0m')  已就绪的平台：${PLATFORM_LIST[*]}
 
   启动界面：   r2g ui            然后浏览器打开 http://127.0.0.1:8770
   远程服务器： 在你自己的电脑上运行  ssh -N -L 8770:127.0.0.1:8770 <用户>@<服务器>

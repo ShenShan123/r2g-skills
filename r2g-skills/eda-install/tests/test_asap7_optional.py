@@ -28,6 +28,7 @@ A7_VARS = ("CALIBRE_EXE", "MGC_HOME", "MGLS_LICENSE_FILE", "SALT_LICENSE_SERVER"
 
 def _env(**extra):
     env = {k: v for k, v in os.environ.items() if k not in A7_VARS}
+    env["R2G_ASAP7_DETECT"] = "0"              # these tests are about pins, not host detection (test_asap7_detect.py)
     env.update(extra)
     return env
 

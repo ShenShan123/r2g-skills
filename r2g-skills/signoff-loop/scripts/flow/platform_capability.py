@@ -301,6 +301,9 @@ def asap7_route(env: dict | None = None) -> str:
 ASAP7_REQUIREMENTS = (
     ("calibre_exe", "Calibre executable", "Calibre 可执行文件",
      "set CALIBRE_EXE (or MGC_HOME), or put `calibre` on PATH"),
+    ("calibre_runs", "Calibre starts on this host", "Calibre 能在本机启动",
+     "`calibre -version` must succeed: install the OS libraries it reports missing (on Ubuntu e.g. libnuma1), "
+     "and on a site whose installation needs it set USE_CALIBRE_VCO (e.g. aok)"),
     ("calibre_licence", "Calibre licence", "Calibre 许可证",
      "set MGLS_LICENSE_FILE (or SALT_LICENSE_SERVER / LM_LICENSE_FILE) to a reachable "
      "licence server (port@host) or a readable licence file"),
@@ -333,6 +336,47 @@ def find_calibre(env: dict | None = None) -> str | None:
         if c and os.path.isfile(c) and os.access(c, os.X_OK):
             return c
     return shutil.which("calibre", path=e.get("PATH", os.defpath))
+
+
+def calibre_command(exe: str) -> list[str]:
+    """How to start the Calibre launcher. It is a `#!/bin/sh` script that uses bash syntax (`<<<`, `==`); where
+    /bin/sh is dash (Debian, Ubuntu, most containers) it dies with "Syntax error: redirection unexpected" before
+    Calibre starts. Run such a launcher through bash; a binary or a bash-shebang script runs as is."""
+    try:
+        with open(exe, "rb") as f:
+            head = f.read(64)
+    except OSError:
+        return [exe]
+    if head.startswith(b"#!/bin/sh") and os.path.realpath("/bin/sh").rsplit("/", 1)[-1] != "bash":
+        bash = shutil.which("bash")
+        if bash:
+            return [bash, exe]
+    return [exe]
+
+
+_RUNS_CACHE: dict = {}
+
+
+def calibre_runs(exe: str | None, env: dict | None = None, timeout: float = 60.0) -> dict:
+    """Does `calibre -version` actually start? The common silent failures on a correctly licensed site: a missing
+    OS library (libnuma), a dash /bin/sh, a site that needs USE_CALIBRE_VCO. Cached per (exe, env) for the process."""
+    if not exe:
+        return {"ok": False, "detail": "no Calibre executable"}
+    e = dict(os.environ if env is None else env)
+    key = (exe, e.get("USE_CALIBRE_VCO"), e.get("MGC_HOME"), e.get("CALIBRE_HOME"))
+    if key in _RUNS_CACHE:
+        return _RUNS_CACHE[key]
+    try:
+        r = subprocess.run(calibre_command(exe) + ["-version"], capture_output=True, text=True, timeout=timeout, env=e)
+        text = (r.stdout or "") + (r.stderr or "")
+        ok = r.returncode == 0 and "Calibre v" in text
+        line = next((l.strip() for l in text.splitlines() if "Calibre v" in l), "") if ok else \
+            next((l.strip() for l in text.splitlines() if l.strip()), "exit %d" % r.returncode)
+        out = {"ok": ok, "detail" if not ok else "version": line[:200]}
+    except (OSError, subprocess.SubprocessError) as exc:
+        out = {"ok": False, "detail": "%s: %s" % (type(exc).__name__, exc)}
+    _RUNS_CACHE[key] = out
+    return out
 
 
 def _tcp_reachable(host: str, port: int, timeout: float) -> bool:
@@ -459,6 +503,7 @@ def probe_asap7_apparatus(flow_dir: str | None = None, env: dict | None = None) 
     pdir = os.path.join(flow_dir, "platforms", "asap7") if flow_dir else None
     items = {
         "calibre_exe": {"ok": bool(exe), **({"path": exe} if exe else {"detail": "not found"})},
+        "calibre_runs": calibre_runs(exe, e) if exe else {"ok": False, "detail": "no Calibre executable"},
         "calibre_licence": licence_status(e),
         "drc_deck": _deck(drc),
         "lvs_deck": _deck(lvs),
@@ -478,9 +523,11 @@ def probe_asap7_apparatus(flow_dir: str | None = None, env: dict | None = None) 
 
 def asap7_missing(items: dict) -> list[dict]:
     """The missing items in reading order: [{key, label, label_zh, configure, detail}]."""
+    # "Calibre starts" depends on there being a Calibre: with none found, only the executable is missing
+    skip = {"calibre_runs"} if not items.get("calibre_exe", {}).get("ok") else set()
     return [{"key": k, "label": items[k]["label"], "label_zh": items[k]["label_zh"],
              "configure": items[k].get("configure", ""), "detail": items[k].get("detail", "")}
-            for k, *_ in ASAP7_REQUIREMENTS if not items[k]["ok"]]
+            for k, *_ in ASAP7_REQUIREMENTS if k in items and not items[k]["ok"] and k not in skip]
 
 
 def ensure_asap7_config(config_mk: str, route: str | None = None) -> list[str]:

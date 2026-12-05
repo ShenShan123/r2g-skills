@@ -184,7 +184,7 @@ def calibre(args: list, cwd: Path, log: Path, timeout: int, env: dict, exe: str)
         attempt += 1
         with Seat():
             t_run = time.monotonic()
-            rc = run([exe] + args, cwd, log, timeout, env)
+            rc = run(pc.calibre_command(exe) + args, cwd, log, timeout, env)
             wall = round(time.monotonic() - t_run, 1)
         text = log.read_text(errors="replace") if log.is_file() else ""
         licence = rc not in (0, 124) and bool(LICENCE_ERROR.search(text))
@@ -235,7 +235,7 @@ def calibre_env() -> dict:
 
 def calibre_version(exe: str) -> str | None:
     try:
-        out = subprocess.run([exe, "-version"], capture_output=True, text=True, timeout=60).stdout
+        out = subprocess.run(pc.calibre_command(exe) + ["-version"], capture_output=True, text=True, timeout=60).stdout
         m = re.search(r"v\d{4}\.\d[\w.]*", out)
         return m.group(0) if m else None
     except (OSError, subprocess.SubprocessError):

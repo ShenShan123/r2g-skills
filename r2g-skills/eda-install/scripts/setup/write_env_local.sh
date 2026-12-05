@@ -103,6 +103,23 @@ for _t in "${TARGETS[@]}"; do
   fi
 done
 
+# Auto-detect what the operator did not set (2026-12-05): a Calibre install and the official decks found on this
+# host by detect_asap7.sh are pinned like any other tool, so a licensed site gets ASAP7 from the one-click
+# install. The licence itself is never guessed or written from the ambient shell (see above).
+_a7_detected=""
+if [[ -f "$SETUP_DIR/detect_asap7.sh" && "${R2G_ASAP7_DETECT:-1}" != "0" ]]; then
+  while IFS='=' read -r _k _v; do
+    case "$_k" in
+      CALIBRE_DETECTED)        [[ -n "$_v" && -z "${CALIBRE_EXE:-}${MGC_HOME:-}" ]] && { export CALIBRE_EXE="$_v"; _a7_detected+=" calibre"; } ;;
+      CALIBRE_VCO_HINT)        [[ -n "$_v" && -z "${USE_CALIBRE_VCO:-}" && "$_a7_licence_lines" != *USE_CALIBRE_VCO* ]] && \
+                                 _a7_licence_lines+="${_a7_licence_lines:+$'\n'}export USE_CALIBRE_VCO=\"$_v\"   # detected from the install tree" ;;
+      ASAP7_DRC_DECK_DETECTED) [[ -n "$_v" && -z "${ASAP7_CALIBRE_DRC_DECK:-}" ]] && { export ASAP7_CALIBRE_DRC_DECK="$_v"; _a7_detected+=" drc_deck"; } ;;
+      ASAP7_LVS_DECK_DETECTED) [[ -n "$_v" && -z "${ASAP7_CALIBRE_LVS_DECK:-}" ]] && { export ASAP7_CALIBRE_LVS_DECK="$_v"; _a7_detected+=" lvs_deck"; } ;;
+    esac
+  done < <(bash "$SETUP_DIR/detect_asap7.sh" 2>/dev/null)
+  [[ -n "$_a7_detected" ]] && echo "[asap7] detected on this host:$_a7_detected" >&2
+fi
+
 _orfs_install_prefix="${ORFS_ROOT:-}/tools/install/"
 
 # emit_export VAR VALUE [skip_if_under_prefix]
