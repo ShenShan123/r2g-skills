@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from contextvars import ContextVar
 from pathlib import Path
@@ -35,6 +36,8 @@ class Runtime:
 RT = Runtime()
 CURRENT_SESSION = ContextVar('r2g_session', default=None)
 CURRENT_STOP = ContextVar('r2g_stop', default=None)       # the turn's should_stop(), for tools that wait
+CURRENT_ADAPTER = ContextVar('r2g_adapter', default=None)  # the turn's model, for tools that run sub-agents
+CURRENT_USAGE = ContextVar('r2g_usage', default=None)      # callback(payload): record a sub-agent model call
 REGISTRY: dict[str, dict] = {}
 
 # Replay (measuring another model's orchestration of finished R2G jobs without re-running EDA):
@@ -349,6 +352,49 @@ def wait_for_job(job_id: str, timeout_s: int = 120) -> dict:
     if stopped:
         out["stopped_by_user"] = True
     return out
+
+
+@tool("Explain many failed designs at once: each failed design is diagnosed by its own sub-agent (read-only "
+      "tools, its own context), and you receive one short verdict per design (stage, error code, cause, a "
+      "verbatim evidence line, next step) grouped by cause. Use it when a job has several failures, instead "
+      "of calling design_detail/read_log design by design. `grounded: false` means the sub-agent's evidence "
+      "line was not found in what it read: treat that verdict as unconfirmed.",
+      _obj({"job_id": {"type": "string"},
+            "designs": {"type": "array", "items": {"type": "string"},
+                        "description": "failed designs to explain; default: every failed design of the job"},
+            "max_designs": {"type": "integer", "description": "default 12, max 40"}}, ["job_id"]))
+def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int = 12) -> dict:
+    from . import subagents
+    adapter = CURRENT_ADAPTER.get()
+    if adapter is None:
+        return {"error": "diagnose_failures needs the chat's model (not available from this client); "
+                         "use design_detail / read_log per design"}
+    j = RT.store.job(job_id)
+    if not j:
+        return {"error": "no such job"}
+    failed = [d["name"] for d in j["designs"] if d["status"] == "failed"]
+    want = [d for d in (designs or failed) if d in failed]
+    try:
+        cap = max(1, min(int(max_designs), 40))
+    except (TypeError, ValueError):
+        cap = 12
+    todo = want[:cap]
+    # per-design by default: grouping with checked carry-over cost less but answered 49/58 vs 54/58
+    # (experiments/diagnosis_subagents_20261204); R2G_DIAG_GROUPED=1 opts into it for very large batches
+    run = subagents.diagnose_grouped if os.environ.get("R2G_DIAG_GROUPED", "0") == "1" else subagents.diagnose_many
+    verdicts = run(subagents.lighter(adapter), sys.modules[__name__], job_id, todo, should_stop=CURRENT_STOP.get())
+    sink = CURRENT_USAGE.get()
+    for v in verdicts:
+        for u in v.pop("usage", []):
+            if sink is not None:
+                sink({**u, "subagent": "diagnose_failures", "design": v["design"]})
+    return {"job_id": job_id, "failed": len(failed), "diagnosed": len(verdicts),
+            "not_diagnosed": [d for d in want if d not in todo],
+            "groups": subagents.group(verdicts),
+            "verdicts": [{k: v.get(k) for k in ("design", "stage", "error_code", "cause", "evidence", "class",
+                                                 "next_step", "confidence", "grounded", "carried_from", "error")}
+                         for v in verdicts],
+            "subagent_model_calls": sum(v.get("model_calls", 0) for v in verdicts)}
 
 
 def _batch_summary(j: dict) -> dict:

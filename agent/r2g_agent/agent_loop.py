@@ -21,7 +21,11 @@ from pathlib import Path
 from . import context, tools
 from .paths import PKG_DIR, r2g_home
 
-MAX_STEPS = 12
+# 2026-12-05: was 12. Explaining a 12-design failed batch needs ~2 tool calls per design: at 12 steps the plain
+# agent never reached its answer (0 of 12 designs), at 40 it answered 57 of 58 designs over 4 runs using 11-35
+# calls (experiments/diagnosis_subagents_20261204). A turn that needs fewer calls stops earlier; the cap only
+# bounds a runaway turn.
+MAX_STEPS = 40
 MAX_TOOL_RESULT_CHARS = 12000
 
 
@@ -221,9 +225,18 @@ def _run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_
             yield {"type": "tool_call", "id": c["id"], "name": c["name"], "arguments": c["arguments"]}
             token = tools.CURRENT_SESSION.set(sid)
             stop_token = tools.CURRENT_STOP.set(should_stop)
+            ad_token = tools.CURRENT_ADAPTER.set(adapter)
+
+            def _sub_usage(payload, _step=step):
+                # a sub-agent's model call goes into this session's cost ledger like any other
+                sessions.record_usage(sid, uuid.uuid4().hex, {**payload, "step": _step + 1,
+                                                              "usage_reported": True, "stream_complete": True})
+            us_token = tools.CURRENT_USAGE.set(_sub_usage)
             try:
                 result = tools.call(c["name"], c["arguments"])
             finally:
+                tools.CURRENT_USAGE.reset(us_token)
+                tools.CURRENT_ADAPTER.reset(ad_token)
                 tools.CURRENT_STOP.reset(stop_token)
                 tools.CURRENT_SESSION.reset(token)
             yield {"type": "tool_result", "id": c["id"], "name": c["name"], "result": result}
