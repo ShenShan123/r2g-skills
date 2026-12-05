@@ -223,3 +223,20 @@ def test_a_trial_that_restates_a_validated_recipe_is_not_offered(tmp_path):
     lr.record(conn, val, "v1", "repoV1", {}); lr.record(conn, val, "v2", "repoV2", {})
     got = lr.retrieve(conn, val["symptom_id"], "asap7")
     assert [g["recipe_id"] for g in got] == [val["recipe_id"]]             # the same idea, validated: only that one
+
+
+def test_progress_failures_do_not_withdraw_a_stepping_stone(tmp_path):
+    TIE_C = TIE_B.replace("blk", "theblock")
+    recs = [_recipe({"POST_DETAIL_PLACE_TCL": "@asset:t.tcl"}, {"t.tcl": t}) for t in (TIE_A, TIE_B, TIE_C)]
+    conn = sqlite3.connect(tmp_path / "k.sqlite")
+    for i, r in enumerate(recs):
+        lr.record(conn, r, "d%d" % i, "repo%d" % i, {})
+    rep = lr.retrieve(conn, recs[0]["symptom_id"], "asap7")[0]["recipe_id"]
+    for k in range(4):                                   # cleared its symptom every time, design moved on
+        lr.record_use(conn, rep, "p%d" % k, "repoP%d" % k, False, {}, progress=True,
+                      next_symptom={"check": "lvs", "class": "top_pin_mismatch"})
+    got = lr.retrieve(conn, recs[0]["symptom_id"], "asap7")
+    assert got and got[0]["recipe_id"] == rep and got[0]["reuse_failure"] == 0
+    for k in range(2):                                   # real refutations still withdraw it
+        lr.record_use(conn, rep, "f%d" % k, "repoF%d" % k, False, {})
+    assert lr.retrieve(conn, recs[0]["symptom_id"], "asap7") == []

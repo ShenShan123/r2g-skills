@@ -392,7 +392,13 @@ def record(conn: sqlite3.Connection, recipe: dict, design: str, unit: str | None
     return new
 
 
-def record_use(conn: sqlite3.Connection, rid: str, design: str, unit: str | None, success: bool, source: dict) -> None:
+def record_use(conn: sqlite3.Connection, rid: str, design: str, unit: str | None, success: bool, source: dict,
+               progress: bool = False, next_symptom: dict | None = None) -> None:
+    """Record a reuse outcome. `progress` (only meaningful for a failure): the recipe cleared the symptom it is keyed
+    on and the design stopped on a DIFFERENT one (`next_symptom`) -- a step of a stacked repair, not a refutation.
+    Such a failure is kept as evidence but does not count towards withdrawal (retrieve)."""
+    if progress and not success:
+        source = dict(source, progress=True, **({"next_symptom": next_symptom} if next_symptom else {}))
     ensure_schema(conn)
     conn.execute("INSERT OR REPLACE INTO learned_recipe_evidence VALUES (?,?,?,?,?,?)", (
         rid, "reuse_success" if success else "reuse_failure", design, unit, json.dumps(source, sort_keys=True), _now()))
@@ -457,10 +463,14 @@ def retrieve(conn: sqlite3.Connection, sid: str, platform: str, exclude_units=()
             "WHERE symptom_id=? AND platform=?", (sid, platform)):
         if rid in set(exclude_ids or ()):
             continue
-        ev = [(k, u, d) for k, u, d in conn.execute(
-            "SELECT kind, unit, design FROM learned_recipe_evidence WHERE recipe_id=?", (rid,)) if u not in ex]
-        units = {u or d for k, u, d in ev if k == "distilled"}
-        ok = sum(k == "reuse_success" for k, _, _ in ev); bad = sum(k == "reuse_failure" for k, _, _ in ev)
+        ev = [(k, u, d, src) for k, u, d, src in conn.execute(
+            "SELECT kind, unit, design, source_json FROM learned_recipe_evidence WHERE recipe_id=?", (rid,)) if u not in ex]
+        units = {u or d for k, u, d, _ in ev if k == "distilled"}
+        ok = sum(k == "reuse_success" for k, _, _, _ in ev)
+        # a failure that cleared the recipe's own symptom and exposed another is progress, not a refutation
+        # (measured 2026-12-05, gf180: IO_PLACER_V=Metal2 cleared pin_pdn_short 8/8, then the next recipe made all 6
+        # it handed on dual-clean)
+        bad = sum(k == "reuse_failure" and not json.loads(src or "{}").get("progress") for k, _, _, src in ev)
         validated = len(units) + ok >= max(min_units, 1) and bad <= len(units) + ok
         on_trial = not validated and rid in reps and bad <= ok + 1
         if not (validated or on_trial):
