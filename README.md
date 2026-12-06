@@ -38,7 +38,7 @@ bash run.sh t3 paper --upstream "$PWD/paper-work/rtl-repair" --out paper-smoke -
 bash run.sh t3 paper --upstream "$PWD/paper-work/rtl-repair" --out paper-results --jobs 3
 ```
 
-## 教师实跑基线
+## 实跑基线
 
 TEHM 用来自 3 个来源设计的 11 条经验，向另 2 个独立设计的公开案例直接提供固定检索器返回的 Top-1。下表的分母是已有明确适用性标签的案例。
 
