@@ -1,0 +1,18 @@
+{
+  "version": "course-t3-v1",
+  "upstream_url": "https://github.com/ekiwi/rtl-repair.git",
+  "upstream_commit": "71e1afc0b9a2327d008b46acd415cf3f0343a938",
+  "tehm_commit": "5d216581cc044789681576619a9f0ead66234a60",
+  "minimum_python": "3.10",
+  "teacher_python": "3.10.13",
+  "teacher_iverilog": "11.0",
+  "compile_timeout_s": 10,
+  "simulation_timeout_s": 10,
+  "filter_timeout_s": 1,
+  "filter_budget_ms_per_case": 250,
+  "retrieval": "TEHM high_recall, fixed symptom check, ascending experience ID for ties, top 1",
+  "smoke_case": "P01",
+  "public_case_count": 11,
+  "public_boundary_count": 1,
+  "experience_count": 11
+}

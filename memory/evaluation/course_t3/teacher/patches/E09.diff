@@ -1,0 +1,17 @@
+--- benchmarks/cirfix/lshift_reg/lshift_reg_buggy_var.v
++++ benchmarks/cirfix/lshift_reg/lshift_reg.v
+@@ -16,7 +16,7 @@
+  
+         // If load_en is 1, load the value to op
+         // else keep shifting for every clock
+-        if (rstn) begin
++        if (load_en) begin
+           op <= load_val;
+         end else begin
+             for (i = 0; i < 8; i = i + 1) begin
+@@ -27,4 +27,4 @@
+       end
+     end
+ endmodule
+- 
++ 

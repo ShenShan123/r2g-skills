@@ -1,0 +1,583 @@
+{
+  "tools": {
+    "python": "3.10.13",
+    "platform": "Linux-6.8.0-149-generic-x86_64-with-glibc2.35",
+    "git": "71e1afc0b9a2327d008b46acd415cf3f0343a938",
+    "iverilog": "Icarus Verilog version 11.0 (stable) ()",
+    "vvp": "Icarus Verilog runtime version 11.0 (stable) ()"
+  },
+  "cases": {
+    "E01": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 151.41
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.436
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 34.343
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.613
+        }
+      }
+    },
+    "E02": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 197.218
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.893
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 99.143
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.205
+        }
+      }
+    },
+    "E03": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 13.341
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 3.978
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 309.431
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 83.207
+        }
+      }
+    },
+    "E04": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 172.354
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.607
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 35.741
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 6.944
+        }
+      }
+    },
+    "E05": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 81.894
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 6.7
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 24.341
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.372
+        }
+      }
+    },
+    "E06": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 33.827
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.884
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 11.212
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.703
+        }
+      }
+    },
+    "E07": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 10.095
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.279
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.302
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 7.707
+        }
+      }
+    },
+    "E08": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 7.947
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.58
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 9.797
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.423
+        }
+      }
+    },
+    "E09": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 6.92
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.236
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.735
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.342
+        }
+      }
+    },
+    "E10": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.253
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.267
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 7.345
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 3.578
+        }
+      }
+    },
+    "E11": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 12.04
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.245
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.266
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 6.127
+        }
+      }
+    },
+    "P01": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 7.886
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.158
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 9.041
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.188
+        }
+      }
+    },
+    "P02": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.232
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 3.848
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 6.905
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.752
+        }
+      }
+    },
+    "P03": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.607
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.064
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 11.571
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.453
+        }
+      }
+    },
+    "P04": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.859
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.268
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.179
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.195
+        }
+      }
+    },
+    "P05": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 7.192
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.035
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 9.985
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 3.957
+        }
+      }
+    },
+    "P06": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 6.59
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.02
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 9.531
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.379
+        }
+      }
+    },
+    "P07": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 10.697
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 7.629
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 7.43
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 3.985
+        }
+      }
+    },
+    "P08": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 9.232
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.67
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.234
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.119
+        }
+      }
+    },
+    "P09": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 6.464
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.208
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 6.483
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.727
+        }
+      }
+    },
+    "P10": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 10.023
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 3.834
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 10.93
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 5.612
+        }
+      }
+    },
+    "P11": {
+      "buggy": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 8.142
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 4.178
+        }
+      },
+      "reference": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 7.365
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 3.884
+        }
+      }
+    }
+  }
+}

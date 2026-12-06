@@ -1,0 +1,635 @@
+{
+  "sources": [
+    {
+      "id": "E01",
+      "design": "mux_4_1",
+      "lineage": "mux_4_1",
+      "family": "combinational_selection",
+      "bug": "wadden_buggy1",
+      "project": "benchmarks/cirfix/mux_4_1/project.toml",
+      "buggy": "benchmarks/cirfix/mux_4_1/mux_4_1_wadden_buggy1.v",
+      "reference": "benchmarks/cirfix/mux_4_1/mux_4_1.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/mux_4_1/mux_4_1_tb.v"
+        ],
+        "oracle": "benchmarks/cirfix/mux_4_1/oracle_new.txt",
+        "trace": "output_mux_4_1_tb.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/mux_4_1/project.toml": "68ae8231939e2725e8041f933fa74c25f545e6fb67e9f9a363c00ce1e4772f32",
+        "benchmarks/cirfix/mux_4_1/mux_4_1_wadden_buggy1.v": "edef8c2c02d1f92f5bc0a809e72380d5c37f9cc5645e717b84a3b5f0c6917af6",
+        "benchmarks/cirfix/mux_4_1/mux_4_1.v": "69bfd06d82fd33c146a03df25f6d54e290bc9a307fadac89aad6e9adef5d9eeb",
+        "benchmarks/cirfix/mux_4_1/mux_4_1_tb.v": "6737ad4497c15d8e93f69797bc8b5696ac6c8a4a295fdc5aa3b2f66471ce842c",
+        "benchmarks/cirfix/mux_4_1/oracle_new.txt": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+      },
+      "experience": {
+        "mechanism": "duplicate_selection_key",
+        "repair_action": "Restore the missing selector keys in the affected arms.",
+        "applicable_when": "Distinct selector values are collapsed into the same predicate, masking intended branches.",
+        "reject_when": "Do not apply to a correct predicate with incorrect right-hand-side data, an incorrect default alone, or wrong output width.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E02",
+      "design": "mux_4_1",
+      "lineage": "mux_4_1",
+      "family": "combinational_selection",
+      "bug": "wadden_buggy2",
+      "project": "benchmarks/cirfix/mux_4_1/project.toml",
+      "buggy": "benchmarks/cirfix/mux_4_1/mux_4_1_wadden_buggy2.v",
+      "reference": "benchmarks/cirfix/mux_4_1/mux_4_1.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/mux_4_1/mux_4_1_tb.v"
+        ],
+        "oracle": "benchmarks/cirfix/mux_4_1/oracle_new.txt",
+        "trace": "output_mux_4_1_tb.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/mux_4_1/project.toml": "68ae8231939e2725e8041f933fa74c25f545e6fb67e9f9a363c00ce1e4772f32",
+        "benchmarks/cirfix/mux_4_1/mux_4_1_wadden_buggy2.v": "3a14e9dcc61c8987b2f44b0ad44fc25963e4a7e16d96d65ffd89834b98a2f832",
+        "benchmarks/cirfix/mux_4_1/mux_4_1.v": "69bfd06d82fd33c146a03df25f6d54e290bc9a307fadac89aad6e9adef5d9eeb",
+        "benchmarks/cirfix/mux_4_1/mux_4_1_tb.v": "6737ad4497c15d8e93f69797bc8b5696ac6c8a4a295fdc5aa3b2f66471ce842c",
+        "benchmarks/cirfix/mux_4_1/oracle_new.txt": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+      },
+      "experience": {
+        "mechanism": "selector_literal_radix",
+        "repair_action": "Restore the radix and width of each selector literal.",
+        "applicable_when": "Selector labels decode to unintended values after truncation of radix-mismatched literals.",
+        "reject_when": "Do not apply to a missing input bit, wrong RHS, or a default-only error.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E03",
+      "design": "mux_4_1",
+      "lineage": "mux_4_1",
+      "family": "combinational_selection",
+      "bug": "kgoliya_buggy1",
+      "project": "benchmarks/cirfix/mux_4_1/project.toml",
+      "buggy": "benchmarks/cirfix/mux_4_1/mux_4_1_kgoliya_buggy1.v",
+      "reference": "benchmarks/cirfix/mux_4_1/mux_4_1.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/mux_4_1/mux_4_1_tb.v"
+        ],
+        "oracle": "benchmarks/cirfix/mux_4_1/oracle_new.txt",
+        "trace": "output_mux_4_1_tb.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/mux_4_1/project.toml": "68ae8231939e2725e8041f933fa74c25f545e6fb67e9f9a363c00ce1e4772f32",
+        "benchmarks/cirfix/mux_4_1/mux_4_1_kgoliya_buggy1.v": "98752cc9920c28b6e35b9aa3f6b878c9b27d1551a9e9c5cd296cc7f7c56a9d5a",
+        "benchmarks/cirfix/mux_4_1/mux_4_1.v": "69bfd06d82fd33c146a03df25f6d54e290bc9a307fadac89aad6e9adef5d9eeb",
+        "benchmarks/cirfix/mux_4_1/mux_4_1_tb.v": "6737ad4497c15d8e93f69797bc8b5696ac6c8a4a295fdc5aa3b2f66471ce842c",
+        "benchmarks/cirfix/mux_4_1/oracle_new.txt": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+      },
+      "experience": {
+        "mechanism": "port_width",
+        "repair_action": "Restore the output declaration width to match the data contract.",
+        "applicable_when": "A scalar output declaration truncates the specified vector result.",
+        "reject_when": "Do not widen a correctly declared port or use this to fix an incorrectly sized literal.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E04",
+      "design": "mux_4_1",
+      "lineage": "mux_4_1",
+      "family": "combinational_selection",
+      "bug": "buggy_var",
+      "project": "benchmarks/cirfix/mux_4_1/project.toml",
+      "buggy": "benchmarks/cirfix/mux_4_1/mux_4_1_buggy_var.v",
+      "reference": "benchmarks/cirfix/mux_4_1/mux_4_1.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/mux_4_1/mux_4_1_tb.v"
+        ],
+        "oracle": "benchmarks/cirfix/mux_4_1/oracle_new.txt",
+        "trace": "output_mux_4_1_tb.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/mux_4_1/project.toml": "68ae8231939e2725e8041f933fa74c25f545e6fb67e9f9a363c00ce1e4772f32",
+        "benchmarks/cirfix/mux_4_1/mux_4_1_buggy_var.v": "2a2a8128f7382ddf8d9494c773dd87af7d3cc2ca86b2c274c96b34c13e6aec8d",
+        "benchmarks/cirfix/mux_4_1/mux_4_1.v": "69bfd06d82fd33c146a03df25f6d54e290bc9a307fadac89aad6e9adef5d9eeb",
+        "benchmarks/cirfix/mux_4_1/mux_4_1_tb.v": "6737ad4497c15d8e93f69797bc8b5696ac6c8a4a295fdc5aa3b2f66471ce842c",
+        "benchmarks/cirfix/mux_4_1/oracle_new.txt": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+      },
+      "experience": {
+        "mechanism": "branch_rhs",
+        "repair_action": "Reconnect the affected selector arm to the specified input.",
+        "applicable_when": "The selector is correct but the chosen result uses the wrong source.",
+        "reject_when": "Does not repair wrong selection predicates or output sizing.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E05",
+      "design": "lshift_reg",
+      "lineage": "lshift_reg",
+      "family": "clocked_state_update",
+      "bug": "wadden_buggy1",
+      "project": "benchmarks/cirfix/lshift_reg/project.toml",
+      "buggy": "benchmarks/cirfix/lshift_reg/lshift_reg_wadden_buggy1.v",
+      "reference": "benchmarks/cirfix/lshift_reg/lshift_reg.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v"
+        ],
+        "oracle": "benchmarks/cirfix/lshift_reg/oracle.txt",
+        "trace": "output_lshift_reg_tb_t1.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/lshift_reg/project.toml": "0c62d59fbd3e0be208227d65a280c7ea44bf9070060643788db5cd36a4f7294b",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_wadden_buggy1.v": "23f0b38f094f253c2a1382c9062e4e3338df7410a8851fa515a37d2ccc3d0a50",
+        "benchmarks/cirfix/lshift_reg/lshift_reg.v": "53eb93a0199609d39e5faeedd4d9a8d688c22ab82fdfcbf190230271c896f4c4",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v": "e318ab47afb0b97696ecc43daba9b864e9a0e894980ff043af261d63925b490c",
+        "benchmarks/cirfix/lshift_reg/oracle.txt": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+      },
+      "experience": {
+        "mechanism": "clocked_nonblocking",
+        "repair_action": "Restore nonblocking state updates in the affected edge-triggered process, preserving delays and leaving local temporaries alone.",
+        "applicable_when": "Blocking writes in an edge-triggered process change the visibility of registered state during the clock event.",
+        "reject_when": "Does not repair counter arithmetic, missing reset logic, or an incomplete combinational sensitivity list.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E06",
+      "design": "lshift_reg",
+      "lineage": "lshift_reg",
+      "family": "clocked_state_update",
+      "bug": "wadden_buggy2",
+      "project": "benchmarks/cirfix/lshift_reg/project.toml",
+      "buggy": "benchmarks/cirfix/lshift_reg/lshift_reg_wadden_buggy2.v",
+      "reference": "benchmarks/cirfix/lshift_reg/lshift_reg.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v"
+        ],
+        "oracle": "benchmarks/cirfix/lshift_reg/oracle.txt",
+        "trace": "output_lshift_reg_tb_t1.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/lshift_reg/project.toml": "0c62d59fbd3e0be208227d65a280c7ea44bf9070060643788db5cd36a4f7294b",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_wadden_buggy2.v": "76957fd159d86cf1ce8b9dfea6e3254b947de0a1c707ef0ce20fb704e81961cc",
+        "benchmarks/cirfix/lshift_reg/lshift_reg.v": "53eb93a0199609d39e5faeedd4d9a8d688c22ab82fdfcbf190230271c896f4c4",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v": "e318ab47afb0b97696ecc43daba9b864e9a0e894980ff043af261d63925b490c",
+        "benchmarks/cirfix/lshift_reg/oracle.txt": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+      },
+      "experience": {
+        "mechanism": "reset_polarity",
+        "repair_action": "Test the active-low reset with a negated predicate.",
+        "applicable_when": "A reset assignment exists but the predicate treats asserted reset as deasserted.",
+        "reject_when": "Does not create missing reset assignments, supply a default next state, or repair intentionally active-high reset.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E07",
+      "design": "lshift_reg",
+      "lineage": "lshift_reg",
+      "family": "clocked_state_update",
+      "bug": "kgoliya_buggy1",
+      "project": "benchmarks/cirfix/lshift_reg/project.toml",
+      "buggy": "benchmarks/cirfix/lshift_reg/lshift_reg_kgoliya_buggy1.v",
+      "reference": "benchmarks/cirfix/lshift_reg/lshift_reg.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v"
+        ],
+        "oracle": "benchmarks/cirfix/lshift_reg/oracle.txt",
+        "trace": "output_lshift_reg_tb_t1.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/lshift_reg/project.toml": "0c62d59fbd3e0be208227d65a280c7ea44bf9070060643788db5cd36a4f7294b",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_kgoliya_buggy1.v": "6ebcffc3529b4910d9b6488680eb4d3d8a9237e1c82222ebd37ebe4b5d885cd2",
+        "benchmarks/cirfix/lshift_reg/lshift_reg.v": "53eb93a0199609d39e5faeedd4d9a8d688c22ab82fdfcbf190230271c896f4c4",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v": "e318ab47afb0b97696ecc43daba9b864e9a0e894980ff043af261d63925b490c",
+        "benchmarks/cirfix/lshift_reg/oracle.txt": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+      },
+      "experience": {
+        "mechanism": "clock_edge",
+        "repair_action": "Bind the state-update process to the rising clock edge.",
+        "applicable_when": "The state update runs on the wrong edge or on both transitions of a rising-edge interface clock.",
+        "reject_when": "Do not change a separate intentional both-edge/asynchronous process or fix update arithmetic with this action.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E08",
+      "design": "lshift_reg",
+      "lineage": "lshift_reg",
+      "family": "clocked_state_update",
+      "bug": "buggy_num",
+      "project": "benchmarks/cirfix/lshift_reg/project.toml",
+      "buggy": "benchmarks/cirfix/lshift_reg/lshift_reg_buggy_num.v",
+      "reference": "benchmarks/cirfix/lshift_reg/lshift_reg.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v"
+        ],
+        "oracle": "benchmarks/cirfix/lshift_reg/oracle.txt",
+        "trace": "output_lshift_reg_tb_t1.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/lshift_reg/project.toml": "0c62d59fbd3e0be208227d65a280c7ea44bf9070060643788db5cd36a4f7294b",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_buggy_num.v": "f19bdad6a4c120b21d9b42c30c0ce7bdd64b53cf1e0d571c4d84431a4653fa0c",
+        "benchmarks/cirfix/lshift_reg/lshift_reg.v": "53eb93a0199609d39e5faeedd4d9a8d688c22ab82fdfcbf190230271c896f4c4",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v": "e318ab47afb0b97696ecc43daba9b864e9a0e894980ff043af261d63925b490c",
+        "benchmarks/cirfix/lshift_reg/oracle.txt": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+      },
+      "experience": {
+        "mechanism": "iteration_start",
+        "repair_action": "Restore the first affected index in the register-update loop.",
+        "applicable_when": "The loop starts too late and leaves intended bits unwritten.",
+        "reject_when": "Does not fix scalar arithmetic, a bad branch predicate, or a missing branch.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E09",
+      "design": "lshift_reg",
+      "lineage": "lshift_reg",
+      "family": "clocked_state_update",
+      "bug": "buggy_var",
+      "project": "benchmarks/cirfix/lshift_reg/project.toml",
+      "buggy": "benchmarks/cirfix/lshift_reg/lshift_reg_buggy_var.v",
+      "reference": "benchmarks/cirfix/lshift_reg/lshift_reg.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v"
+        ],
+        "oracle": "benchmarks/cirfix/lshift_reg/oracle.txt",
+        "trace": "output_lshift_reg_tb_t1.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/lshift_reg/project.toml": "0c62d59fbd3e0be208227d65a280c7ea44bf9070060643788db5cd36a4f7294b",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_buggy_var.v": "636bef349368e77ae068b2f802309f3e425237119d4ec5aaa2790656e446fbe8",
+        "benchmarks/cirfix/lshift_reg/lshift_reg.v": "53eb93a0199609d39e5faeedd4d9a8d688c22ab82fdfcbf190230271c896f4c4",
+        "benchmarks/cirfix/lshift_reg/lshift_reg_tb_t1.v": "e318ab47afb0b97696ecc43daba9b864e9a0e894980ff043af261d63925b490c",
+        "benchmarks/cirfix/lshift_reg/oracle.txt": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+      },
+      "experience": {
+        "mechanism": "load_predicate",
+        "repair_action": "Use the specified load-enable signal to guard the load operation.",
+        "applicable_when": "The load branch is present but checks a different signal.",
+        "reject_when": "Do not replace a legitimate reset predicate or fix a branch-result value.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E10",
+      "design": "flip_flop",
+      "lineage": "flip_flop",
+      "family": "clocked_state_update",
+      "bug": "wadden_buggy1",
+      "project": "benchmarks/cirfix/flip_flop/project.toml",
+      "buggy": "benchmarks/cirfix/flip_flop/tff_wadden_buggy1.v",
+      "reference": "benchmarks/cirfix/flip_flop/tff.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/flip_flop/tff_tb.v"
+        ],
+        "oracle": "benchmarks/cirfix/flip_flop/oracle.txt",
+        "trace": "output_tff_tb.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/flip_flop/project.toml": "e34416f43da0feb4e40f4ce8e1d6ba5b1275c477aa4a7841938da110883fc53a",
+        "benchmarks/cirfix/flip_flop/tff_wadden_buggy1.v": "1cfa3ad12d05360ebf009e2e88f6e2ca55830ceb256e4764563287fa95341b86",
+        "benchmarks/cirfix/flip_flop/tff.v": "a996fb8448c5baa3c90a197be71ee5c1fa1e71485a8ad3a83ef1cb13a57cd5e8",
+        "benchmarks/cirfix/flip_flop/tff_tb.v": "00c500f2e91624d0df330e5fa23f2b47746875e22898684c70ffc100e2251d29",
+        "benchmarks/cirfix/flip_flop/oracle.txt": "4cc9d0f945acef27f975aec129ce48b110635e9acdd590e338974c7d679c4658"
+      },
+      "experience": {
+        "mechanism": "reset_polarity",
+        "repair_action": "Restore the asserted-low test guarding the state reset.",
+        "applicable_when": "The existing reset assignment is reached on the wrong polarity.",
+        "reject_when": "Does not add missing reset assignments, restore an FSM default, or handle a documented active-high reset.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    },
+    {
+      "id": "E11",
+      "design": "flip_flop",
+      "lineage": "flip_flop",
+      "family": "clocked_state_update",
+      "bug": "wadden_buggy2",
+      "project": "benchmarks/cirfix/flip_flop/project.toml",
+      "buggy": "benchmarks/cirfix/flip_flop/tff_wadden_buggy2.v",
+      "reference": "benchmarks/cirfix/flip_flop/tff.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/flip_flop/tff_tb.v"
+        ],
+        "oracle": "benchmarks/cirfix/flip_flop/oracle.txt",
+        "trace": "output_tff_tb.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/flip_flop/project.toml": "e34416f43da0feb4e40f4ce8e1d6ba5b1275c477aa4a7841938da110883fc53a",
+        "benchmarks/cirfix/flip_flop/tff_wadden_buggy2.v": "16b4b29fd42b4b13eadc7bbb949fc851348aedb13bd3917c1c1029fa6cb6f498",
+        "benchmarks/cirfix/flip_flop/tff.v": "a996fb8448c5baa3c90a197be71ee5c1fa1e71485a8ad3a83ef1cb13a57cd5e8",
+        "benchmarks/cirfix/flip_flop/tff_tb.v": "00c500f2e91624d0df330e5fa23f2b47746875e22898684c70ffc100e2251d29",
+        "benchmarks/cirfix/flip_flop/oracle.txt": "4cc9d0f945acef27f975aec129ce48b110635e9acdd590e338974c7d679c4658"
+      },
+      "experience": {
+        "mechanism": "reset_and_toggle",
+        "repair_action": "Restore active-low reset and toggle only when the enable is asserted.",
+        "applicable_when": "Both the reset predicate and the distinction between hold and toggle are incorrect.",
+        "reject_when": "Requires a toggle/hold contract and independent evidence for both changes.",
+        "patch_origin": "benchmark_reference_restoration"
+      }
+    }
+  ],
+  "targets": [
+    {
+      "id": "P01",
+      "design": "decoder_3_to_8",
+      "lineage": "decoder_3_to_8",
+      "family": "combinational_selection",
+      "bug": "wadden_buggy1",
+      "project": "benchmarks/cirfix/decoder_3_to_8/project.toml",
+      "buggy": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_wadden_buggy1.v",
+      "reference": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v",
+      "test": {
+        "type": "decoder_truth_table",
+        "files": [
+          "decoder_tb.v"
+        ],
+        "trace": "decoder_trace.csv",
+        "testbench_sha256": "17568fc87cdd52c04cc84eddf5ad59adbcfa7d0af0786358dd1a1b11b4a88385"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/decoder_3_to_8/project.toml": "c3438c940ef8b59dd8e7a80d263c4d8ae3e78c0be09d73d68e7e2ae3c4bc4d04",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_wadden_buggy1.v": "3c729d97d0e66811666659263e2116b231432d04526b32affa8b745a2a17ef0d",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v": "e7ca6fc6dca0b68f59dda0d7a3287c7cb180e33306ba89a85c05005364b71423"
+      }
+    },
+    {
+      "id": "P02",
+      "design": "decoder_3_to_8",
+      "lineage": "decoder_3_to_8",
+      "family": "combinational_selection",
+      "bug": "wadden_buggy2",
+      "project": "benchmarks/cirfix/decoder_3_to_8/project.toml",
+      "buggy": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_wadden_buggy2.v",
+      "reference": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v",
+      "test": {
+        "type": "decoder_truth_table",
+        "files": [
+          "decoder_tb.v"
+        ],
+        "trace": "decoder_trace.csv",
+        "testbench_sha256": "17568fc87cdd52c04cc84eddf5ad59adbcfa7d0af0786358dd1a1b11b4a88385"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/decoder_3_to_8/project.toml": "c3438c940ef8b59dd8e7a80d263c4d8ae3e78c0be09d73d68e7e2ae3c4bc4d04",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_wadden_buggy2.v": "935657a2b336728058d106e4c5fa97dd0018b55d64eec75b50cbe4ead3e029ff",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v": "e7ca6fc6dca0b68f59dda0d7a3287c7cb180e33306ba89a85c05005364b71423"
+      }
+    },
+    {
+      "id": "P03",
+      "design": "decoder_3_to_8",
+      "lineage": "decoder_3_to_8",
+      "family": "combinational_selection",
+      "bug": "buggy_num",
+      "project": "benchmarks/cirfix/decoder_3_to_8/project.toml",
+      "buggy": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_buggy_num.v",
+      "reference": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v",
+      "test": {
+        "type": "decoder_truth_table",
+        "files": [
+          "decoder_tb.v"
+        ],
+        "trace": "decoder_trace.csv",
+        "testbench_sha256": "17568fc87cdd52c04cc84eddf5ad59adbcfa7d0af0786358dd1a1b11b4a88385"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/decoder_3_to_8/project.toml": "c3438c940ef8b59dd8e7a80d263c4d8ae3e78c0be09d73d68e7e2ae3c4bc4d04",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_buggy_num.v": "78e70395e4771b5356282667d462cf7b753b8f3b8c63c89564a436363a173b77",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v": "e7ca6fc6dca0b68f59dda0d7a3287c7cb180e33306ba89a85c05005364b71423"
+      }
+    },
+    {
+      "id": "P04",
+      "design": "decoder_3_to_8",
+      "lineage": "decoder_3_to_8",
+      "family": "combinational_selection",
+      "bug": "buggy_var",
+      "project": "benchmarks/cirfix/decoder_3_to_8/project.toml",
+      "buggy": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_buggy_var.v",
+      "reference": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v",
+      "test": {
+        "type": "decoder_truth_table",
+        "files": [
+          "decoder_tb.v"
+        ],
+        "trace": "decoder_trace.csv",
+        "testbench_sha256": "17568fc87cdd52c04cc84eddf5ad59adbcfa7d0af0786358dd1a1b11b4a88385"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/decoder_3_to_8/project.toml": "c3438c940ef8b59dd8e7a80d263c4d8ae3e78c0be09d73d68e7e2ae3c4bc4d04",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_buggy_var.v": "17d9f383545b7e71df8c9cd1877bfd14a3b6f3eb29696c4ade69a1cf377f469d",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v": "e7ca6fc6dca0b68f59dda0d7a3287c7cb180e33306ba89a85c05005364b71423"
+      }
+    },
+    {
+      "id": "P05",
+      "design": "decoder_3_to_8",
+      "lineage": "decoder_3_to_8",
+      "family": "combinational_selection",
+      "bug": "super_buggy",
+      "project": "benchmarks/cirfix/decoder_3_to_8/project.toml",
+      "buggy": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_super_buggy.v",
+      "reference": "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v",
+      "test": {
+        "type": "decoder_truth_table",
+        "files": [
+          "decoder_tb.v"
+        ],
+        "trace": "decoder_trace.csv",
+        "testbench_sha256": "17568fc87cdd52c04cc84eddf5ad59adbcfa7d0af0786358dd1a1b11b4a88385"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/decoder_3_to_8/project.toml": "c3438c940ef8b59dd8e7a80d263c4d8ae3e78c0be09d73d68e7e2ae3c4bc4d04",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8_super_buggy.v": "2a5d8b5698568afa8404f310520b7a6aa354c79cd2b6928a18c6c7ea0665016d",
+        "benchmarks/cirfix/decoder_3_to_8/decoder_3_to_8.v": "e7ca6fc6dca0b68f59dda0d7a3287c7cb180e33306ba89a85c05005364b71423"
+      }
+    },
+    {
+      "id": "P06",
+      "design": "first_counter_overflow",
+      "lineage": "first_counter_overflow",
+      "family": "clocked_state_update",
+      "bug": "wadden_buggy1",
+      "project": "benchmarks/cirfix/first_counter_overflow/project.toml",
+      "buggy": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow_wadden_buggy1.v",
+      "reference": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v"
+        ],
+        "oracle": "benchmarks/cirfix/first_counter_overflow/oracle.txt",
+        "trace": "output_first_counter_tb_t3.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/first_counter_overflow/project.toml": "93fb3ee398d4f84e71de71c3f5a56645e1acd06b79cbe679ded94d7b73900c07",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow_wadden_buggy1.v": "59e6241a4d7dbc084b3724290a3054dee9ed85b7b4a19521dea42e2ae602542a",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v": "c3bb2a41d0bef3689ce1aa50c3974e99eda2a79a9e379475a7bdcff7fe3039b9",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v": "55d38699772c6d5db8f54e3ced962147b25e95bba024d4eb8a5bbce6710a2703",
+        "benchmarks/cirfix/first_counter_overflow/oracle.txt": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+      }
+    },
+    {
+      "id": "P07",
+      "design": "first_counter_overflow",
+      "lineage": "first_counter_overflow",
+      "family": "clocked_state_update",
+      "bug": "kgoliya_buggy1",
+      "project": "benchmarks/cirfix/first_counter_overflow/project.toml",
+      "buggy": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow_kgoliya_buggy1.v",
+      "reference": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v"
+        ],
+        "oracle": "benchmarks/cirfix/first_counter_overflow/oracle.txt",
+        "trace": "output_first_counter_tb_t3.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/first_counter_overflow/project.toml": "93fb3ee398d4f84e71de71c3f5a56645e1acd06b79cbe679ded94d7b73900c07",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow_kgoliya_buggy1.v": "666ee00de82562bc03cdc9bc8324082bb6d5018cbfd24f5829839224dd300ff5",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v": "c3bb2a41d0bef3689ce1aa50c3974e99eda2a79a9e379475a7bdcff7fe3039b9",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v": "55d38699772c6d5db8f54e3ced962147b25e95bba024d4eb8a5bbce6710a2703",
+        "benchmarks/cirfix/first_counter_overflow/oracle.txt": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+      }
+    },
+    {
+      "id": "P08",
+      "design": "first_counter_overflow",
+      "lineage": "first_counter_overflow",
+      "family": "clocked_state_update",
+      "bug": "wadden_buggy2",
+      "project": "benchmarks/cirfix/first_counter_overflow/project.toml",
+      "buggy": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow_wadden_buggy2.v",
+      "reference": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v"
+        ],
+        "oracle": "benchmarks/cirfix/first_counter_overflow/oracle.txt",
+        "trace": "output_first_counter_tb_t3.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/first_counter_overflow/project.toml": "93fb3ee398d4f84e71de71c3f5a56645e1acd06b79cbe679ded94d7b73900c07",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow_wadden_buggy2.v": "f1ec98ffdb55c023401b42866fa227b535bc96d284a2739de97c173a181db22f",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v": "c3bb2a41d0bef3689ce1aa50c3974e99eda2a79a9e379475a7bdcff7fe3039b9",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v": "55d38699772c6d5db8f54e3ced962147b25e95bba024d4eb8a5bbce6710a2703",
+        "benchmarks/cirfix/first_counter_overflow/oracle.txt": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+      }
+    },
+    {
+      "id": "P09",
+      "design": "first_counter_overflow",
+      "lineage": "first_counter_overflow",
+      "family": "clocked_state_update",
+      "bug": "buggy_all",
+      "project": "benchmarks/cirfix/first_counter_overflow/project.toml",
+      "buggy": "benchmarks/cirfix/first_counter_overflow/first_counter_buggy_all.v",
+      "reference": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v"
+        ],
+        "oracle": "benchmarks/cirfix/first_counter_overflow/oracle.txt",
+        "trace": "output_first_counter_tb_t3.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/first_counter_overflow/project.toml": "93fb3ee398d4f84e71de71c3f5a56645e1acd06b79cbe679ded94d7b73900c07",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_buggy_all.v": "e6e5ce2988538c26acf3fa925563d05b554aebafb4626948d65b12bb66b1c9be",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v": "c3bb2a41d0bef3689ce1aa50c3974e99eda2a79a9e379475a7bdcff7fe3039b9",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v": "55d38699772c6d5db8f54e3ced962147b25e95bba024d4eb8a5bbce6710a2703",
+        "benchmarks/cirfix/first_counter_overflow/oracle.txt": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+      }
+    },
+    {
+      "id": "P10",
+      "design": "first_counter_overflow",
+      "lineage": "first_counter_overflow",
+      "family": "clocked_state_update",
+      "bug": "buggy_counter",
+      "project": "benchmarks/cirfix/first_counter_overflow/project.toml",
+      "buggy": "benchmarks/cirfix/first_counter_overflow/first_counter_buggy_counter.v",
+      "reference": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v"
+        ],
+        "oracle": "benchmarks/cirfix/first_counter_overflow/oracle.txt",
+        "trace": "output_first_counter_tb_t3.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/first_counter_overflow/project.toml": "93fb3ee398d4f84e71de71c3f5a56645e1acd06b79cbe679ded94d7b73900c07",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_buggy_counter.v": "25e09a4a770bcc0ccd969bc71b9e65cdd32d6e44149f08a4ae442103d99c9175",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v": "c3bb2a41d0bef3689ce1aa50c3974e99eda2a79a9e379475a7bdcff7fe3039b9",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v": "55d38699772c6d5db8f54e3ced962147b25e95bba024d4eb8a5bbce6710a2703",
+        "benchmarks/cirfix/first_counter_overflow/oracle.txt": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+      }
+    },
+    {
+      "id": "P11",
+      "design": "first_counter_overflow",
+      "lineage": "first_counter_overflow",
+      "family": "clocked_state_update",
+      "bug": "buggy_overflow",
+      "project": "benchmarks/cirfix/first_counter_overflow/project.toml",
+      "buggy": "benchmarks/cirfix/first_counter_overflow/first_counter_buggy_overflow.v",
+      "reference": "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v",
+      "test": {
+        "type": "upstream_csv",
+        "files": [
+          "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v"
+        ],
+        "oracle": "benchmarks/cirfix/first_counter_overflow/oracle.txt",
+        "trace": "output_first_counter_tb_t3.txt"
+      },
+      "upstream_sha256": {
+        "benchmarks/cirfix/first_counter_overflow/project.toml": "93fb3ee398d4f84e71de71c3f5a56645e1acd06b79cbe679ded94d7b73900c07",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_buggy_overflow.v": "ec51b36b5bbce80a1e95c5ce28d1b4212bcb3171911ec11902dc5fe2c16121c4",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_overflow.v": "c3bb2a41d0bef3689ce1aa50c3974e99eda2a79a9e379475a7bdcff7fe3039b9",
+        "benchmarks/cirfix/first_counter_overflow/first_counter_tb_t3.v": "55d38699772c6d5db8f54e3ced962147b25e95bba024d4eb8a5bbce6710a2703",
+        "benchmarks/cirfix/first_counter_overflow/oracle.txt": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+      }
+    }
+  ],
+  "boundary": {
+    "id": "B01",
+    "redacted_from": "P01",
+    "description": "A real target with the RTL, trace and constraints withheld."
+  },
+  "pilot_exclusions": [
+    {
+      "design": "decoder_3_to_8",
+      "bug": "kgoliya_buggy1",
+      "reason": "Syntax error in the continuous assignment, outside the fixed functional-defect cohort."
+    }
+  ]
+}

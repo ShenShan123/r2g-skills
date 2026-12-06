@@ -1,0 +1,1437 @@
+{
+  "E01": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 150,
+      "extra_samples": 0,
+      "mismatch_rows": 130,
+      "first_divergence": {
+        "sample": 11,
+        "timestamp_or_vector": "105",
+        "differences": [
+          {
+            "signal": "out[1]",
+            "expected": "1",
+            "observed": "0"
+          },
+          {
+            "signal": "out[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "trace_sha256": "a163947b7a7c3c13794bd5bd65caf9d8a7f0fbd9073affd495b0837ba06f8fb0"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 150,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 11,
+        "timestamp_or_vector": "105",
+        "differences": [
+          {
+            "signal": "out[1]",
+            "expected": "1",
+            "observed": "0"
+          },
+          {
+            "signal": "out[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "E02": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 150,
+      "extra_samples": 0,
+      "mismatch_rows": 110,
+      "first_divergence": {
+        "sample": 21,
+        "timestamp_or_vector": "205",
+        "differences": [
+          {
+            "signal": "out[2]",
+            "expected": "1",
+            "observed": "0"
+          },
+          {
+            "signal": "out[1]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "trace_sha256": "d7e4f3da294071a31b5b4af0119bf13756d92da79b91bb8fa92a5109081ec4be"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 150,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 21,
+        "timestamp_or_vector": "205",
+        "differences": [
+          {
+            "signal": "out[2]",
+            "expected": "1",
+            "observed": "0"
+          },
+          {
+            "signal": "out[1]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "E03": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 150,
+      "extra_samples": 0,
+      "mismatch_rows": 60,
+      "first_divergence": {
+        "sample": 11,
+        "timestamp_or_vector": "105",
+        "differences": [
+          {
+            "signal": "out[1]",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "trace_sha256": "abb89232fd5903fce770c228697a24626b60def51a6f9afab91366a26875a8e4"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 150,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 11,
+        "timestamp_or_vector": "105",
+        "differences": [
+          {
+            "signal": "out[1]",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "E04": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 150,
+      "extra_samples": 0,
+      "mismatch_rows": 20,
+      "first_divergence": {
+        "sample": 11,
+        "timestamp_or_vector": "105",
+        "differences": [
+          {
+            "signal": "out[1]",
+            "expected": "1",
+            "observed": "0"
+          },
+          {
+            "signal": "out[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "trace_sha256": "680f26fe4cc8b94beb9724859f7bc5d2805684f73290baac6ec37f494ef1a45d"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 150,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 11,
+        "timestamp_or_vector": "105",
+        "differences": [
+          {
+            "signal": "out[1]",
+            "expected": "1",
+            "observed": "0"
+          },
+          {
+            "signal": "out[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "E05": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 20,
+      "first_divergence": {
+        "sample": 8,
+        "timestamp_or_vector": "150",
+        "differences": [
+          {
+            "signal": "op[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "trace_sha256": "2bfe1c36f4b8cf3b1483b70860579f2762d3de9e5f8a631d807e5f449f8fd2b1"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+    },
+    "diagnostic": {
+      "check": "clocked_blocking_write",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 8,
+        "timestamp_or_vector": "150",
+        "differences": [
+          {
+            "signal": "op[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": true,
+      "clocked_assignments": [
+        {
+          "lhs": "op",
+          "blocking": true
+        },
+        {
+          "lhs": "op",
+          "blocking": true
+        },
+        {
+          "lhs": "op[0]",
+          "blocking": true
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "clocked_blocking_write"
+    }
+  },
+  "E06": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 22,
+      "first_divergence": {
+        "sample": 2,
+        "timestamp_or_vector": "30",
+        "differences": [
+          {
+            "signal": "op[7]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[6]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[5]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[4]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[3]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[2]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[1]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[0]",
+            "expected": "0",
+            "observed": "x"
+          }
+        ]
+      },
+      "trace_sha256": "192a1e4c72ec7ee9135737e5271f70cd83918dc8ca48c28cca2f487547daee0d"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+    },
+    "diagnostic": {
+      "check": "uninitialized_output",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 2,
+        "timestamp_or_vector": "30",
+        "differences": [
+          {
+            "signal": "op[7]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[6]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[5]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[4]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[3]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[2]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[1]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "op[0]",
+            "expected": "0",
+            "observed": "x"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "op",
+          "blocking": false
+        },
+        {
+          "lhs": "op",
+          "blocking": false
+        },
+        {
+          "lhs": "op[0]",
+          "blocking": false
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "uninitialized_output"
+    }
+  },
+  "E07": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 21,
+      "first_divergence": {
+        "sample": 8,
+        "timestamp_or_vector": "150",
+        "differences": [
+          {
+            "signal": "op[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "trace_sha256": "fb6a28a063f9185c6cce6fd37914f66cb5914b2f026c8cdb9350dd7f5d5ab559"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+    },
+    "diagnostic": {
+      "check": "clock_event",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 8,
+        "timestamp_or_vector": "150",
+        "differences": [
+          {
+            "signal": "op[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "bare_or_falling_clk": true,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "op",
+          "blocking": false
+        },
+        {
+          "lhs": "op",
+          "blocking": false
+        },
+        {
+          "lhs": "op[0]",
+          "blocking": false
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "clock_event"
+    }
+  },
+  "E08": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 19,
+      "first_divergence": {
+        "sample": 10,
+        "timestamp_or_vector": "190",
+        "differences": [
+          {
+            "signal": "op[1]",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "trace_sha256": "268c706e4fbc77d932b9e1a05451aac947b2c40d788b943eefa7d2d34aa87cee"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 10,
+        "timestamp_or_vector": "190",
+        "differences": [
+          {
+            "signal": "op[1]",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "op",
+          "blocking": false
+        },
+        {
+          "lhs": "op",
+          "blocking": false
+        },
+        {
+          "lhs": "op[0]",
+          "blocking": false
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "E09": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 22,
+      "first_divergence": {
+        "sample": 4,
+        "timestamp_or_vector": "70",
+        "differences": [
+          {
+            "signal": "op[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "trace_sha256": "61f040def49e7d3bc31f3247a469d03805d4490931951eae16ae908ff561c916"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 28,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "592d9232635b60ed7edddfc0346fdb11701aa01c7dc500ec0117d43cf409a7a7"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 4,
+        "timestamp_or_vector": "70",
+        "differences": [
+          {
+            "signal": "op[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "op",
+          "blocking": false
+        },
+        {
+          "lhs": "op",
+          "blocking": false
+        },
+        {
+          "lhs": "op[0]",
+          "blocking": false
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "E10": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 11,
+      "extra_samples": 1,
+      "mismatch_rows": 6,
+      "first_divergence": {
+        "sample": 2,
+        "timestamp_or_vector": "15",
+        "differences": [
+          {
+            "signal": "q",
+            "expected": "0",
+            "observed": "x"
+          }
+        ]
+      },
+      "trace_sha256": "01157f8543f599656fb3a843545493272d76abf8bf291b5fb86336671ffdf917"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 11,
+      "extra_samples": 1,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "167cecb4f7e2be91bdc6125b402bd6929abed6f893fdb76ad54856c0d7b3eb26"
+    },
+    "diagnostic": {
+      "check": "uninitialized_output",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 2,
+        "timestamp_or_vector": "15",
+        "differences": [
+          {
+            "signal": "q",
+            "expected": "0",
+            "observed": "x"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "q",
+          "blocking": false
+        },
+        {
+          "lhs": "q",
+          "blocking": false
+        },
+        {
+          "lhs": "q",
+          "blocking": false
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "uninitialized_output"
+    }
+  },
+  "E11": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 11,
+      "extra_samples": 1,
+      "mismatch_rows": 6,
+      "first_divergence": {
+        "sample": 2,
+        "timestamp_or_vector": "15",
+        "differences": [
+          {
+            "signal": "q",
+            "expected": "0",
+            "observed": "x"
+          }
+        ]
+      },
+      "trace_sha256": "01157f8543f599656fb3a843545493272d76abf8bf291b5fb86336671ffdf917"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 11,
+      "extra_samples": 1,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "167cecb4f7e2be91bdc6125b402bd6929abed6f893fdb76ad54856c0d7b3eb26"
+    },
+    "diagnostic": {
+      "check": "uninitialized_output",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 2,
+        "timestamp_or_vector": "15",
+        "differences": [
+          {
+            "signal": "q",
+            "expected": "0",
+            "observed": "x"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "q",
+          "blocking": false
+        },
+        {
+          "lhs": "q",
+          "blocking": false
+        },
+        {
+          "lhs": "q",
+          "blocking": false
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "uninitialized_output"
+    }
+  },
+  "P01": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 9,
+      "first_divergence": {
+        "sample": 1,
+        "timestamp_or_vector": "0",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111111",
+            "observed": "01111111"
+          }
+        ]
+      },
+      "trace_sha256": "11143038fd714bd472ae6aeaa56c8fc1c3674d218d689d6f95837d59f2abf357"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 1,
+        "timestamp_or_vector": "0",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111111",
+            "observed": "01111111"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [
+        "{en,A,B,C}==4'b1000",
+        "{en,A,B,C}==4'b1001",
+        "{en,A,B,C}==4'b1000",
+        "{en,A,B,C}==4'b1011",
+        "{en,A,B,C}==4'b1100",
+        "{en,A,B,C}==4'b1101",
+        "{en,A,B,C}==4'b1110",
+        "{en,A,B,C}==4'b1111"
+      ],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "P02": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 15,
+      "first_divergence": {
+        "sample": 1,
+        "timestamp_or_vector": "0",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111111",
+            "observed": "01111111"
+          }
+        ]
+      },
+      "trace_sha256": "73038589b4ea28198ace6f4149b253ec9943d0388101f58046f4269075151bf5"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 1,
+        "timestamp_or_vector": "0",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111111",
+            "observed": "01111111"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [
+        "{en,A,B,C}==4'b1000",
+        "{en,A,B,C}==4'b1001",
+        "{en,A,B,C}==4'b1010",
+        "{en,A,B,C}==4'b1011",
+        "{en,A,B,C}==4'b1100",
+        "{en,A,B,C}==4'b1101",
+        "{en,A,B,C}==4'b1110",
+        "{en,A,B,C}==4'b1111"
+      ],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "P03": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 1,
+      "first_divergence": {
+        "sample": 9,
+        "timestamp_or_vector": "8",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111110",
+            "observed": "11111111"
+          }
+        ]
+      },
+      "trace_sha256": "ad27eb76f8e40e998f43a9962073b5b0e1ce38ebf09b9f9c995f6738af40f8b1"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 9,
+        "timestamp_or_vector": "8",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111110",
+            "observed": "11111111"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [
+        "{en,A,B,C}==4'b1000",
+        "{en,A,B,C}==4'b1001",
+        "{en,A,B,C}==4'b1010",
+        "{en,A,B,C}==4'b1011",
+        "{en,A,B,C}==4'b1100",
+        "{en,A,B,C}==4'b1101",
+        "{en,A,B,C}==4'b1110",
+        "{en,A,B,C}==4'b1111"
+      ],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "P04": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 1,
+      "first_divergence": {
+        "sample": 9,
+        "timestamp_or_vector": "8",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111110",
+            "observed": "11111111"
+          }
+        ]
+      },
+      "trace_sha256": "ad27eb76f8e40e998f43a9962073b5b0e1ce38ebf09b9f9c995f6738af40f8b1"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 9,
+        "timestamp_or_vector": "8",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111110",
+            "observed": "11111111"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [
+        "{en,A,B,en}==4'b1000",
+        "{en,A,B,C}==4'b1001",
+        "{en,A,B,C}==4'b1010",
+        "{en,A,B,C}==4'b1011",
+        "{en,A,B,C}==4'b1100",
+        "{en,A,B,C}==4'b1101",
+        "{en,A,B,C}==4'b1110",
+        "{en,A,B,C}==4'b1111"
+      ],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "P05": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 14,
+      "first_divergence": {
+        "sample": 1,
+        "timestamp_or_vector": "0",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111111",
+            "observed": "10111111"
+          }
+        ]
+      },
+      "trace_sha256": "6b7a9a471516548efaa41a57b5dec30411b42946b51a7525582f40b60ca97474"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 16,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 1,
+        "timestamp_or_vector": "0",
+        "differences": [
+          {
+            "signal": "y",
+            "expected": "11111111",
+            "observed": "10111111"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [
+        "{en,A,B,C}==4'b1000",
+        "{en,A,B,C}==4'b1001",
+        "{en,A,B,C}==4'b1010",
+        "{en,A,B,en}==4'b1111",
+        "{en,A,B,C}==4'b1100",
+        "{en,A,B,C}==4'b1101",
+        "{en,A,B,C}==4'b1110",
+        "{en,A,B,C}==4'b1111"
+      ],
+      "temporal_signature": "combinational",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "P06": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 22,
+      "first_divergence": {
+        "sample": 5,
+        "timestamp_or_vector": "45",
+        "differences": [
+          {
+            "signal": "counter_out[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "trace_sha256": "9409010e22b6e5311a9480ceb7176a0946507ffb3850b297abe580261117159a"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+    },
+    "diagnostic": {
+      "check": "clock_event",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 5,
+        "timestamp_or_vector": "45",
+        "differences": [
+          {
+            "signal": "counter_out[0]",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "bare_or_falling_clk": true,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "clock_event"
+    }
+  },
+  "P07": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 23,
+      "first_divergence": {
+        "sample": 4,
+        "timestamp_or_vector": "35",
+        "differences": [
+          {
+            "signal": "counter_out[3]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "counter_out[2]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "counter_out[1]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "counter_out[0]",
+            "expected": "0",
+            "observed": "x"
+          }
+        ]
+      },
+      "trace_sha256": "944d8580f9803745fe8d5deacd71674502227838c3e383108b182274dd70f07d"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+    },
+    "diagnostic": {
+      "check": "uninitialized_output",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 4,
+        "timestamp_or_vector": "35",
+        "differences": [
+          {
+            "signal": "counter_out[3]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "counter_out[2]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "counter_out[1]",
+            "expected": "0",
+            "observed": "x"
+          },
+          {
+            "signal": "counter_out[0]",
+            "expected": "0",
+            "observed": "x"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "overflow_out",
+          "blocking": false
+        },
+        {
+          "lhs": "enable",
+          "blocking": true
+        },
+        {
+          "lhs": "counter_out",
+          "blocking": true
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "uninitialized_output"
+    }
+  },
+  "P08": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 6,
+      "first_divergence": {
+        "sample": 21,
+        "timestamp_or_vector": "205",
+        "differences": [
+          {
+            "signal": "overflow_out",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "trace_sha256": "19fcdb20f2887a8f1b754533123a0b906f2396d2d7d2aab1d218ba0138064357"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 21,
+        "timestamp_or_vector": "205",
+        "differences": [
+          {
+            "signal": "overflow_out",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "counter_out",
+          "blocking": false
+        },
+        {
+          "lhs": "overflow_out",
+          "blocking": false
+        },
+        {
+          "lhs": "enable",
+          "blocking": true
+        },
+        {
+          "lhs": "counter_out",
+          "blocking": true
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "P09": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 22,
+      "first_divergence": {
+        "sample": 4,
+        "timestamp_or_vector": "35",
+        "differences": [
+          {
+            "signal": "overflow_out",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "trace_sha256": "a98f205a69a8c41b8d1af428d24c7c2cc708a0676de4b01c605e0ae942bd3960"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 4,
+        "timestamp_or_vector": "35",
+        "differences": [
+          {
+            "signal": "overflow_out",
+            "expected": "0",
+            "observed": "1"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "counter_out",
+          "blocking": false
+        },
+        {
+          "lhs": "overflow_out",
+          "blocking": false
+        },
+        {
+          "lhs": "enable",
+          "blocking": true
+        },
+        {
+          "lhs": "overflow_out",
+          "blocking": false
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "P10": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 20,
+      "first_divergence": {
+        "sample": 6,
+        "timestamp_or_vector": "55",
+        "differences": [
+          {
+            "signal": "counter_out[1]",
+            "expected": "0",
+            "observed": "1"
+          },
+          {
+            "signal": "counter_out[0]",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "trace_sha256": "e91324a6321b90770d36c16c7050af248c5f40d2db61f4cb136cdabf6e2084fa"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 6,
+        "timestamp_or_vector": "55",
+        "differences": [
+          {
+            "signal": "counter_out[1]",
+            "expected": "0",
+            "observed": "1"
+          },
+          {
+            "signal": "counter_out[0]",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "counter_out",
+          "blocking": false
+        },
+        {
+          "lhs": "overflow_out",
+          "blocking": false
+        },
+        {
+          "lhs": "enable",
+          "blocking": true
+        },
+        {
+          "lhs": "overflow_out",
+          "blocking": false
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "wrong_output_value"
+    }
+  },
+  "P11": {
+    "buggy": {
+      "status": "FUNCTIONAL_FAIL",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 6,
+      "first_divergence": {
+        "sample": 21,
+        "timestamp_or_vector": "205",
+        "differences": [
+          {
+            "signal": "overflow_out",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "trace_sha256": "19fcdb20f2887a8f1b754533123a0b906f2396d2d7d2aab1d218ba0138064357"
+    },
+    "reference": {
+      "status": "PASS",
+      "checked_samples": 26,
+      "extra_samples": 0,
+      "mismatch_rows": 0,
+      "first_divergence": null,
+      "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+    },
+    "diagnostic": {
+      "check": "wrong_output_value",
+      "trigger": "frozen_functional_test",
+      "first_divergence": {
+        "sample": 21,
+        "timestamp_or_vector": "205",
+        "differences": [
+          {
+            "signal": "overflow_out",
+            "expected": "1",
+            "observed": "0"
+          }
+        ]
+      },
+      "bare_or_falling_clk": false,
+      "all_clocked_writes_blocking": false,
+      "clocked_assignments": [
+        {
+          "lhs": "counter_out",
+          "blocking": false
+        },
+        {
+          "lhs": "overflow_out",
+          "blocking": false
+        },
+        {
+          "lhs": "enable",
+          "blocking": true
+        },
+        {
+          "lhs": "counter_out",
+          "blocking": true
+        }
+      ],
+      "selector_tests": [],
+      "temporal_signature": "clocked",
+      "structural_locus": "wrong_output_value"
+    }
+  }
+}

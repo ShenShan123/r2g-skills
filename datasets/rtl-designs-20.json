@@ -1,0 +1,443 @@
+{
+  "version": "course-t3-designs-v1",
+  "source_collection": "RTL/RTL_testbench",
+  "validation_tool": "Icarus Verilog version 11.0 (stable) ()",
+  "designs": [
+    {
+      "design": "alu",
+      "top": "alu",
+      "upstream": "https://github.com/SkillSurf/systemverilog",
+      "upstream_commit": "52944e8156746c45e7abba2dd13bf89c0db23a90",
+      "license": "MIT",
+      "license_file": "licenses/SkillSurf/systemverilog/LICENSE",
+      "license_sha256": "9d5dadf79ffb30d999cf16902f9d341e7467bc19baf028f1a40026d64f576d5a",
+      "sources": [
+        {
+          "path": "rtl/alu.sv",
+          "sha256": "dfffc9d2217412d34310f2d10efaf774bb3bf8ab1ccc6a0658e8407d355586f6"
+        }
+      ],
+      "compile_units": [
+        "rtl/alu.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "divider",
+      "top": "divider",
+      "upstream": "https://github.com/SkillSurf/systemverilog",
+      "upstream_commit": "52944e8156746c45e7abba2dd13bf89c0db23a90",
+      "license": "MIT",
+      "license_file": "licenses/SkillSurf/systemverilog/LICENSE",
+      "license_sha256": "9d5dadf79ffb30d999cf16902f9d341e7467bc19baf028f1a40026d64f576d5a",
+      "sources": [
+        {
+          "path": "rtl/divider.sv",
+          "sha256": "902d4d546278df451d2ae1afb0f840f5a06bcb987672b6c988d19bf588d812a7"
+        }
+      ],
+      "compile_units": [
+        "rtl/divider.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "uart_tx",
+      "top": "uart_tx",
+      "upstream": "https://github.com/SkillSurf/systemverilog",
+      "upstream_commit": "52944e8156746c45e7abba2dd13bf89c0db23a90",
+      "license": "MIT",
+      "license_file": "licenses/SkillSurf/systemverilog/LICENSE",
+      "license_sha256": "9d5dadf79ffb30d999cf16902f9d341e7467bc19baf028f1a40026d64f576d5a",
+      "sources": [
+        {
+          "path": "rtl/uart_tx.sv",
+          "sha256": "999c880b87c6ba980b08e540898277488fac74b12c5d5f38af8056f9bb26c4ce"
+        }
+      ],
+      "compile_units": [
+        "rtl/uart_tx.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "matvec_mul",
+      "top": "matvec_mul",
+      "upstream": "https://github.com/SkillSurf/systemverilog",
+      "upstream_commit": "52944e8156746c45e7abba2dd13bf89c0db23a90",
+      "license": "MIT",
+      "license_file": "licenses/SkillSurf/systemverilog/LICENSE",
+      "license_sha256": "9d5dadf79ffb30d999cf16902f9d341e7467bc19baf028f1a40026d64f576d5a",
+      "sources": [
+        {
+          "path": "rtl/matvec_mul.sv",
+          "sha256": "73507bbf8508bf0005cf51a6b65beba56ab9ae4aefc27b96fc4374a8bf729bca"
+        }
+      ],
+      "compile_units": [
+        "rtl/matvec_mul.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "function_lut",
+      "top": "function_lut",
+      "upstream": "https://github.com/SkillSurf/systemverilog",
+      "upstream_commit": "52944e8156746c45e7abba2dd13bf89c0db23a90",
+      "license": "MIT",
+      "license_file": "licenses/SkillSurf/systemverilog/LICENSE",
+      "license_sha256": "9d5dadf79ffb30d999cf16902f9d341e7467bc19baf028f1a40026d64f576d5a",
+      "sources": [
+        {
+          "path": "rtl/function_lut.sv",
+          "sha256": "1fb7422c64e64f37eb84819ea85983dff4114a6da374be827ad71c8a3887c6b1"
+        }
+      ],
+      "compile_units": [
+        "rtl/function_lut.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "counter",
+      "top": "counter",
+      "upstream": "https://github.com/SkillSurf/systemverilog",
+      "upstream_commit": "52944e8156746c45e7abba2dd13bf89c0db23a90",
+      "license": "MIT",
+      "license_file": "licenses/SkillSurf/systemverilog/LICENSE",
+      "license_sha256": "9d5dadf79ffb30d999cf16902f9d341e7467bc19baf028f1a40026d64f576d5a",
+      "sources": [
+        {
+          "path": "rtl/counter.sv",
+          "sha256": "429f9ae68dec96068d8abd666d21dc52c4e3c312f55051ee328c8c598ed3adb6"
+        }
+      ],
+      "compile_units": [
+        "rtl/counter.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "rotate",
+      "top": "rotate",
+      "upstream": "https://github.com/bensampson5/libsv",
+      "upstream_commit": "c5aff5decba04e7290db6babb122cc1a5d9460ed",
+      "license": "MIT",
+      "license_file": "licenses/bensampson5/libsv/LICENSE",
+      "license_sha256": "74ff9f608a305f9b1c8b865d65bb2ee2773bfe97c8212ec2ab589b2b95328ed3",
+      "sources": [
+        {
+          "path": "libsv/bit_ops/rotate.sv",
+          "sha256": "d657d678d9e0d9508ba9221075ae0201824af35447ea8c574580999bed684123"
+        }
+      ],
+      "compile_units": [
+        "libsv/bit_ops/rotate.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "decoder_8b10b",
+      "top": "decoder_8b10b",
+      "upstream": "https://github.com/bensampson5/libsv",
+      "upstream_commit": "c5aff5decba04e7290db6babb122cc1a5d9460ed",
+      "license": "MIT",
+      "license_file": "licenses/bensampson5/libsv/LICENSE",
+      "license_sha256": "74ff9f608a305f9b1c8b865d65bb2ee2773bfe97c8212ec2ab589b2b95328ed3",
+      "sources": [
+        {
+          "path": "libsv/coders/decoder_8b10b.sv",
+          "sha256": "6d1cbc77dae36be26fe1da96150f426b8caa9afc8e55024e34dbb1de24d33b78"
+        }
+      ],
+      "compile_units": [
+        "libsv/coders/decoder_8b10b.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "bcd_encoder",
+      "top": "bcd_encoder",
+      "upstream": "https://github.com/bensampson5/libsv",
+      "upstream_commit": "c5aff5decba04e7290db6babb122cc1a5d9460ed",
+      "license": "MIT",
+      "license_file": "licenses/bensampson5/libsv/LICENSE",
+      "license_sha256": "74ff9f608a305f9b1c8b865d65bb2ee2773bfe97c8212ec2ab589b2b95328ed3",
+      "sources": [
+        {
+          "path": "libsv/coders/bcd_encoder.sv",
+          "sha256": "ae17d459fae1c3967174806f8836fdb7b7b11c2964d37aa2b87a88afae0ff6d7"
+        }
+      ],
+      "compile_units": [
+        "libsv/coders/bcd_encoder.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "ring_arbiter",
+      "top": "ring_arbiter",
+      "upstream": "https://github.com/bensampson5/libsv",
+      "upstream_commit": "c5aff5decba04e7290db6babb122cc1a5d9460ed",
+      "license": "MIT",
+      "license_file": "licenses/bensampson5/libsv/LICENSE",
+      "license_sha256": "74ff9f608a305f9b1c8b865d65bb2ee2773bfe97c8212ec2ab589b2b95328ed3",
+      "sources": [
+        {
+          "path": "libsv/arbiters/ring_arbiter.sv",
+          "sha256": "d176d7cd13af9acabfab157b9cd9adf74ddfda6907a5b168fb1a8fd8afa8248d"
+        },
+        {
+          "path": "libsv/bit_ops/rotate.sv",
+          "sha256": "d657d678d9e0d9508ba9221075ae0201824af35447ea8c574580999bed684123"
+        },
+        {
+          "path": "libsv/coders/onehot_priority_encoder.sv",
+          "sha256": "1b6e61ccb63b4254b7aab94b797ccf79490a3ca01a9019df1ba06125fb0b6e49"
+        },
+        {
+          "path": "libsv/muxes/onehot_mux.sv",
+          "sha256": "dab73644219558eb087b6fc9203127d35db692039a540aa2d67da4ac16e26c13"
+        },
+        {
+          "path": "libsv/fifos/skid_buffer.sv",
+          "sha256": "a5e2e2d3f753a43d6d643c3d030809e00198a6478dcfaf9225a47fa096df472a"
+        }
+      ],
+      "compile_units": [
+        "libsv/arbiters/ring_arbiter.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "sync_fifo",
+      "top": "sync_fifo",
+      "upstream": "https://github.com/bensampson5/libsv",
+      "upstream_commit": "c5aff5decba04e7290db6babb122cc1a5d9460ed",
+      "license": "MIT",
+      "license_file": "licenses/bensampson5/libsv/LICENSE",
+      "license_sha256": "74ff9f608a305f9b1c8b865d65bb2ee2773bfe97c8212ec2ab589b2b95328ed3",
+      "sources": [
+        {
+          "path": "libsv/fifos/sync_fifo.sv",
+          "sha256": "790f0674b07116f1fecbc29137e56c18e62788c6a7ec60e44de15790e8f22dcb"
+        }
+      ],
+      "compile_units": [
+        "libsv/fifos/sync_fifo.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "sr_latch",
+      "top": "sr_latch",
+      "upstream": "https://github.com/bensampson5/libsv",
+      "upstream_commit": "c5aff5decba04e7290db6babb122cc1a5d9460ed",
+      "license": "MIT",
+      "license_file": "licenses/bensampson5/libsv/LICENSE",
+      "license_sha256": "74ff9f608a305f9b1c8b865d65bb2ee2773bfe97c8212ec2ab589b2b95328ed3",
+      "sources": [
+        {
+          "path": "libsv/latches/sr_latch.sv",
+          "sha256": "22e6519fb70328aca9fa8147edc556802b90fae1a5f33d70cf17fdc03d6f181a"
+        }
+      ],
+      "compile_units": [
+        "libsv/latches/sr_latch.sv"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "lfpga_lfsr",
+      "top": "lfpga_lfsr",
+      "upstream": "https://github.com/libfpga/libfpga",
+      "upstream_commit": "a4ef4a3fa4ac1de6aa485baf3efc56f14a6df704",
+      "license": "MIT",
+      "license_file": "licenses/libfpga/libfpga/LICENSE",
+      "license_sha256": "0f7aca80a4b4458e329156a7851a22b5d85a6287fe75fec102ab1254869c6fe0",
+      "sources": [
+        {
+          "path": "rtl/math/lfpga_lfsr.v",
+          "sha256": "940c679b7ff974729b36608289bd4a58bc9dccf2a77e44f88703f59af29f2d60"
+        }
+      ],
+      "compile_units": [
+        "rtl/math/lfpga_lfsr.v"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "lfpga_pwm",
+      "top": "lfpga_pwm",
+      "upstream": "https://github.com/libfpga/libfpga",
+      "upstream_commit": "a4ef4a3fa4ac1de6aa485baf3efc56f14a6df704",
+      "license": "MIT",
+      "license_file": "licenses/libfpga/libfpga/LICENSE",
+      "license_sha256": "0f7aca80a4b4458e329156a7851a22b5d85a6287fe75fec102ab1254869c6fe0",
+      "sources": [
+        {
+          "path": "rtl/util/lfpga_pwm.v",
+          "sha256": "e381578a7d5e7b4edb7b3d2dba3b5fc3d7bd1cbb5d47b8a8e723de94f184f83d"
+        }
+      ],
+      "compile_units": [
+        "rtl/util/lfpga_pwm.v"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "lfpga_uart_rx",
+      "top": "lfpga_uart_rx",
+      "upstream": "https://github.com/libfpga/libfpga",
+      "upstream_commit": "a4ef4a3fa4ac1de6aa485baf3efc56f14a6df704",
+      "license": "MIT",
+      "license_file": "licenses/libfpga/libfpga/LICENSE",
+      "license_sha256": "0f7aca80a4b4458e329156a7851a22b5d85a6287fe75fec102ab1254869c6fe0",
+      "sources": [
+        {
+          "path": "rtl/serial/lfpga_uart_rx.v",
+          "sha256": "d96fb7f39aa5384a234cfc6f5d6564077b22e7d6109134a80da8796a7cd18f81"
+        }
+      ],
+      "compile_units": [
+        "rtl/serial/lfpga_uart_rx.v"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "lfpga_spi_master",
+      "top": "lfpga_spi_master",
+      "upstream": "https://github.com/libfpga/libfpga",
+      "upstream_commit": "a4ef4a3fa4ac1de6aa485baf3efc56f14a6df704",
+      "license": "MIT",
+      "license_file": "licenses/libfpga/libfpga/LICENSE",
+      "license_sha256": "0f7aca80a4b4458e329156a7851a22b5d85a6287fe75fec102ab1254869c6fe0",
+      "sources": [
+        {
+          "path": "rtl/serial/lfpga_spi_master.v",
+          "sha256": "e72777cbf056ef7bbe1d711844458a9c1598532fc98d41e43b5ef66774583669"
+        }
+      ],
+      "compile_units": [
+        "rtl/serial/lfpga_spi_master.v"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "lfpga_i2c_master",
+      "top": "lfpga_i2c_master",
+      "upstream": "https://github.com/libfpga/libfpga",
+      "upstream_commit": "a4ef4a3fa4ac1de6aa485baf3efc56f14a6df704",
+      "license": "MIT",
+      "license_file": "licenses/libfpga/libfpga/LICENSE",
+      "license_sha256": "0f7aca80a4b4458e329156a7851a22b5d85a6287fe75fec102ab1254869c6fe0",
+      "sources": [
+        {
+          "path": "rtl/serial/lfpga_i2c_master.v",
+          "sha256": "2efb545ead3798852421401a27333b64a09073c1e7a491d65750e81c0bfbadbe"
+        }
+      ],
+      "compile_units": [
+        "rtl/serial/lfpga_i2c_master.v"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "lfpga_reset_sync",
+      "top": "lfpga_reset_sync",
+      "upstream": "https://github.com/libfpga/libfpga",
+      "upstream_commit": "a4ef4a3fa4ac1de6aa485baf3efc56f14a6df704",
+      "license": "MIT",
+      "license_file": "licenses/libfpga/libfpga/LICENSE",
+      "license_sha256": "0f7aca80a4b4458e329156a7851a22b5d85a6287fe75fec102ab1254869c6fe0",
+      "sources": [
+        {
+          "path": "rtl/cdc/lfpga_reset_sync.v",
+          "sha256": "1dda7334730b4dbb889ce46dbbee1f16d348ae7c1f5c85b3210c67a300f9367f"
+        }
+      ],
+      "compile_units": [
+        "rtl/cdc/lfpga_reset_sync.v"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "aes",
+      "top": "aes",
+      "upstream": "https://github.com/secworks/aes",
+      "upstream_commit": "80dc4718e1dcbbdb4b0dd1bdb393d8f7b98981dc",
+      "license": "BSD-2-Clause",
+      "license_file": "licenses/secworks/aes/LICENSE",
+      "license_sha256": "81899e14798bc6a06e02f48959e1825b9e631f0415bccf5b74e589dabd7c7f80",
+      "sources": [
+        {
+          "path": "src/rtl/aes.v",
+          "sha256": "bc52be90d3d1da1ab8cd20a1b126d7e8f55ae4a721e0d478fdf7f901906129cb"
+        },
+        {
+          "path": "src/rtl/aes_core.v",
+          "sha256": "06259118659263d2cc1e9880854c51a981659841e5e6a6179d536fce6c93aa59"
+        },
+        {
+          "path": "src/rtl/aes_decipher_block.v",
+          "sha256": "ab2bcfd2b665b0a41e2b6eec83c7ea1832094865922a0c7c83a93eed00ef3b13"
+        },
+        {
+          "path": "src/rtl/aes_encipher_block.v",
+          "sha256": "333d985833e52e1072ef7705910ebf7d8788d99c3e97c67c4915e524ef7b7c3f"
+        },
+        {
+          "path": "src/rtl/aes_inv_sbox.v",
+          "sha256": "2e64290bf10830008b6cb58427af39e2c6ae9dff5f4cfc282d3afba0cb8dbc35"
+        },
+        {
+          "path": "src/rtl/aes_key_mem.v",
+          "sha256": "d5fbd6124f7b4ac2a50a2dcfaa2a02bfe65f8cb9a387b3488111a257e833ca55"
+        },
+        {
+          "path": "src/rtl/aes_sbox.v",
+          "sha256": "60e7939de3a539176a8514c2e4a477f603173e6ae40512517ed6dfaaa7483fd9"
+        }
+      ],
+      "compile_units": [
+        "src/rtl/aes.v",
+        "src/rtl/aes_core.v",
+        "src/rtl/aes_decipher_block.v",
+        "src/rtl/aes_encipher_block.v",
+        "src/rtl/aes_inv_sbox.v",
+        "src/rtl/aes_key_mem.v",
+        "src/rtl/aes_sbox.v"
+      ],
+      "elaboration": "PASS"
+    },
+    {
+      "design": "chacha",
+      "top": "chacha",
+      "upstream": "https://github.com/secworks/chacha",
+      "upstream_commit": "7eaba360df9fed9fc2db98d5f3df81cf01e5b604",
+      "license": "BSD-2-Clause",
+      "license_file": "licenses/secworks/chacha/LICENSE",
+      "license_sha256": "1d49794412fbcb73a87e6175a0a9c8c6f362dc0902b3e69b0f92fe8765c514ee",
+      "sources": [
+        {
+          "path": "src/rtl/chacha.v",
+          "sha256": "bfe1c8fff8161093fbdbc14ed236a8cd14b8f9b29046996aa17b93d5f6d6567c"
+        },
+        {
+          "path": "src/rtl/chacha_core.v",
+          "sha256": "498bde1d1e83793eb65d37378257e2df8ff9a46da0b783da0b7d2d4f59225844"
+        },
+        {
+          "path": "src/rtl/chacha_qr.v",
+          "sha256": "d6bef8c91bba0f113fcf3c69cd38aa56b3b788956e6dbcbbb2f760641e2dff65"
+        }
+      ],
+      "compile_units": [
+        "src/rtl/chacha.v",
+        "src/rtl/chacha_core.v",
+        "src/rtl/chacha_qr.v"
+      ],
+      "elaboration": "PASS"
+    }
+  ]
+}

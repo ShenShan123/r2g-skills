@@ -1,0 +1,17 @@
+--- benchmarks/cirfix/mux_4_1/mux_4_1_wadden_buggy2.v
++++ benchmarks/cirfix/mux_4_1/mux_4_1.v
+@@ -9,10 +9,10 @@
+    // When that happens, based on value in sel, output is assigned to either a/b/c/d
+    always @ (a or b or c or d or sel) begin
+       case (sel)
+-         2'h00 : out <= a;
+-         2'h01 : out <= b;
+-         2'h10 : out <= c;
+-         2'h11 : out <= d;
++         2'b00 : out <= a;
++         2'b01 : out <= b;
++         2'b10 : out <= c;
++         2'b11 : out <= d;
+       endcase
+    end
+ endmodule

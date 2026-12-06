@@ -1,0 +1,1136 @@
+{
+  "upstream": "71e1afc0b9a2327d008b46acd415cf3f0343a938",
+  "configuration": {
+    "cases": [
+      "P01",
+      "P02",
+      "P03",
+      "P04",
+      "P05",
+      "P06",
+      "P07",
+      "P08",
+      "P09",
+      "P10",
+      "P11",
+      "E01",
+      "E02",
+      "E03",
+      "E04"
+    ],
+    "solver": "bitwuzla",
+    "init": "random",
+    "incremental": true,
+    "solver_timeout_s": 60,
+    "process_timeout_s": 75,
+    "trace_tests": {
+      "decoder_3_to_8": "complete_min_tb",
+      "first_counter_overflow": "en_test_tb",
+      "mux_4_1": "orig_tb"
+    },
+    "oss_cad_suite_release": "2022-06-22",
+    "rust_tested": "1.75.0"
+  },
+  "tools": {
+    "python": "3.10.13",
+    "platform": "Linux-6.8.0-149-generic-x86_64-with-glibc2.35",
+    "verilator": "Verilator 4.225 devel rev v4.224-4-gfa99cbbc",
+    "bitwuzla": "1.0-prerelease",
+    "yosys": "Yosys 0.18+29 (git sha1 b2408df31, clang 10.0.0-4ubuntu1 -fPIC -Os)",
+    "iverilog": "Icarus Verilog version 12.0 (devel) (s20150603-1545-g93397e723)",
+    "vvp": "Icarus Verilog runtime version 12.0 (devel) (s20150603-1545-g93397e723)"
+  },
+  "cases": [
+    {
+      "case_id": "P01",
+      "design": "decoder_3_to_8",
+      "bug": "wadden_buggy1",
+      "trace_test": "complete_min_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 16,
+        "extra_samples": 0,
+        "mismatch_rows": 9,
+        "first_divergence": {
+          "sample": 1,
+          "timestamp_or_vector": "0",
+          "differences": [
+            {
+              "signal": "y",
+              "expected": "11111111",
+              "observed": "01111111"
+            }
+          ]
+        },
+        "trace_sha256": "11143038fd714bd472ae6aeaa56c8fc1c3674d218d689d6f95837d59f2abf357"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 217.586
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 221.211
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1731.038
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/decoder_3_to_8_wadden_buggy1.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 16,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 34.946
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 11.378
+            }
+          },
+          "metadata": {
+            "name": "decoder_3_to_8_wadden_buggy1.repaired.0.v",
+            "diff": "decoder_3_to_8_wadden_buggy1.repaired.0.diff.txt",
+            "changes": 2,
+            "template": "replace_literals",
+            "synth_time": 0.07073274604044855,
+            "template_time": 0.0729867231566459,
+            "solver_time": 0.0,
+            "past_k": 0,
+            "future_k": 3
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "P02",
+      "design": "decoder_3_to_8",
+      "bug": "wadden_buggy2",
+      "trace_test": "complete_min_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 16,
+        "extra_samples": 0,
+        "mismatch_rows": 15,
+        "first_divergence": {
+          "sample": 1,
+          "timestamp_or_vector": "0",
+          "differences": [
+            {
+              "signal": "y",
+              "expected": "11111111",
+              "observed": "01111111"
+            }
+          ]
+        },
+        "trace_sha256": "73038589b4ea28198ace6f4149b253ec9943d0388101f58046f4269075151bf5"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 433.778
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 13.877
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 2258.65
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/decoder_3_to_8_wadden_buggy2.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 16,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 275.621
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 13.13
+            }
+          },
+          "metadata": {
+            "name": "decoder_3_to_8_wadden_buggy2.repaired.0.v",
+            "diff": "decoder_3_to_8_wadden_buggy2.repaired.0.diff.txt",
+            "changes": 8,
+            "template": "replace_literals",
+            "synth_time": 0.4485644258093089,
+            "template_time": 0.449881989043206,
+            "solver_time": 0.0,
+            "past_k": 0,
+            "future_k": 7
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "P03",
+      "design": "decoder_3_to_8",
+      "bug": "buggy_num",
+      "trace_test": "complete_min_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 16,
+        "extra_samples": 0,
+        "mismatch_rows": 1,
+        "first_divergence": {
+          "sample": 9,
+          "timestamp_or_vector": "8",
+          "differences": [
+            {
+              "signal": "y",
+              "expected": "11111110",
+              "observed": "11111111"
+            }
+          ]
+        },
+        "trace_sha256": "ad27eb76f8e40e998f43a9962073b5b0e1ce38ebf09b9f9c995f6738af40f8b1"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 217.595
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 220.769
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1709.591
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/decoder_3_to_8_buggy_num.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 16,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 59.739
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 9.488
+            }
+          },
+          "metadata": {
+            "name": "decoder_3_to_8_buggy_num.repaired.0.v",
+            "diff": "decoder_3_to_8_buggy_num.repaired.0.diff.txt",
+            "changes": 1,
+            "template": "replace_literals",
+            "synth_time": 0.05706641101278365,
+            "template_time": 0.05844384408555925,
+            "solver_time": 0.0,
+            "past_k": 0,
+            "future_k": 0
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "P04",
+      "design": "decoder_3_to_8",
+      "bug": "buggy_var",
+      "trace_test": "complete_min_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 16,
+        "extra_samples": 0,
+        "mismatch_rows": 1,
+        "first_divergence": {
+          "sample": 9,
+          "timestamp_or_vector": "8",
+          "differences": [
+            {
+              "signal": "y",
+              "expected": "11111110",
+              "observed": "11111111"
+            }
+          ]
+        },
+        "trace_sha256": "ad27eb76f8e40e998f43a9962073b5b0e1ce38ebf09b9f9c995f6738af40f8b1"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 142.871
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 20.452
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 2533.517
+      },
+      "tool_result": "cannot-repair",
+      "patches": [],
+      "final_verification": "NO_PATCH"
+    },
+    {
+      "case_id": "P05",
+      "design": "decoder_3_to_8",
+      "bug": "super_buggy",
+      "trace_test": "complete_min_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 16,
+        "extra_samples": 0,
+        "mismatch_rows": 14,
+        "first_divergence": {
+          "sample": 1,
+          "timestamp_or_vector": "0",
+          "differences": [
+            {
+              "signal": "y",
+              "expected": "11111111",
+              "observed": "10111111"
+            }
+          ]
+        },
+        "trace_sha256": "6b7a9a471516548efaa41a57b5dec30411b42946b51a7525582f40b60ca97474"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 145.061
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 13.418
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1410.03
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/decoder_3_to_8_super_buggy.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 16,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "3f4951308ff7724115183ea08130f2521e7fddc417dd3ea316b26c079ad3920b"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 81.246
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 11.698
+            }
+          },
+          "metadata": {
+            "name": "decoder_3_to_8_super_buggy.repaired.0.v",
+            "diff": "decoder_3_to_8_super_buggy.repaired.0.diff.txt",
+            "changes": 6,
+            "template": "replace_literals",
+            "synth_time": 0.26679743314161897,
+            "template_time": 0.2680897929240018,
+            "solver_time": 0.0,
+            "past_k": 0,
+            "future_k": 8
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "P06",
+      "design": "first_counter_overflow",
+      "bug": "wadden_buggy1",
+      "trace_test": "en_test_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 26,
+        "extra_samples": 0,
+        "mismatch_rows": 22,
+        "first_divergence": {
+          "sample": 5,
+          "timestamp_or_vector": "45",
+          "differences": [
+            {
+              "signal": "counter_out[0]",
+              "expected": "0",
+              "observed": "1"
+            }
+          ]
+        },
+        "trace_sha256": "9409010e22b6e5311a9480ceb7176a0946507ffb3850b297abe580261117159a"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 211.04
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 11.103
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1331.535
+      },
+      "tool_result": "cannot-repair",
+      "patches": [],
+      "final_verification": "NO_PATCH"
+    },
+    {
+      "case_id": "P07",
+      "design": "first_counter_overflow",
+      "bug": "kgoliya_buggy1",
+      "trace_test": "en_test_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 26,
+        "extra_samples": 0,
+        "mismatch_rows": 23,
+        "first_divergence": {
+          "sample": 4,
+          "timestamp_or_vector": "35",
+          "differences": [
+            {
+              "signal": "counter_out[3]",
+              "expected": "0",
+              "observed": "x"
+            },
+            {
+              "signal": "counter_out[2]",
+              "expected": "0",
+              "observed": "x"
+            },
+            {
+              "signal": "counter_out[1]",
+              "expected": "0",
+              "observed": "x"
+            },
+            {
+              "signal": "counter_out[0]",
+              "expected": "0",
+              "observed": "x"
+            }
+          ]
+        },
+        "trace_sha256": "944d8580f9803745fe8d5deacd71674502227838c3e383108b182274dd70f07d"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 44.393
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 12.325
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1055.795
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/first_counter_overflow_kgoliya_buggy1.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 26,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 225.497
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 14.229
+            }
+          },
+          "metadata": {
+            "name": "first_counter_overflow_kgoliya_buggy1.repaired.0.v",
+            "diff": "first_counter_overflow_kgoliya_buggy1.repaired.0.diff.txt",
+            "changes": 2,
+            "template": "conditional_overwrite",
+            "synth_time": 0.08353997208178043,
+            "template_time": 0.08534828899428248,
+            "solver_time": 0.0,
+            "past_k": 2,
+            "future_k": 21
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "P08",
+      "design": "first_counter_overflow",
+      "bug": "wadden_buggy2",
+      "trace_test": "en_test_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 26,
+        "extra_samples": 0,
+        "mismatch_rows": 6,
+        "first_divergence": {
+          "sample": 21,
+          "timestamp_or_vector": "205",
+          "differences": [
+            {
+              "signal": "overflow_out",
+              "expected": "1",
+              "observed": "0"
+            }
+          ]
+        },
+        "trace_sha256": "19fcdb20f2887a8f1b754533123a0b906f2396d2d7d2aab1d218ba0138064357"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 172.395
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 16.831
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1487.725
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/first_counter_overflow_wadden_buggy2.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 26,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 47.84
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 9.934
+            }
+          },
+          "metadata": {
+            "name": "first_counter_overflow_wadden_buggy2.repaired.0.v",
+            "diff": "first_counter_overflow_wadden_buggy2.repaired.0.diff.txt",
+            "changes": 2,
+            "template": "conditional_overwrite",
+            "synth_time": 0.049472448881715536,
+            "template_time": 0.05152262095361948,
+            "solver_time": 0.0,
+            "past_k": 2,
+            "future_k": 0
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "P09",
+      "design": "first_counter_overflow",
+      "bug": "buggy_all",
+      "trace_test": "en_test_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 26,
+        "extra_samples": 0,
+        "mismatch_rows": 22,
+        "first_divergence": {
+          "sample": 4,
+          "timestamp_or_vector": "35",
+          "differences": [
+            {
+              "signal": "overflow_out",
+              "expected": "0",
+              "observed": "1"
+            }
+          ]
+        },
+        "trace_sha256": "a98f205a69a8c41b8d1af428d24c7c2cc708a0676de4b01c605e0ae942bd3960"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 307.381
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 15.019
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1152.444
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/first_counter_buggy_all.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 26,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 37.801
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 12.017
+            }
+          },
+          "metadata": {
+            "name": "first_counter_buggy_all.repaired.0.v",
+            "diff": "first_counter_buggy_all.repaired.0.diff.txt",
+            "changes": 3,
+            "template": "replace_literals",
+            "synth_time": 0.07925274921581149,
+            "template_time": 0.08036642894148827,
+            "solver_time": 0.0,
+            "past_k": 2,
+            "future_k": 16
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "P10",
+      "design": "first_counter_overflow",
+      "bug": "buggy_counter",
+      "trace_test": "en_test_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 26,
+        "extra_samples": 0,
+        "mismatch_rows": 20,
+        "first_divergence": {
+          "sample": 6,
+          "timestamp_or_vector": "55",
+          "differences": [
+            {
+              "signal": "counter_out[1]",
+              "expected": "0",
+              "observed": "1"
+            },
+            {
+              "signal": "counter_out[0]",
+              "expected": "1",
+              "observed": "0"
+            }
+          ]
+        },
+        "trace_sha256": "e91324a6321b90770d36c16c7050af248c5f40d2db61f4cb136cdabf6e2084fa"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 105.904
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 15.698
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1034.403
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/first_counter_buggy_counter.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 26,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 36.148
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 14.752
+            }
+          },
+          "metadata": {
+            "name": "first_counter_buggy_counter.repaired.0.v",
+            "diff": "first_counter_buggy_counter.repaired.0.diff.txt",
+            "changes": 2,
+            "template": "replace_literals",
+            "synth_time": 0.0777662021573633,
+            "template_time": 0.07890724204480648,
+            "solver_time": 0.0,
+            "past_k": 2,
+            "future_k": 14
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "P11",
+      "design": "first_counter_overflow",
+      "bug": "buggy_overflow",
+      "trace_test": "en_test_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 26,
+        "extra_samples": 0,
+        "mismatch_rows": 6,
+        "first_divergence": {
+          "sample": 21,
+          "timestamp_or_vector": "205",
+          "differences": [
+            {
+              "signal": "overflow_out",
+              "expected": "1",
+              "observed": "0"
+            }
+          ]
+        },
+        "trace_sha256": "19fcdb20f2887a8f1b754533123a0b906f2396d2d7d2aab1d218ba0138064357"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 20.587
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 9.715
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 582.677
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/first_counter_buggy_overflow.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 26,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "381c87b3998ca34749674b1dc40aef6091912323bcc4eb572640c98a46cac8b2"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 20.682
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 11.348
+            }
+          },
+          "metadata": {
+            "name": "first_counter_buggy_overflow.repaired.0.v",
+            "diff": "first_counter_buggy_overflow.repaired.0.diff.txt",
+            "changes": 1,
+            "template": "replace_literals",
+            "synth_time": 0.0651205510366708,
+            "template_time": 0.06628062785603106,
+            "solver_time": 0.0,
+            "past_k": 2,
+            "future_k": 0
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "E01",
+      "design": "mux_4_1",
+      "bug": "wadden_buggy1",
+      "trace_test": "orig_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 150,
+        "extra_samples": 0,
+        "mismatch_rows": 130,
+        "first_divergence": {
+          "sample": 11,
+          "timestamp_or_vector": "105",
+          "differences": [
+            {
+              "signal": "out[1]",
+              "expected": "1",
+              "observed": "0"
+            },
+            {
+              "signal": "out[0]",
+              "expected": "0",
+              "observed": "1"
+            }
+          ]
+        },
+        "trace_sha256": "a163947b7a7c3c13794bd5bd65caf9d8a7f0fbd9073affd495b0837ba06f8fb0"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 44.715
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 15.861
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 914.736
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/mux_4_1_wadden_buggy1.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 150,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 28.098
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 10.698
+            }
+          },
+          "metadata": {
+            "name": "mux_4_1_wadden_buggy1.repaired.0.v",
+            "diff": "mux_4_1_wadden_buggy1.repaired.0.diff.txt",
+            "changes": 3,
+            "template": "replace_literals",
+            "synth_time": 0.060308486921712756,
+            "template_time": 0.061290777986869216,
+            "solver_time": 0.0,
+            "past_k": 0,
+            "future_k": 20
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "E02",
+      "design": "mux_4_1",
+      "bug": "wadden_buggy2",
+      "trace_test": "orig_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 150,
+        "extra_samples": 0,
+        "mismatch_rows": 110,
+        "first_divergence": {
+          "sample": 21,
+          "timestamp_or_vector": "205",
+          "differences": [
+            {
+              "signal": "out[2]",
+              "expected": "1",
+              "observed": "0"
+            },
+            {
+              "signal": "out[1]",
+              "expected": "0",
+              "observed": "1"
+            }
+          ]
+        },
+        "trace_sha256": "d7e4f3da294071a31b5b4af0119bf13756d92da79b91bb8fa92a5109081ec4be"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 43.597
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 14.76
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 578.869
+      },
+      "tool_result": "success",
+      "patches": [
+        {
+          "path": "solver/mux_4_1_wadden_buggy2.repaired.0.v",
+          "verification": {
+            "status": "PASS",
+            "checked_samples": 150,
+            "extra_samples": 0,
+            "mismatch_rows": 0,
+            "first_divergence": null,
+            "trace_sha256": "53c26f0f9294ec0be1b4a8d693c0eca788857f737714c9692779889c8c65b7a2"
+          },
+          "verification_timing": {
+            "compile": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 27.815
+            },
+            "simulation": {
+              "status": "OK",
+              "returncode": 0,
+              "elapsed_ms": 10.601
+            }
+          },
+          "metadata": {
+            "name": "mux_4_1_wadden_buggy2.repaired.0.v",
+            "diff": "mux_4_1_wadden_buggy2.repaired.0.diff.txt",
+            "changes": 2,
+            "template": "replace_literals",
+            "synth_time": 0.06701580993831158,
+            "template_time": 0.06782878399826586,
+            "solver_time": 0.0,
+            "past_k": 0,
+            "future_k": 10
+          }
+        }
+      ],
+      "final_verification": "PASS"
+    },
+    {
+      "case_id": "E03",
+      "design": "mux_4_1",
+      "bug": "kgoliya_buggy1",
+      "trace_test": "orig_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 150,
+        "extra_samples": 0,
+        "mismatch_rows": 60,
+        "first_divergence": {
+          "sample": 11,
+          "timestamp_or_vector": "105",
+          "differences": [
+            {
+              "signal": "out[1]",
+              "expected": "1",
+              "observed": "0"
+            }
+          ]
+        },
+        "trace_sha256": "abb89232fd5903fce770c228697a24626b60def51a6f9afab91366a26875a8e4"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 33.123
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 12.83
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1269.274
+      },
+      "tool_result": "cannot-repair",
+      "patches": [],
+      "final_verification": "NO_PATCH"
+    },
+    {
+      "case_id": "E04",
+      "design": "mux_4_1",
+      "bug": "buggy_var",
+      "trace_test": "orig_tb",
+      "before": {
+        "status": "FUNCTIONAL_FAIL",
+        "checked_samples": 150,
+        "extra_samples": 0,
+        "mismatch_rows": 20,
+        "first_divergence": {
+          "sample": 11,
+          "timestamp_or_vector": "105",
+          "differences": [
+            {
+              "signal": "out[1]",
+              "expected": "1",
+              "observed": "0"
+            },
+            {
+              "signal": "out[0]",
+              "expected": "0",
+              "observed": "1"
+            }
+          ]
+        },
+        "trace_sha256": "680f26fe4cc8b94beb9724859f7bc5d2805684f73290baac6ec37f494ef1a45d"
+      },
+      "before_timing": {
+        "compile": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 56.01
+        },
+        "simulation": {
+          "status": "OK",
+          "returncode": 0,
+          "elapsed_ms": 11.325
+        }
+      },
+      "process": {
+        "status": "OK",
+        "returncode": 0,
+        "elapsed_ms": 1132.841
+      },
+      "tool_result": "cannot-repair",
+      "patches": [],
+      "final_verification": "NO_PATCH"
+    }
+  ],
+  "denominator": 15,
+  "design_count": 3,
+  "triggered_bugs": 15,
+  "tool_statuses": {
+    "success": 11,
+    "cannot-repair": 4
+  },
+  "first_patch_verification": {
+    "PASS": 11,
+    "NO_PATCH": 4
+  }
+}

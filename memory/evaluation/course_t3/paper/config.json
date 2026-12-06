@@ -1,0 +1,15 @@
+{
+  "cases": ["P01", "P02", "P03", "P04", "P05", "P06", "P07", "P08", "P09", "P10", "P11", "E01", "E02", "E03", "E04"],
+  "solver": "bitwuzla",
+  "init": "random",
+  "incremental": true,
+  "solver_timeout_s": 60,
+  "process_timeout_s": 75,
+  "trace_tests": {
+    "decoder_3_to_8": "complete_min_tb",
+    "first_counter_overflow": "en_test_tb",
+    "mux_4_1": "orig_tb"
+  },
+  "oss_cad_suite_release": "2022-06-22",
+  "rust_tested": "1.75.0"
+}

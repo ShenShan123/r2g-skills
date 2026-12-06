@@ -1,0 +1,32 @@
+--- benchmarks/cirfix/flip_flop/tff_wadden_buggy1.v
++++ benchmarks/cirfix/flip_flop/tff.v
+@@ -1,16 +1,15 @@
+ module tff (   input clk,
+-               input 	  rstn,
+-               input 	  t,
+-               output reg q);
+-   
+-   always @ (posedge clk) begin
+-      
+-      if (rstn)
+-	 q <= 0;
+-      else if (t)
+-	 q <= ~q;
++              input rstn,
++              input t,
++            output reg q);
++ 
++  always @ (posedge clk) begin
++    if (!rstn) 
++      q <= 0;
++    else
++      if (t)
++          q <= ~q;
+       else
+-	 q <= q;
+-      
+-   end
+-endmodule
++          q <= q;
++  end
++endmodule

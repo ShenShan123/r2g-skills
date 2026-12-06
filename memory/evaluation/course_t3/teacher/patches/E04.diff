@@ -1,0 +1,14 @@
+--- benchmarks/cirfix/mux_4_1/mux_4_1_buggy_var.v
++++ benchmarks/cirfix/mux_4_1/mux_4_1.v
+@@ -10,9 +10,9 @@
+    always @ (a or b or c or d or sel) begin
+       case (sel)
+          2'b00 : out <= a;
+-         2'b01 : out <= a;
++         2'b01 : out <= b;
+          2'b10 : out <= c;
+          2'b11 : out <= d;
+       endcase
+    end
+-endmodule
++endmodule

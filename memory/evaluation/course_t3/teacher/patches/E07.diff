@@ -1,0 +1,11 @@
+--- benchmarks/cirfix/lshift_reg/lshift_reg_kgoliya_buggy1.v
++++ benchmarks/cirfix/lshift_reg/lshift_reg.v
+@@ -9,7 +9,7 @@
+    // At posedge of clock, if reset is low set output to 0
+    // If reset is high, load new value to op if load_en=1
+    // If reset is high, and load_en=0 shift register to left
+-   always @ (negedge clk) begin
++   always @ (posedge clk) begin
+       if (!rstn) begin
+         op <= 0;
+       end else begin
