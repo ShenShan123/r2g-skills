@@ -610,3 +610,17 @@ def test_a_sh_launcher_runs_through_bash_where_sh_is_dash(tmp_path, monkeypatch)
     assert pc.calibre_command(str(bash_shebang)) == [str(bash_shebang)]
     monkeypatch.setattr(pc.os.path, "realpath", lambda p: "/usr/bin/bash" if p == "/bin/sh" else real(p))
     assert pc.calibre_command(str(sh)) == [str(sh)]                    # /bin/sh is bash: run it as is
+
+
+def test_an_aok_install_tree_gets_its_vco_automatically(tmp_path):
+    """Section 4.1 rerun: every first ASAP7 check failed with 'Invalid operating system environment' because the
+    probe ran an aok_cal_* Calibre without USE_CALIBRE_VCO=aok."""
+    import platform_capability as pc
+    pc._RUNS_CACHE.clear()
+    exe = _exe(tmp_path / "Siemens/calibre/2025.1/aok_cal_2025.1/bin/calibre",
+               "#!/bin/bash\n[ \"$USE_CALIBRE_VCO\" = aok ] || { echo 'Invalid operating system environment, "
+               "VENDOR=unknown OS VERSION=22'; exit 1; }\necho '//  Calibre v2025.1_16.10'\n")
+    assert pc.calibre_env(str(exe), {})["USE_CALIBRE_VCO"] == "aok"
+    assert pc.calibre_env(str(exe), {"USE_CALIBRE_VCO": "ixl"})["USE_CALIBRE_VCO"] == "ixl"   # explicit wins
+    assert "USE_CALIBRE_VCO" not in pc.calibre_env(str(_exe(tmp_path / "plain" / "calibre", CALIBRE_VERSION_STUB)), {})
+    assert pc.calibre_runs(str(exe), {"PATH": "/usr/bin:/bin"})["ok"] is True

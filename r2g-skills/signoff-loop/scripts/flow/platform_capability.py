@@ -354,6 +354,22 @@ def calibre_command(exe: str) -> list[str]:
     return [exe]
 
 
+def calibre_env(exe: str | None, env: dict | None = None) -> dict:
+    """The environment to start Calibre in. An `aok_cal_*` install tree only starts with USE_CALIBRE_VCO=aok
+    ("Invalid operating system environment, VENDOR=unknown" otherwise). Measured in the Section 4.1 rerun
+    (2026-12-05): every run's first ASAP7 check failed on exactly this although Calibre, licence and decks were
+    all present. Set it when the tree says so and the operator did not; an explicit value always wins."""
+    e = dict(os.environ if env is None else env)
+    if exe and not e.get("USE_CALIBRE_VCO"):
+        real = os.path.realpath(exe)
+        for path in (exe, real):
+            m = re.search(r"/(a[a-z]{2})_cal_[^/]+/", path)
+            if m:
+                e["USE_CALIBRE_VCO"] = m.group(1)
+                break
+    return e
+
+
 _RUNS_CACHE: dict = {}
 
 
@@ -362,7 +378,7 @@ def calibre_runs(exe: str | None, env: dict | None = None, timeout: float = 60.0
     OS library (libnuma), a dash /bin/sh, a site that needs USE_CALIBRE_VCO. Cached per (exe, env) for the process."""
     if not exe:
         return {"ok": False, "detail": "no Calibre executable"}
-    e = dict(os.environ if env is None else env)
+    e = calibre_env(exe, env)
     key = (exe, e.get("USE_CALIBRE_VCO"), e.get("MGC_HOME"), e.get("CALIBRE_HOME"))
     if key in _RUNS_CACHE:
         return _RUNS_CACHE[key]
