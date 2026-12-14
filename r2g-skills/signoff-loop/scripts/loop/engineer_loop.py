@@ -270,7 +270,14 @@ def _run_flow(entry: dict) -> int:
 # multi-hour signoff per repeat (2026-06-24 audit, bugs #1/#3).
 _PLACE_STRATEGIES = frozenset({"core_util_relief", "pin_perimeter_floor"})
 _TIMING_STRATEGIES = frozenset({"hierarchical_place_timing_repair", "setup_slack_margin", "period_relax", "utilization_reduce",
-                                "backend_aware_synth_retune", "abc_area_physical_mapping"})
+                                "backend_aware_synth_retune", "abc_area_physical_mapping",
+                                # every other strategy id diagnose_signoff_fix._timing_plan /
+                                # _mechanism_timing_strategies emits (2026-12-13): without
+                                # them _symptom_check routed their A/B arms to the DRC/LVS
+                                # fixer, which never applies a timing recipe.
+                                "abc_overdrive_8ns", "early_place_timing_repair",
+                                "hierarchical_synthesis_mapping", "drop_adder_map",
+                                "asap7_vt_swap_lvt"})
 # synth_memory_relax is a SYNTH backend-abort recovery (raise SYNTH_MEMORY_MAX_BITS +
 # pair a die auto-size): its A/B arm applies the recipe up-front and flows once, like the
 # place/route backend-abort arms, and is judged on 'synth cleared' (2026-06-28).
@@ -2138,10 +2145,18 @@ def _ab_coverage_gap(conn, key: dict) -> bool:
             decisive += 1
         elif v == "inconclusive":
             try:
-                jv = int((json.loads(mj) or {}).get("judge_version") or 1)
-            except (TypeError, ValueError):
-                jv = 1
-            if jv >= 2:
+                m = json.loads(mj) or {}
+                jv = int(m.get("judge_version") or 1)
+            except (TypeError, ValueError, AttributeError):
+                m, jv = {}, 1
+            # A v2 timing/DRC inconclusive was judged on reaching ZERO; the v3 reduction
+            # judge can decide such a trial, so (like pre-v2 ones) it does not count
+            # toward the cap. Every other check's v2 verdict means the same under v3.
+            target_check = ((m.get("target") or {}).get("check")
+                            if isinstance(m.get("target"), dict) else None)
+            reduction_blind = jv == 2 and (key["strategy"] in _TIMING_STRATEGIES
+                                           or target_check == "drc")
+            if jv >= 2 and not reduction_blind:
                 incon_v2 += 1
     return decisive == 0 and incon_v2 >= AB_INCONCLUSIVE_MAX
 
@@ -2510,6 +2525,65 @@ def _ondisk_timing(project_path: str) -> tuple[str | None, float | None]:
     return tier, wns
 
 
+def _timing_violation(r: dict, project_path: str) -> float | None:
+    """Setup-violation magnitude of a timing arm for judge v3: -TNS in ns (0 when timing
+    is met). Only for a run whose flow COMPLETED -- an aborted arm has no comparable
+    timing. TNS comes from the runs row, else the arm's ppa.json; a met run without a
+    recorded TNS reads 0; anything else unmeasurable reads None (pass/fail judge).
+    Unit: the platform's STA unit (ps on asap7, ns elsewhere). The judge only uses the
+    ratio of the two arms of one trial, which share a platform, so the unit cancels."""
+    if r.get("orfs_status") not in ("pass", "complete"):
+        return None
+    tns = r.get("tns_ns")
+    if tns is None:
+        try:
+            ppa = json.loads((Path(project_path) / "reports" / "ppa.json").read_text())
+            tns = ((ppa.get("summary") or {}).get("timing") or {}).get("setup_tns")
+        except Exception:
+            tns = None
+    try:
+        tns = float(tns) if tns is not None else None
+    except (TypeError, ValueError):
+        tns = None
+    if tns is not None and tns == tns:
+        return max(0.0, -tns)
+    wns = r.get("wns_ns")
+    if r.get("timing_tier") == "clean" or (isinstance(wns, (int, float)) and wns >= 0):
+        return 0.0
+    return None
+
+
+def _drc_violation(conn, r: dict, vclass: str | None) -> float | None:
+    """DRC violation magnitude of a DRC arm for judge v3: the count of the TARGET class
+    (all classes when the symptom names none) on a DEFINITIVELY-run DRC; clean reads 0.
+    The class is matched through symptom.normalize_class exactly like
+    _drc_symptom_cleared, and a class absent from a failing run's categories reads 0
+    (the same 'cleared' convention). None/stuck/skipped DRC -> None (pass/fail judge)."""
+    status = r.get("drc_status")
+    if status in ("clean", "clean_beol"):
+        return 0.0
+    if status != "fail":
+        return None
+    if not vclass:
+        n = r.get("drc_violations")
+        return float(n) if isinstance(n, (int, float)) and n >= 0 else None
+    try:
+        import symptom as _symptom
+        row = conn.execute("SELECT drc_categories_json FROM run_violations WHERE run_id=?",
+                           (r.get("run_id"),)).fetchone()
+        if row is None:
+            return None
+        cats = json.loads(row[0] or "{}")
+        want = _symptom.normalize_class(vclass)
+        total = 0.0
+        for cat, node in cats.items():
+            if _symptom.normalize_class(cat) == want:
+                total += float((node or {}).get("count") or 0)
+        return total
+    except Exception:
+        return None
+
+
 def _synth_cleared_ondisk(project_path: str) -> bool:
     """True iff the arm's newest backend run got PAST synth (synth stage status 0). Arm A
     (control) of a synth_memory_relax trial memcap-aborts at synth (status 2) -> False; arm
@@ -2874,14 +2948,14 @@ def _arm_metric(conn, project_path: str, *, timing: bool = False,
     row = conn.execute(
         "SELECT run_id, total_elapsed_s, fix_iters_to_clean, drc_status, "
         "lvs_status, rcx_status, lvs_mismatch_class, orfs_status, outcome_score, "
-        "wns_ns, timing_tier "
+        "wns_ns, timing_tier, tns_ns, drc_violations "
         "FROM runs WHERE project_path=? ORDER BY julianday(ingested_at) DESC LIMIT 1",
         (project_path,)).fetchone()
     if row is None:
         return None
     cols = ("run_id", "total_elapsed_s", "fix_iters_to_clean", "drc_status",
             "lvs_status", "rcx_status", "lvs_mismatch_class", "orfs_status",
-            "outcome_score", "wns_ns", "timing_tier")
+            "outcome_score", "wns_ns", "timing_tier", "tns_ns", "drc_violations")
     r = dict(zip(cols, row))
     judged_on = "signoff"
     if timing:
@@ -2955,7 +3029,17 @@ def _arm_metric(conn, project_path: str, *, timing: bool = False,
                 and r.get("lvs_status") == "skipped"):
             judged_on = "signoff:unverifiable"
             success = False
+    # Judge v3 (2026-12-13): the violation MAGNITUDE the recipe is judged on reducing.
+    # None whenever it cannot be measured honestly -> that trial uses the pass/fail judge.
+    violation = violation_kind = None
+    if timing:
+        violation_kind = "timing:tns_ns"
+        violation = _timing_violation(r, project_path)
+    elif target is not None and target[0] == "drc":
+        violation_kind = f"drc:{target[1] or 'all'}"
+        violation = _drc_violation(conn, r, target[1])
     return {"is_success": bool(success), "judged_on": judged_on,
+            "violation": violation, "violation_kind": violation_kind,
             "wall_s": r["total_elapsed_s"], "fix_iters": r["fix_iters_to_clean"],
             "outcome_score": r["outcome_score"],
             # Back-reference to the ingested run that produced this arm sample, so
@@ -3086,6 +3170,7 @@ def judge_finished_trials(led: Ledger, conn) -> None:
                         led.set_state(e["design"], e["state"], judged=True)
                 continue
         verdict, reason = ab_runner.judge_repeated_ex(samples["A"], samples["B"])
+        reduction = ab_runner.reduction_summary(samples["A"], samples["B"])
         # Back-reference each arm to the ingested run(s) it produced so a trial is
         # verifiable — before this, EVERY ab_trial stored NULL run_ids and no
         # promotion could be traced to its evidence (failure-patterns #45). The
@@ -3174,7 +3259,10 @@ def judge_finished_trials(led: Ledger, conn) -> None:
                          "A": (_arm_layout_digest(pair["A"][0]["project_path"]) or (None, None))[0],
                          "B": (_arm_layout_digest(pair["B"][0]["project_path"]) or (None, None))[0]},
                      "tool_versions": _tool_versions_map(),
-                     "judge_version": 2, "reason": reason,
+                     # judge_version 3 = violation-REDUCTION verdict (timing TNS / DRC
+                     # count, 2026-12-13); 2 = pass/fail symptom-target verdict.
+                     "judge_version": 3 if reduction else 2, "reason": reason,
+                     "reduction": reduction,
                      "veto": veto,
                      # Before/after global signoff vectors (2026-07-16 issue 4):
                      # the cross-check state each arm ended in, for replay/review

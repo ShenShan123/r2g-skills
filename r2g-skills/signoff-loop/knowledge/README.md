@@ -481,6 +481,26 @@ The knowledge store also feeds the loose-first **Fmax search** (`scripts/reports
     a digest-bound resume. A `fail` is never upgraded; synth_only scope is exempt (invariant 33
     owns it); H2 parity is untouched (no failure_event exists for the upgraded runs because
     nothing failed). Tests: `tests/test_effective_stages.py`.
+36. **Timing and DRC A/B arms are judged on violation REDUCTION, not on reaching zero (judge v3,
+    2026-12-13, user decision).** The planned experiments compare how much of a violation a repair
+    removes, and a pass/fail judge read a recipe that cut TNS by 90 % without closing as
+    `both_arms_never_succeed` -- it could never be promoted. `_arm_metric` now records a
+    `violation` magnitude: a timing arm `-TNS` (ns) on a COMPLETED flow (`_timing_violation`; runs
+    row, else `ppa.json`; met timing reads 0), a DRC arm the TARGET-class count on a definitively
+    run DRC (`_drc_violation`, same class matching as `_drc_symptom_cleared`; all classes when the
+    symptom names none). `ab_runner.judge_reduction_ex` applies only when every sample of both arms
+    carries a magnitude of the same kind: r = 1 - B / mean(A); **win** iff LCB(r) > floor, **loss**
+    iff the upper bound < -floor (the recipe credibly made it worse), else `inconclusive`
+    (`reduction_within_noise`, never demotes). floor = max(`R2G_AB_REDUCTION_FLOOR`, default 0.10 --
+    the 3-6 % TNS drift five no-effect placement knobs showed --, z x the control repeats'
+    coefficient of variation). Anything unmeasurable (aborted arm, unrun DRC), every other check
+    (LVS, route, place, synth), a control with no violation, and every STORED pre-v3 trial keep the
+    pass/fail judge -- `reconcile_verdicts` over the committed store flips 0 of 450 verdicts. H4
+    still holds for those checks; the vetoes (control contamination, no contrast, spec/baseline
+    divergence, new DRC class, global LVS/timing-tier/ORFS regression) still void a v3 win. Trials
+    record `judge_version: 3` + `reduction` {kind, control_mean, recipe_mean, fraction_removed,
+    floor}; `_ab_coverage_gap` no longer counts v2 timing/DRC inconclusives toward the cap (they
+    were judged on zero). Tests: `tests/test_judge_v3_reduction.py`.
 
 ## Learned recipes from LLM fallbacks (`learned_recipes.py`, 2026-11-08)
 

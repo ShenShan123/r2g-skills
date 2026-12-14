@@ -204,6 +204,78 @@ AB_LCB_Z = 1.0            # z for the lower-confidence bound (mean − z·stderr
 COST_FLOOR = 0.08         # success-tie cost tiebreak: min |Δwall| as a fraction of the
                           # combined mean before it can flip win/loss (2026-06-24 bug #4:
                           # was 1% — promoted on ~3% scheduler jitter)
+REDUCTION_FLOOR_DEFAULT = 0.10   # judge v3: min fraction of the control's violation a recipe
+                                 # must CREDIBLY remove (LCB) to win. Measured placement noise:
+                                 # five no-effect knobs moved summed TNS by 3-6 % with even
+                                 # better/worse splits (asap7_timing_20261208, 2026-12-11).
+
+
+def reduction_floor() -> float:
+    """Noise floor for the violation-reduction judge (env R2G_AB_REDUCTION_FLOOR,
+    default 0.10 = 10 % of the control's violation). Clamped to [0.01, 0.9]."""
+    try:
+        v = float(os.environ.get("R2G_AB_REDUCTION_FLOOR", REDUCTION_FLOOR_DEFAULT))
+    except (TypeError, ValueError):
+        return REDUCTION_FLOOR_DEFAULT
+    return min(0.9, max(0.01, v)) if v == v else REDUCTION_FLOOR_DEFAULT
+
+
+def judge_reduction_ex(a: list[dict], b: list[dict], *,
+                       z: float = AB_LCB_Z) -> tuple[str, str] | None:
+    """Judge v3 (2026-12-13, user decision): a TIMING or DRC recipe is judged on how much
+    of the violation it removes, not on whether the arm reaches zero. Applies only when
+    EVERY sample of both arms carries a finite, non-negative ``violation`` magnitude of
+    the SAME ``violation_kind`` (timing: TNS magnitude in ns; drc: count of the target
+    class, or all classes) -- otherwise None and the caller falls back to the pass/fail
+    judge, so a stored pre-v3 trial re-judges exactly as before (reconcile_verdicts).
+
+    r_j = 1 - violation(B_j) / mean(violation(A)) is the fraction of the control's
+    violation each recipe repeat removed. win iff LCB(r) > floor, loss iff the upper
+    bound < -floor (the recipe credibly made it worse), else inconclusive -- which
+    never demotes. floor = max(reduction_floor(), z * coefficient of variation of the
+    control repeats), so a jittery control demands a larger effect. A control with no
+    violation has nothing to reduce: None (legacy judge, incl. the cost tiebreak)."""
+    def _mag(s):
+        v = s.get("violation")
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return None
+        return v if v == v and v >= 0 and v != float("inf") else None
+    kinds = {s.get("violation_kind") for s in a + b}
+    if len(kinds) != 1 or None in kinds:
+        return None
+    va, vb = [_mag(s) for s in a], [_mag(s) for s in b]
+    if None in va or None in vb:
+        return None
+    ma = sum(va) / len(va)
+    if ma <= 0:
+        return None
+    r = [1.0 - x / ma for x in vb]
+    cv_a = statistics.stdev(va) / ma if len(va) >= 2 else 0.0
+    floor = max(reduction_floor(), z * cv_a)
+    mean_r = sum(r) / len(r)
+    se_r = statistics.stdev(r) / (len(r) ** 0.5) if len(r) >= 2 else 0.0
+    if mean_r - z * se_r > floor:
+        return "win", "reduction_lcb"
+    if mean_r + z * se_r < -floor:
+        return "loss", "increase_ucb"
+    return "inconclusive", "reduction_within_noise"
+
+
+def reduction_summary(arm_a_samples: list[dict | None],
+                      arm_b_samples: list[dict | None]) -> dict | None:
+    """The numbers judge_reduction_ex compared, for metrics_json (None when the trial
+    was not reduction-judged): control/recipe mean magnitude, fraction removed, kind."""
+    a = [s for s in arm_a_samples if s is not None]
+    b = [s for s in arm_b_samples if s is not None]
+    if not a or not b or judge_reduction_ex(a, b) is None:
+        return None
+    va = [float(s["violation"]) for s in a]
+    vb = [float(s["violation"]) for s in b]
+    ma, mb = sum(va) / len(va), sum(vb) / len(vb)
+    return {"kind": a[0].get("violation_kind"), "control_mean": ma, "recipe_mean": mb,
+            "fraction_removed": 1.0 - mb / ma, "floor": reduction_floor()}
 
 
 def ab_repeats() -> int:
@@ -264,12 +336,19 @@ def judge_repeated_ex(arm_a_samples: list[dict | None],
     b_never_succeeds, success_lcb_delta, cost_tiebreak, success_tie_insufficient_
     repeats, success_tie_cost_within_noise.
 
-    is_success stays the sole authority for a win: a never-clean arm B can never
-    win (invariant H4); outcome_score is NOT used to flip the verdict."""
+    is_success is the authority for a win on every pass/fail check: a never-clean
+    arm B can never win there (invariant H4); outcome_score is NOT used to flip the
+    verdict. Judge v3 exception (2026-12-13): when both arms carry a measured violation
+    magnitude (timing TNS, DRC count) the verdict is the violation REDUCTION
+    (judge_reduction_ex) -- a recipe that removes most of a violation without reaching
+    zero wins; reasons reduction_lcb / increase_ucb / reduction_within_noise."""
     a = [s for s in arm_a_samples if s is not None]
     b = [s for s in arm_b_samples if s is not None]
     if not a or not b:
         return "inconclusive", "arm_no_samples"   # an arm produced no judgeable result
+    reduced = judge_reduction_ex(a, b, z=z)
+    if reduced is not None:
+        return reduced
     # is_success strictly coerced (P1-16): a NaN is_success is truthy in Python and
     # would otherwise count as a clean arm — the sole authority for a 'win'.
     a_succ = [1.0 if _is_true(s.get("is_success")) else 0.0 for s in a]

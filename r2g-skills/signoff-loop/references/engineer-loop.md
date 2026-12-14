@@ -397,3 +397,12 @@ Returns a list of all known strategies for this symptom, each with its `recipe_s
   enqueue and healed to the non-terminal `parked` status (`recipe_lifecycle.park_nondivergent`,
   called at the top of every drain). Detail: `references/failure-patterns.md` ("judge blind to the
   target symptom") + `knowledge/README.md` invariant 29.
+- **Judge v3 — timing and DRC arms judged on violation REDUCTION (2026-12-13).** A repair is
+  credited for the share of the control's violation it removes (timing: TNS; DRC: target-class
+  count), with a variance-aware bound above a 10 % noise floor (`R2G_AB_REDUCTION_FLOOR`); it does
+  not need to reach zero. A credible increase is a loss; anything inside the noise is inconclusive.
+  LVS/route/place/synth arms and stored pre-v3 trials keep the pass/fail judge, and every veto still
+  applies. `metrics_json.reduction` records control/recipe means and the fraction removed.
+  `_TIMING_STRATEGIES` now lists every timing strategy id the diagnoser emits (five were missing and
+  were routed to the DRC/LVS fixer, which never applied them). Detail: `knowledge/README.md`
+  invariant 36.

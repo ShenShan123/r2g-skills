@@ -204,8 +204,12 @@ def test_judge_finished_trials_records_v2_metadata(tmp_path):
     verdict, mj = row
     m = json.loads(mj)
     assert verdict == "win"                       # B cleared its symptom, A did not
-    assert m["judge_version"] == 2
-    assert m["reason"] == "success_lcb_delta"
+    # A DRC arm with a measured target-class count is judged on violation REDUCTION
+    # (judge v3, 2026-12-13): 3 -> 0 antenna violations is a 100 % reduction.
+    assert m["judge_version"] == 3
+    assert m["reason"] == "reduction_lcb"
+    assert m["reduction"]["kind"] == "drc:METAL5_ANTENNA"
+    assert m["reduction"]["control_mean"] == 3.0 and m["reduction"]["recipe_mean"] == 0.0
     assert m["target"] == {"check": "drc", "class": "METAL5_ANTENNA"}
     assert m["A_samples"][0]["judged_on"] == "symptom:drc:METAL5_ANTENNA"
 
