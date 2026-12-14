@@ -1769,7 +1769,11 @@ strategy_ids: [netgen_diode_normalize, buffer_port_feedthroughs]
    exact — `adjustment` is a syntax error; `extract all` then extracts all cells using those
    do/no settings). Yields the **identical** LVS netlist far faster. Validated 2026-06-13:
    apb_spi_master went from an 8-min hang (killed, `lvs_none`) to **87 s** extract → Netgen
-   "Circuits match uniquely" → `lvs_status=clean`. Connectivity is unaffected by R/C settings, so
+   "Circuits match uniquely" → `lvs_status=clean`. **Completed before/after pair (2026-12-10, memlab203,
+   `experiments/lvs_speed_20261210/RESULTS.md`):** same GDS and reference netlist, only those five lines
+   removed — apb_spi_master (35,006 components) extraction 1,404.9 s → 30-37 s, total LVS 1,411.6 s → 37-44 s;
+   four 900-2,200-component designs 94-145 s → 3-5 s; extracted SPICE and `netgen_lvs.rpt` byte-identical in
+   every pair, all "Circuits match uniquely". Connectivity is unaffected by R/C settings, so
    the 174 previously-clean designs stay clean (only their parasitic annotations, which LVS
    ignores, change). If a top cell is *still* slow after this, raise `NETGEN_TIMEOUT` rather than
    re-enabling parasitics. NOTE: when Magic still produces no SPICE, `run_netgen_lvs.sh` writes
@@ -2421,6 +2425,15 @@ NOT honesty-gated; the authoritative recorded Fmax is `reports/fmax_search.json`
 A full all-internal-ns normalization (convert at `run_probe`/`seed_period`/`rewrite_clk_period` too) is a
 deeper follow-up only if a consumer ever needs honest ns in that column. Any asap7 Fmax recorded BEFORE
 this fix is recoverable: multiply the raw period by `time_unit_ns`.
+
+#### Follow-up (2026-12-08): the timing gate tiered asap7 slack in ps against ns thresholds
+
+`check_timing.py` read `setup_wns`/`setup_tns` from `ppa.json` (asap7: ps) and tiered them against
+the ns thresholds (-2/-5 ns WNS, -10/-100 ns TNS), so every asap7 miss over 5 ps read `severe` and
+gated the fix plan as if it were a multi-ns failure. Fix: the thresholds are converted into the
+platform unit (`_PLATFORM_TIME_UNIT_NS`, kept in sync with `fmax_search.py`) and `timing_check.json`
+records `time_unit_ns`; ns platforms are byte-identical. No asap7 timing fix had been learned yet, so no
+symptom key moved. Test: `test_timing_mechanism_recipes.py::test_asap7_ps_slack_is_tiered_in_ns`.
 
 ### FLW-0024: Place density exceeds 1.0
 

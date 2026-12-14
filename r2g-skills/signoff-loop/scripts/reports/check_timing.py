@@ -13,6 +13,11 @@ of the WNS tier and the TNS tier:
 The combined tier = max(wns_tier, tns_tier) where severity ordering is:
   clean < minor < moderate < severe < unconstrained
 
+The thresholds are in ns. ppa.json carries WNS/TNS in the platform's liberty time unit (ps on
+asap7), so they are converted to that unit before tiering; on ns platforms the factor is 1.0 and
+nothing changes. Before 2026-12-08 asap7 was tiered in ps against ns thresholds, so every miss
+over 5 ps read `severe` (failure-patterns.md "ASAP7 Fmax ... ps").
+
 Writes structured result to reports/timing_check.json.
 
 Exit codes:
@@ -25,6 +30,22 @@ import math
 import re
 import sys
 from pathlib import Path
+
+# ns per STA/liberty time unit, as in fmax_search._PLATFORM_TIME_UNIT_NS (keep the two in sync).
+_PLATFORM_TIME_UNIT_NS = {"asap7": 0.001}
+
+
+def read_platform(project: Path) -> str:
+    """PLATFORM from constraints/config.mk ('' when absent)."""
+    config_file = project / 'constraints' / 'config.mk'
+    if not config_file.exists():
+        return ''
+    for line in config_file.read_text(encoding='utf-8', errors='ignore').splitlines():
+        m = re.match(r'\s*export\s+PLATFORM\s*[:?]?=\s*(\S+)', line)
+        if m:
+            return m.group(1)
+    return ''
+
 
 # Severity ordering for tier comparison
 TIER_ORDER = {'clean': 0, 'minor': 1, 'moderate': 2, 'severe': 3, 'unconstrained': 4}
@@ -196,18 +217,18 @@ def build_options_unconstrained(clock_period: float | None) -> list[dict]:
 
 
 def format_timing_summary(wns, tns, violation_count, clock_period,
-                          wns_tier, tns_tier) -> str:
-    """Format a human-readable timing summary line."""
-    parts = [f'WNS = {wns:.4f} ns [{wns_tier}]']
+                          wns_tier, tns_tier, unit: str = 'ns') -> str:
+    """Format a human-readable timing summary line (values in `unit`, the platform's)."""
+    parts = [f'WNS = {wns:.4f} {unit} [{wns_tier}]']
     if isinstance(tns, (int, float)):
-        parts.append(f'TNS = {tns:.4f} ns [{tns_tier}]')
+        parts.append(f'TNS = {tns:.4f} {unit} [{tns_tier}]')
     else:
         parts.append(f'TNS = {tns}')
     if violation_count != 'N/A':
         parts.append(f'Violations = {violation_count}')
     if clock_period:
         pct = abs(wns) / clock_period * 100 if wns < 0 else 0
-        parts.append(f'Clock = {clock_period} ns')
+        parts.append(f'Clock = {clock_period} {unit}')
         if pct > 0:
             parts.append(f'WNS is {pct:.1f}% of period')
     return '  ' + ', '.join(parts)
@@ -319,6 +340,13 @@ def main():
         print(f'ERROR: failed to parse {ppa_file}: {e}', file=sys.stderr)
         sys.exit(2)
 
+    # Thresholds above are in ns; convert them to the unit ppa.json reports in.
+    platform = read_platform(project)
+    time_unit_ns = _PLATFORM_TIME_UNIT_NS.get(platform, 1.0)
+    if time_unit_ns != 1.0:
+        wns_moderate, wns_severe, tns_moderate, tns_severe = (
+            t / time_unit_ns for t in (wns_moderate, wns_severe, tns_moderate, tns_severe))
+
     timing = ppa.get('summary', {}).get('timing', {})
     wns = timing.get('setup_wns')
     tns_raw = timing.get('setup_tns')
@@ -380,6 +408,8 @@ def main():
         'clock_period': clock_period,
         'clock_period_ns': clock_period,
         'utilization': utilization,
+        # wns/tns/clock_period and the thresholds are all in this unit (ns per unit).
+        'time_unit_ns': time_unit_ns,
         'hold_wns': hold_wns,
         'hold_tns': hold_tns,
         'thresholds': {
@@ -391,7 +421,7 @@ def main():
     }
 
     summary_line = format_timing_summary(
-        wns, tns_display, violation_count, clock_period, wns_tier, tns_tier)
+        wns, tns_display, violation_count, clock_period, wns_tier, tns_tier, unit=('ps' if time_unit_ns == 0.001 else 'ns'))
 
     # --- Tier: UNCONSTRAINED ---
     if combined_tier == 'unconstrained':

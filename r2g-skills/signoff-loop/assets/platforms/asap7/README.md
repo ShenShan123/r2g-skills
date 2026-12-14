@@ -20,6 +20,30 @@ Two more files are part of the apparatus (added 2026-11-25, when ASAP7 became a 
 | `asap7sc7p5t_R_side_safe_pin_window.lef` | `0a8f0f1e39717ffe` | The cell LEF for the **stock** OpenROAD: the edge pin-window LEF with the side zone of every signal pin reduced to the points where a VIA12 landing stays on real pin metal (`tools/side_safe_pins.py`; 141 pins in 117 cells; the removed pin metal stays as OBS) |
 | `asap7sc7p5t_R_lvs_cells.cdl` | `022309a875c9abd3` | Transistor-level netlist of the 212 RVT cells, the LVS source library: the published xACT-extracted netlist of the open library (`The-OpenROAD-Project/asap7sc7p5t_28`, commit `e5bd25da`, `CDL/xAct3D_extracted/asap7sc7p5t_28_R.sp`) with parasitic R/C removed and `DFFASRHQNx1`'s `RESETn`/`SETn` ports spelled `RESETN`/`SETN` as in the LEF and liberty. Every MOS, bulk pin, model and L/W/nfin is unchanged. BSD 3-Clause (header in the file) |
 
+## Multi-VT twins (2026-12-08, used only by the A/B-gated `asap7_vt_swap_lvt` timing recipe)
+
+| File | sha256 (prefix) | What it is |
+|---|---|---|
+| `asap7sc7p5t_L_side_safe_pin_window.lef` | `f835f8220bf11cd2` | LVT twin of the side-safe RVT cell LEF |
+| `asap7sc7p5t_SL_side_safe_pin_window.lef` | `5604620ffdf0922a` | SLVT twin (not offered by any recipe; kept for experiments) |
+| `asap7sc7p5t_L_lvs_cells.cdl` | `c4027f1112b84f9d` | LVT twin of the RVT LVS cell netlist |
+| `asap7sc7p5t_SL_lvs_cells.cdl` | `205df67cea711981` | SLVT twin |
+
+All four are derived, not upstream: `tools/derive_vt_variant.py` renames the master suffix (`_R` -> `_L`/`_SL`),
+the LEF implant OBS layers (`RVTN/RVTP` -> `LVTN/LVTP`/`SLVTN/SLVTP`, all defined in the tech LEF) and the netlist
+device models (`[np]mos_rvt` -> `[np]mos_lvt`/`[np]mos_slvt`). Topology, L, W and nfin are unchanged. The script
+refuses a partial rename and is byte-reproducible:
+
+```bash
+python3 tools/derive_vt_variant.py L asap7sc7p5t_R_side_safe_pin_window.lef asap7sc7p5t_R_lvs_cells.cdl \
+        asap7sc7p5t_L_side_safe_pin_window.lef asap7sc7p5t_L_lvs_cells.cdl
+```
+
+The LEF macro and pin sets match ORFS's own LVT LEF. `calibre_signoff.write_source` gives `write_cdl` every VT's
+port order, and adds a VT netlist to the LVS source only when the layout places that VT. An RVT-only design's
+`source.cdl` is byte-identical to before (checked on a real layout, 2026-12-08). **No Calibre DRC/LVS verdict on a
+multi-VT layout has been recorded yet.** Until one has, the recipe stays A/B-gated.
+
 ## Pin access: which cell LEF goes with which OpenROAD
 
 Stock OpenROAD `26Q3-318-g6b9d7fb806` does not enforce via-in-pin in Y for access points within three

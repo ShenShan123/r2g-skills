@@ -11,6 +11,7 @@ relax the DRC rule deck. See references/signoff-fixing.md.
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import math
@@ -913,6 +914,186 @@ def explain_ranking(plan: dict) -> list[str]:
 FMAX_RELAX_CAP = 1.20
 
 
+# ---------------------------------------------------------------- timing: path evidence
+# The setup recipes below are offered only when the CURRENT worst path shows their mechanism
+# (recipe preconditions are the violations', never a design-family guess). The evidence is the
+# worst setup path ORFS's final report prints (`finish report_checks -path_delay max` in
+# 6_finish.rpt), attached to tcheck["critical_path"] by main() before build_plan.
+_PATH_MASTER_RE = re.compile(r"\s[\^v]\s+\S+/\S+\s+\(([A-Za-z0-9_]+)\)\s*$")
+
+
+def _finish_report(project: Path) -> Path | None:
+    cands = []
+    for pat in ("backend/RUN_*/reports_orfs/6_finish.rpt", "6_finish.rpt",
+                "reports/*/*/*/6_finish.rpt", "backend/RUN_*/reports/*/*/*/6_finish.rpt"):
+        for p in project.glob(pat):
+            try:
+                cands.append((p.stat().st_mtime_ns, p))
+            except OSError:
+                continue
+    return max(cands, default=(0, None), key=lambda t: t[0])[1]
+
+
+def _critical_path_evidence(project: Path) -> dict | None:
+    """Masters on the worst setup path of the latest final report, or None."""
+    rpt = _finish_report(project)
+    if rpt is None:
+        return None
+    lines = rpt.read_text(encoding="utf-8", errors="ignore").splitlines()
+    try:
+        i = next(k for k, ln in enumerate(lines)
+                 if ln.strip() == "finish report_checks -path_delay max")
+    except StopIteration:
+        return None
+    start = end = None
+    masters, insts = [], set()
+    for ln in lines[i + 1:]:
+        s = ln.strip()
+        if s.startswith("Startpoint:"):
+            if start is not None:
+                break
+            start = s.split(":", 1)[1].split()[0]
+        elif s.startswith("Endpoint:"):
+            end = s.split(":", 1)[1].split()[0]
+        elif s.endswith("(VIOLATED)") or s.endswith("(MET)"):
+            break
+        m = _PATH_MASTER_RE.search(ln)
+        if m and start is not None:
+            inst = ln.split()[-2].split("/")[0]
+            if inst not in insts:
+                insts.add(inst)
+                masters.append(m.group(1))
+    if start is None:
+        return None
+    return {"report": str(rpt), "startpoint": start, "endpoint": end, "masters": masters}
+
+
+def _final_netlist(project: Path) -> Path | None:
+    cands = []
+    for pat in ("backend/RUN_*/results/6_final.v", "backend/RUN_*/final/6_final.v", "6_final.v"):
+        for p in project.glob(pat):
+            try:
+                cands.append((p.stat().st_mtime_ns, p))
+            except OSError:
+                continue
+    return max(cands, default=(0, None), key=lambda t: t[0])[1]
+
+
+def _netlist_master_counts(project: Path) -> dict | None:
+    """{master: instance count} of the latest final netlist, or None without one."""
+    v = _final_netlist(project)
+    if v is None:
+        return None
+    counts = {}
+    for m in re.finditer(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s+\S+\s*\(", v.read_text(errors="ignore"), re.M):
+        counts[m.group(1)] = counts.get(m.group(1), 0) + 1
+    for kw in ("module", "input", "output", "wire", "assign"):
+        counts.pop(kw, None)
+    return counts
+
+
+def _platform_adder_masters(platform: str) -> set:
+    """Cell masters the platform's default ADDER_MAP_FILE instantiates (empty when it has none)."""
+    flow_dir = _find_flow_dir()
+    if not (flow_dir and platform):
+        return set()
+    pdir = Path(flow_dir) / "platforms" / platform
+    try:
+        text = (pdir / "config.mk").read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return set()
+    m = re.search(r"^\s*export\s+ADDER_MAP_FILE\s*[?:]?=\s*(\S+)\s*$", text, re.M)
+    if not m:
+        return set()
+    pattern = re.sub(r"\$\((\w+)\)", lambda x: str(pdir) if x.group(1) == "PLATFORM_DIR" else "*",
+                     m.group(1))
+    out = set()
+    for f in glob.glob(pattern):
+        try:
+            src = open(f, encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        out.update(re.findall(r"^\s*([A-Za-z][A-Za-z0-9_]*)\s+\w+\s*\(", src, re.M))
+    return out - {"module", "generate", "for", "if", "assign", "wire", "input", "output"}
+
+
+# ASAP7 multi-VT: the derived LVT side-safe LEF (tools/derive_vt_variant.py) pairs with the
+# side-safe RVT SC_LEF only. Synthesis stays RVT (the yosys steps run in `do-yosys*` sub-makes;
+# a lazily expanded ASAP7_USE_VT reads RVT there), so ABC never maps to LVT; repair_timing's
+# default VT swap then upgrades only cells on violating paths.
+ASAP7_LVT_SIDE_SAFE_SC_LEF = str(ASAP7_ASSETS / "asap7sc7p5t_L_side_safe_pin_window.lef")
+ASAP7_LVT_LVS_CDL = str(ASAP7_ASSETS / "asap7sc7p5t_L_lvs_cells.cdl")
+_ASAP7_RVT_SYNTH_LVT_PNR = "$(if $(filter do-yosys%,$(MAKECMDGOALS)),RVT,RVT LVT)"
+
+
+def _setup_miss(tcheck: dict, routing_clean: bool) -> float | None:
+    """WNS (platform unit) when this is a routed, finite setup miss; else None."""
+    wns = tcheck.get("wns_ns", tcheck.get("wns"))
+    if (not routing_clean or isinstance(wns, bool) or not isinstance(wns, (int, float))
+            or not math.isfinite(float(wns)) or float(wns) >= 0):
+        return None
+    return float(wns)
+
+
+def _mechanism_timing_strategies(tcheck: dict, cfg: dict, routing_clean: bool) -> list:
+    """Setup recipes keyed to the worst path's mechanism (2026-12-08 ASAP7 timing study,
+    experiments/asap7_timing_20261208/RESULTS.md). Both are A/B-gated: they enter as candidates
+    and run live only after winning trials on this platform."""
+    if _setup_miss(tcheck, routing_clean) is None:
+        return []
+    platform = cfg.get("PLATFORM") or ""
+    path = tcheck.get("critical_path") or {}
+    out = []
+    # 1. The platform adder map techmaps every extracted full/half adder to one fixed cell
+    #    (asap7 HAxp5/FAx1, nangate45 FA_X1/HA_X1, gf180 addf_1 ...), bypassing DONT_USE; where the
+    #    library has no stronger twin the resizer cannot upsize it. Without the map, ABC maps the
+    #    adder logic to ordinary gates the resizer can size. Precondition: the final netlist
+    #    holds adder-map cells (without any, the rerun is identical -- reg_file/apb_slave/axis in
+    #    the study). Not "on the worst path": that path is often a reset/input path while the
+    #    adder chains are the near-critical ones (fp_add_sub_top_2, jt49: 0 on the worst path,
+    #    deficit -72 % / -79 % without the map). asap7 0.5x clock: median 50 % of the WNS deficit
+    #    recovered, area/leakage x1.00, no new cells.
+    adders = _platform_adder_masters(platform)
+    on_path = [m for m in path.get("masters") or () if m in adders]
+    in_netlist = {m: n for m, n in (tcheck.get("netlist_masters") or {}).items() if m in adders}
+    if in_netlist and str(cfg.get("ADDER_MAP_FILE", "<platform>")).strip() != "":
+        out.append(
+            {"id": "drop_adder_map",
+             "rationale": (f"{sum(in_netlist.values())} fixed adder-map cell(s) "
+                           f"({', '.join(sorted(in_netlist))}; {len(on_path)} on the worst path) "
+                           "that the resizer cannot strengthen: synthesize without the platform "
+                           "adder map so ABC maps the adders to sizeable gates. No clock, die or "
+                           "RTL change."),
+             "config_edits": {"ADDER_MAP_FILE": ""},
+             "sdc_edits": {}, "rerun_from": "synth", "recheck": "timing",
+             "auto_apply": True, "requires_ab_promotion": True,
+             "timing_path_evidence": {"adder_cells_in_netlist": in_netlist,
+                                      "adder_cells_on_path": on_path,
+                                      "report": path.get("report")}})
+    # 2. asap7 only: let repair_timing swap critical cells to LVT. 0.5x clock: median 80-99 % of
+    #    the deficit recovered at leakage x1.1-1.2 (RVT+LVT; SLVT recovers more at x4-5 and is
+    #    not offered). Preconditions: the side-safe RVT cell LEF (the derived LVT LEF is its
+    #    twin), no VT choice already made, and an LVT LVS cell netlist for Calibre.
+    if (platform == "asap7"
+            and not str(cfg.get("ASAP7_USE_VT", "")).strip()
+            and os.path.basename(cfg.get("SC_LEF") or "") == os.path.basename(ASAP7_SIDE_SAFE_SC_LEF)
+            and os.path.isfile(ASAP7_LVT_SIDE_SAFE_SC_LEF) and os.path.isfile(ASAP7_LVT_LVS_CDL)):
+        lefs = " ".join([x for x in (cfg.get("ADDITIONAL_LEFS") or "").split()
+                         if x != ASAP7_LVT_SIDE_SAFE_SC_LEF] + [ASAP7_LVT_SIDE_SAFE_SC_LEF])
+        out.append(
+            {"id": "asap7_vt_swap_lvt",
+             "rationale": ("Setup miss on asap7 with an RVT-only library: keep synthesis RVT and "
+                           "give repair_timing the LVT cells so its VT swap speeds up only the "
+                           "violating paths (leakage cost ~x1.1-1.2)."),
+             "config_edits": {"ASAP7_USE_VT": _ASAP7_RVT_SYNTH_LVT_PNR, "ADDITIONAL_LEFS": lefs},
+             # The platform APPENDS its stock (non-side-safe) LVT LEF to ADDITIONAL_LEFS for every
+             # OTHER_VT; `override` replaces that with the side-safe twin.
+             "override_appended_keys": ["ADDITIONAL_LEFS"],
+             "sdc_edits": {}, "rerun_from": "synth", "recheck": "timing",
+             "auto_apply": True, "requires_ab_promotion": True, "platform": "asap7"})
+    return out
+
+
 def _timing_plan(tcheck: dict, cfg: dict, exclude: set,
                  routing_clean: bool = False, fmax_mode: bool = False,
                  fmax_winner: float | None = None) -> dict:
@@ -1000,6 +1181,7 @@ def _timing_plan(tcheck: dict, cfg: dict, exclude: set,
             'rerun_from': 'synth', 'recheck': 'timing', 'auto_apply': True,
             'requires_ab_promotion': True, 'setup_scope_evidence': scope_evidence,
         })
+    strategies.extend(_mechanism_timing_strategies(tcheck, cfg, routing_clean))
     # Fmax-mode projects (an ok reports/fmax_search.json) OWN their clock: the
     # searched winner is a placement proxy, so a minor post-route miss is closed by
     # loosening the period (recorded as a relaxation chain, failure-patterns P0-2b),
@@ -2442,6 +2624,10 @@ def main(argv=None) -> int:
             heuristics=heuristics_path)
     if args.check == "route" and idx_recipe is None:
         recipes, pooled = None, {}
+    if args.check == "timing" and tcheck and "critical_path" not in tcheck:
+        # After the symptom key was computed: path evidence gates recipes, never the key.
+        tcheck = dict(tcheck, critical_path=_critical_path_evidence(proj),
+                      netlist_masters=_netlist_master_counts(proj))
     plan = build_plan(drc, lvs, cfg, check=args.check, exclude=exclude, recipes=recipes,
                       tcheck=tcheck, route=route, fmax_mode=_is_fmax_mode(proj),
                       fmax_winner=_fmax_winner(proj))
@@ -2621,6 +2807,9 @@ def main(argv=None) -> int:
             # run_orfs.sh passes DESIGN_CONFIG/FLOW_VARIANT that way.
             _declared = set(strat.get("override_keys") or ())
             _needs_override = _declared & platform_assigned_keys(cfg.get("PLATFORM") or "")
+            # A key the platform only APPENDS to (`+=`, e.g. asap7's per-VT ADDITIONAL_LEFS) is
+            # not clobbered, but a recipe that must REPLACE the appended value declares it here.
+            _needs_override |= set(strat.get("override_appended_keys") or ())
             if _declared - _needs_override:
                 print(f"NOTE: {sorted(_declared - _needs_override)} written as a plain "
                       f"export -- platform {cfg.get('PLATFORM')} does not clobber them",

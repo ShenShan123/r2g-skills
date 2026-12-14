@@ -351,11 +351,31 @@ def do_drc(a) -> dict:
 
 
 # ---------------------------------------------------------------------------------- LVS
+# Multi-VT layouts (the A/B-gated `asap7_vt_swap_lvt` timing recipe) also place _L/_SL masters. Their
+# netlists are DERIVED twins of the shipped RVT library (assets/platforms/asap7/tools/
+# derive_vt_variant.py). They are used only with the shipped RVT library (an operator's
+# ASAP7_LVS_CELL_CDL is taken as-is) and enter the LVS source only when the layout uses that VT, so an
+# RVT-only design's source.cdl is unchanged.
+_VT_CELL_LIBS = {"L": "asap7sc7p5t_L_lvs_cells.cdl", "SL": "asap7sc7p5t_SL_lvs_cells.cdl"}
+
+
+def _vt_libraries(cells: Path) -> dict:
+    if cells.resolve() != (pc.ASAP7_ASSETS / "asap7sc7p5t_R_lvs_cells.cdl").resolve():
+        return {}
+    return {vt: pc.ASAP7_ASSETS / f for vt, f in _VT_CELL_LIBS.items() if (pc.ASAP7_ASSETS / f).is_file()}
+
+
 def write_source(openroad: str, odb: Path, cells: Path, work: Path) -> dict:
     raw = work / "design_with_physical.cdl"
     raw.unlink(missing_ok=True)
+    vt_libs = _vt_libraries(cells)
+    masters = cells
+    if vt_libs:
+        # write_cdl reads -masters only for each master's port order.
+        masters = work / "masters_all_vt.cdl"
+        masters.write_text("\n".join(p.read_text() for p in [cells, *vt_libs.values()]))
     tcl = work / "write_cdl.tcl"
-    tcl.write_text("read_db {%s}\nwrite_cdl -include_fillers -masters {%s} {%s}\n" % (odb, cells, raw))
+    tcl.write_text("read_db {%s}\nwrite_cdl -include_fillers -masters {%s} {%s}\n" % (odb, masters, raw))
     rc = run([openroad, "-no_init", "-exit", str(tcl)], work, work / "write_cdl.log", 3600, dict(os.environ))
     if rc != 0 or not raw.is_file():
         raise RuntimeError("write_cdl failed (rc=%s); see %s" % (rc, work / "write_cdl.log"))
@@ -371,9 +391,15 @@ def write_source(openroad: str, odb: Path, cells: Path, work: Path) -> dict:
     # rename changes nothing it compares. The cell library is untouched.
     renamed = sum(line.count("$") for line in kept)
     kept = [line.replace("$", "_DOLLAR_") for line in kept]
-    (work / "source.cdl").write_text(cells.read_text() + "\n" + "".join(kept))
-    return {"zero_device_instances_omitted": removed, "dollar_chars_renamed": renamed,
-            "source_cdl_sha256": sha(work / "source.cdl"), "cell_library_sha256": sha(cells)}
+    body = "".join(kept)
+    used = [vt for vt in vt_libs if re.search(r"_ASAP7_75t_%s\b" % vt, body)]
+    libs = cells.read_text() + "".join("\n" + vt_libs[vt].read_text() for vt in used)
+    (work / "source.cdl").write_text(libs + "\n" + body)
+    out = {"zero_device_instances_omitted": removed, "dollar_chars_renamed": renamed,
+           "source_cdl_sha256": sha(work / "source.cdl"), "cell_library_sha256": sha(cells)}
+    if used:
+        out["vt_cell_libraries_sha256"] = {vt: sha(vt_libs[vt]) for vt in used}
+    return out
 
 
 def do_lvs(a) -> dict:

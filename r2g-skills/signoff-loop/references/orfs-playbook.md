@@ -200,6 +200,49 @@ trial (`R2G_AB_REPEATS`, Win 2), after which the learned-recipe ranking surfaces
 **never** hand-promoted and **never** auto-merged into `failure-patterns.md`. Fires only on
 `moderate`/`severe` timing tiers with clean DRC.
 
+### Mechanism-gated setup recipes (2026-12-08: `drop_adder_map`, `asap7_vt_swap_lvt`)
+
+Measured on 24 dual-clean ASAP7 designs with the clock tightened to 0.5x each design's own
+critical path (`experiments/asap7_timing_20261208/RESULTS.md`). Most of the period goes to cell delay
+(wire RC ~3 %), and two library facts the physical flow cannot undo set the floor:
+
+| Recipe | Offered when | Edit | ASAP7 0.5x clock, designs the control fails (14) |
+|---|---|---|---|
+| `drop_adder_map` | routed setup miss and **adder-map cells in the final netlist** (any platform whose config sets `ADDER_MAP_FILE`) | `ADDER_MAP_FILE =` (rerun synth) | WNS deficit recovered median 50 %, TNS 52 %; area and leakage x1.00, RVT only. nangate45 at 0.6x: 91 % / 97 %, 6 of 13 closed; gf180 at 0.5x: 82 % / 88 %, 3 of 8 closed (2 worse); sky130hd at 0.5x 2 of 2 closed, at 0.3x 20 % / 18 %, none closed (the deficit there is mostly not adders) |
+| `asap7_vt_swap_lvt` | asap7, routed setup miss, side-safe RVT `SC_LEF`, no `ASAP7_USE_VT` yet | `ASAP7_USE_VT` = RVT in the yosys sub-makes, `RVT LVT` elsewhere; the derived side-safe LVT LEF as `override` `ADDITIONAL_LEFS` (rerun synth) | alone 80 %; with `drop_adder_map` 99 % (7/14 closed), leakage x1.12 |
+
+Why: the platform adder map techmaps every extracted full/half adder to one cell (asap7 `HAxp5`/`FAx1`,
+nangate45 `FA_X1`/`HA_X1`, gf180 `addf_1`, which its own `*_1` DONT_USE would forbid) and bypasses DONT_USE;
+with no stronger twin the resizer can only buffer around it. The precondition is the netlist, not the worst
+path: that path is often a reset or input path while the adder chains are the near-critical ones. A netlist
+with no adder cell synthesizes to the same gates (key_sel3: 2,163 cells, 0-line diff after normalizing auto
+names; routed slack still moved +5.3 -> -1.7 ps from placement noise), so the recipe is withheld there. The evidence (`adder_cells_in_netlist`,
+`adder_cells_on_path`) rides on the strategy. VT swap is
+repair_timing's default, so it only needs the LVT libraries; synthesis must stay RVT or ABC maps to
+LVT/SLVT everywhere (24 % SLVT on the smoke design). SLVT recovers more (12/14 closed) at x3.8-5.5
+leakage and is not offered. Not useful on asap7 at 0.5x: an ABC delay target alone, the speed script,
+placement repair, `SETUP_SLACK_MARGIN`, unbuffered ports, strong-only CTS buffers.
+
+**Screened and rejected as recipes (2026-12-11, same 14 ASAP7 designs, one knob per arm, each verified in the
+`global_placement` command line or the written SDC). Judged on violation REDUCTION (total TNS removed, designs
+whose TNS got better/worse, violating endpoints), not on closures:** `GLOBAL_PLACEMENT_ARGS =
+-timing_driven_net_weight_max 5 -timing_driven_nets_percentage 30` TNS -5.6 %, better/worse 9/5, violating
+endpoints +7 %; `-timing_driven_repair_timing` TNS -3.4 %, 6/6, endpoints +4 %; `GPL_ROUTABILITY_DRIVEN = 0`
+bit-identical (the routability phase never triggers below its overflow threshold on an uncongested design);
+`PLACE_DENSITY = 0.80` TNS -4.9 %, 7/7, endpoints -3 %; `set_max_fanout 10` (floorplan hook) TNS -3.8 %, 8/6,
+endpoints -0.5 %, area +3 %. All are coin flips at the level of placement noise -- compare `drop_adder_map` on
+the same designs (TNS -59 %, 10/1, violating endpoints -52 %) or with the LVT swap (-93 %, 14/0, -83 %). OpenROAD `restructure -target timing` (nangate45) segfaults in
+`rmp::Restructure::getEndPoints` on every design in 26Q3-318; with `-depth_threshold` it runs but ABC returns an
+invalid delay and every resynthesis is discarded; `-target area` makes timing worse. The deficit left after the
+two recipes is logic depth, which no placement/buffering knob recovers -- on single-VT platforms the remaining
+levers are the speed ABC script (small misses only), a longer period, or RTL pipelining. Do not re-propose these
+knobs for a setup miss without a new mechanism.
+
+Both are `requires_ab_promotion` (candidates until they win A/B trials per platform). The LVT recipe's
+LVS cell netlist is DERIVED (`assets/platforms/asap7/tools/derive_vt_variant.py`), and no Calibre DRC/LVS
+verdict on a multi-VT ASAP7 layout has been recorded yet. Its A/B arms run full signoff, so a deck
+rejection loses the trial; it does not pass it.
+
 ### Safety Flags for Large Designs
 For designs with > 50K instances or macros (swerv, black_parrot, ibex):
 ```makefile
