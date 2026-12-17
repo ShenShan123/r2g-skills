@@ -31,6 +31,13 @@ REQUIRED_FIELDS = ("id", "recheck", "rerun_from", "config_edits")
 OPTIONAL_FIELDS = ("sdc_edits",)
 
 
+def explicit_lifecycle_blocked(plan: dict, strategy: dict) -> bool:
+    """The unforced --apply gate, also used when advertising an Agent tool."""
+    status = strategy.get("lifecycle_status")
+    return (plan.get("lifecycle_gate_ok") is False or status in ("candidate", "shadow")
+            or (bool(strategy.get("requires_ab_promotion")) and status != "promoted"))
+
+
 def recheck_from_evidence(evidence_check) -> str | None:
     """The fix-loop recheck for a recorded evidence check, or None when it cannot be mapped."""
     return EVIDENCE_TO_FIX.get(evidence_check) if isinstance(evidence_check, str) else None

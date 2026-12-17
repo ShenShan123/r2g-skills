@@ -191,6 +191,16 @@ def from_project(project: Path | str, check: str, violation_class: str | None = 
     """Situation of `project` as it stands now — call BEFORE the fix edit."""
     cf = config_facts(project)
     bf = backend_facts(project) if check in ("route", "orfs_stage") else {}
+    if check in ("route", "orfs_stage") and bf.get("stage"):
+        # --check route is an executor entry point, not proof that the
+        # failing stage was route. Preserve the measured backend stage.
+        actual_stage = bf["stage"]
+        if violation_class and violation_class != actual_stage:
+            # Contradictory caller/backend evidence must not broaden a match.
+            check, violation_class = "orfs_stage", None
+            bf = {**bf, "error_code": None}
+        else:
+            check, violation_class = "orfs_stage", actual_stage
     return canonical(check, violation_class=violation_class,
                      error_code=bf.get("error_code"), timeout=bf.get("timeout", False),
                      perimeter_ratio=bf.get("perimeter_ratio"),

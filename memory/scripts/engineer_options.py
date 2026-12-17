@@ -1,0 +1,164 @@
+"""One actionable suggestion or one advisory, always re-bound to the active layout."""
+import json
+import math
+from pathlib import Path
+import re
+
+from repair_context import capture, local_block, path_evidence
+from skill_observation import text
+import t2a_envelope as envelope
+from t2_tehm_agent_memory import digest
+from t2_tehm_effective_state import load_registry, resolve
+
+
+CATALOG = Path(__file__).with_name('skill-catalog.json')
+
+
+def key(stage, edits):
+    return digest([stage, {k: str(v) for k, v in edits.items()}])
+
+
+def history_signal(history, limit, deficit):
+    """Discount a measured historical lower gain by strict donor support once."""
+    def number(v):
+        return type(v) in (int,float) and math.isfinite(v)
+    donors=history.get('independent_donor_designs')
+    passed=history.get('strict_pass')
+    gains=history.get('setup_wns_gain_ns_range')
+    growth=history.get('stdcell_growth_pct_vs_initial_floorplan_range')
+    cap=limit.get('max_rel_increase')
+    if (type(donors)!=int or type(passed)!=int or not 0<passed<=donors
+            or not number(deficit) or deficit<=0
+            or limit.get('ref_stage')!='initial_2_1_floorplan' or not number(cap) or cap<0
+            or any(not isinstance(v,(list,tuple)) or len(v)!=2 or not all(map(number,v))
+                   or v[0]>v[1] for v in (gains,growth)) or gains[0]<=0):
+        return 0.,0.,0.
+    peak=growth[-1]/100
+    risk=max(0.,1-cap/peak) if peak>0 else 0.
+    return passed/donors, min(1.,gains[0]/deficit), risk
+
+
+def active_area_script(run,synth,values):
+    from engineer_executor import audit
+    try:
+        cfg={k:v['value'] for k,v in values.items()}
+        return audit('synth',cfg,run/'logs',run/'objects')['abc_script']=='abc_area.script'
+    except (OSError, KeyError, ValueError):
+        return False
+
+
+def candidates(project, manifest, verdict, *, snapshot=None, history=None):
+    """Apply the catalog preconditions independently of the history admission gate."""
+    project = Path(project)
+    root = Path(snapshot) if snapshot else project
+    ctx = capture(project, verdict, snapshot=snapshot)
+    path = ctx.get('path')
+    proof = ctx['proof']
+    if not path or manifest['platform'] != 'sky130hd' or verdict['envelope']['status'] != 'PASS':
+        return
+    run = project / 'backend' / proof['run']
+    config = envelope.effective_config((root/'constraints/config.mk').read_text())
+    effective = run/'effective-config.json'
+    current = {'path': str(effective), 'values': json.loads(effective.read_bytes())['effective'],
+               'sha256': proof['hashes']['effective-config.json']}
+    registry = load_registry()
+    scripts = Path(registry['variables_file']).parent
+    synth = text(run/'logs/1_2_yosys.log')
+    for entry in json.loads(CATALOG.read_text())['skills']:
+        if (entry['status'] != 'reference_only' or entry['signature'] != 'setup'
+                or entry.get('platform',manifest['platform']) != manifest['platform']):
+            continue
+        skill = entry['id']
+        action = entry['action']
+        base = {'id': skill, 'source_ids': entry['source_ids'], 'risk': entry['risk'],
+                'authority': 'optional_reference', 'run_tag': proof['run']}
+        # Bounded path exposure is an opportunity proxy, not predicted slack.
+        deficit = ctx['deficit_ns']
+        exposure = max(0, path['logic_delay_ns'] - path['sum_delay_ns'])
+        support = gain = risk = 0.
+        if skill == 'sky130hd_adder_mapping':
+            exposure = path['sum_delay_ns']
+            support,gain,risk = history_signal(history or {},manifest['area']['stdcell'],deficit)
+        base['_rank'] = {'coverage': min(1.,exposure/deficit), 'support':support,
+                         'historical_gain':gain,'area_risk':risk,'local_gain':0.}
+        if skill == 'cts_setup_resizer':
+            value = current['values'].get('SETUP_SLACK_MARGIN', {})
+            margin = value.get('value')
+            allowed = (manifest['allowlist'].get('SETUP_SLACK_MARGIN') or {}).get('values', [])
+            cts = text(run/'logs/4_1_cts.log')
+            if (path['clock_tree_in_path'] and value.get('origin') in ('file','command line')
+                    and margin is not None and re.search(r'^repair_timing .*?-setup_margin '
+                            + re.escape(margin) + r'(\s|$)', cts, re.M)
+                    and any(float(x) > float(margin) and envelope.check_config(manifest,
+                                {**config, 'SETUP_SLACK_MARGIN':x}, project=project)['ok'] for x in allowed)):
+                base['_rank']['coverage'] = min(1.,(max(map(float,allowed))-float(margin))/deficit)
+                yield {**base, 'current_match': 'CTS ran repair_timing with SETUP_SLACK_MARGIN=' + margin,
+                       'guidance': entry['reference'], 'verified_success_on_target': False}
+            continue
+        if skill not in ('sky130hd_adder_mapping', 'abc_speed_mapping'):
+            continue
+        changes = {k: str(v) for k, v in action['config_edits'].items()}
+        if not envelope.check_config(manifest, {**config, **changes}, project=project)['ok']:
+            continue
+        if skill == 'sky130hd_adder_mapping':
+            if ctx['facts'].get('abc_inherited')=='UNKNOWN':
+                continue
+            active = resolve(config, changes, registry, execution=current)['ADDER_MAP_FILE']
+            if (active['status'] != 'KNOWN' or active['value'] != registry['literal_file_knobs']['ADDER_MAP_FILE']['path']
+                    or 'Executing EXTRACT_FA pass' not in synth or path['sum_arcs'] < 2):
+                continue
+            match = f"Failing setup path has {path['sum_arcs']} full-adder SUM arcs with the platform map enabled."
+        else:
+            abc = current['values'].get('ABC_AREA', {})
+            if (abc.get('origin') not in ('command line','file') or abc.get('value') != '1'
+                    or not (scripts/'abc_speed.script').is_file()
+                    or 'Using ABC area script.' not in synth
+                    or (not active_area_script(run,synth,current['values']) if manifest.get('engineer_executor')
+                        else f"abc -script {scripts}/abc_area.script " not in synth)
+                    or path['logic_delay_ns'] < ctx['deficit_ns']):
+                continue
+            if local_block(ctx, changes):
+                # Do not package a weak standalone option as a one-click tool.
+                # The agent still has the same public edit space.
+                yield {**base, 'current_match': 'Non-SUM logic delay is below the setup deficit.',
+                       'advisory_move': key(action['rerun_from'],changes),
+                       'guidance': 'ABC runs after adder mapping. A speed-only switch may leave the SUM chain. '
+                                   'Consider a structural change within the area cap or a different action.',
+                       'verified_success_on_target': False}
+                continue
+            match = (f"ABC used the area script. Failing path has about {path['logic_delay_ns']} ns "
+                     "of logic cell delay. The speed script is an alternative synthesis trial.")
+        args = {'set': changes, 'unset': [], 'rerun_from': action['rerun_from'], 'rationale': entry['reference']}
+        yield {**base, 'current_match': match, 'proposed_operation': {'operation': 'repair', 'arguments': args}}
+
+
+def priority(option):
+    """Order evidence-backed trials. Exposure alone contributes no benefit."""
+    r = option.get('_rank', {})
+    def fraction(k):
+        v=r.get(k,0.)
+        return v if type(v) in (int,float) and 0<=v<=1 else 0.
+    # Compensation has a measured local gain for its parent, not for the combination.
+    evidence=max(fraction('local_gain'),fraction('support')*fraction('historical_gain'))
+    risk=r.get('area_risk')
+    if type(risk) not in (float,int) or not 0<=risk<=1:
+        return 0.
+    return evidence * fraction('coverage') * (1-risk) / (1+option.get('_preflight_count',0))
+
+
+def select_next(options, tried, shown, *, log=None):
+    eligible = []
+    for option in options:
+        args = option.get('proposed_operation', {}).get('arguments')
+        if args and key(args['rerun_from'], args['set']) in tried:
+            continue
+        if not args and (option['id'] in shown or option.get('advisory_move') in tried):
+            continue
+        eligible.append(option)
+    # Tie breaks cannot introduce an order-dependent penalty.
+    eligible.sort(key=lambda o:(-priority(o),
+                                'proposed_operation' not in o, o['id'], digest(o)))
+    if log is not None:
+        log([{'id':o['id'], 'score':priority(o), 'factors':o.get('_rank',{}),
+              'evidence_backed':priority(o)>0} for o in eligible])
+    return eligible[0] if eligible and priority(eligible[0])>0 else None

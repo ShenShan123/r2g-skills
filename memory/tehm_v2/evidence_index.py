@@ -28,13 +28,13 @@ from pathlib import Path
 def signature_of(rec: dict) -> str | None:
     t = (rec.get("targets") or [{}])[0]
     f = t.get("fields") or {}
-    v = lambda k: (f.get(k) or {}).get("value")  # noqa: E731
+    v = lambda k: ((f.get(k) or {}).get("value") if (f.get(k) or {}).get("status") == "KNOWN" else None)  # noqa: E731
     if t.get("type_status") != "KNOWN":
         return None
     if t["type"] == "stage_abort":
-        return f"{v('stage')}:{v('error_code')}"
+        return f"{v('stage')}:{v('error_code')}" if v('stage') and v('error_code') else None
     if t["type"] == "drc":
-        return f"drc:{v('rule_class')}"
+        return f"drc:{v('rule_class')}" if v('rule_class') else None
     if t["type"] in ("drv", "setup", "hold", "lvs", "route_residual"):
         return t["type"]
     return None
@@ -79,6 +79,10 @@ def row_moves(raw: dict) -> dict:
         after = {k: v for k, v in (cum or {}).items() if str(before.get(k)) != str(v)}
     out = {}
     for k, a in after.items():
+        if k == 'ADDER_MAP_FILE' and a == '':
+            if before.get(k) != '':
+                out[k] = (before.get(k), a, 'set')
+            continue
         try:
             x = float(a)
         except (TypeError, ValueError):
@@ -175,7 +179,7 @@ def build_shared(units: list, labels: list, view: str) -> dict:
         out, sig = lab.get("outcome_class"), lab.get("signature")
         if out == "tool_no_op":      # the platform's router never read the edit: an ineffective action
             out = "no_change"
-        if out is None or sig is None:
+        if out is None or sig is None or any(part in ('None', 'UNKNOWN', '') for part in sig.split(':')):
             skipped["untyped_or_unclassified"] += 1
             continue
         b = lab.get("binding") or {}

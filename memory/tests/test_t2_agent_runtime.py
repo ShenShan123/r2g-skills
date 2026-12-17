@@ -48,6 +48,48 @@ def fake_runtime(tmp_path,monkeypatch,responses):
     return h,{'R2G_TASK_MANIFEST':str(manifest)},calls,events
 
 
+@pytest.mark.parametrize('extra', [{}, {'rationale':'Why this tool'}, {'rationale':'{"set":{"X":1}}'}])
+@pytest.mark.parametrize('alias',[False,True])
+def test_tool_only_forwards_the_id(tmp_path,monkeypatch,extra,alias):
+    ident='example@1234'
+    msg=json.dumps({'operation':'tool','arguments':{'tool_id':'example' if alias else ident,**extra}})
+    h,env,calls,events=fake_runtime(tmp_path,monkeypatch,[msg])
+    applied=[]
+    tools=SimpleNamespace(offered={ident:{}},discover=lambda:[{'tool_id':ident,'strategy':'example'}],apply=applied.append)
+    monkeypatch.setattr(R,'PublicTools',lambda *args:tools)
+    def execute(*args,**kwargs):
+        assert json.loads(args[4])=={'tool_id':ident}
+        kwargs['native_apply']()
+        return {'status':'RETAINED','rolled_back':False,'verdict':{'accepted':True}}
+    monkeypatch.setattr(R,'execute_candidate',execute)
+    result=R.run(h,tmp_path,'NB',env,'unused',{'accepted':False},lambda p:None)
+    assert applied==[ident] and len(calls)==1
+    assert bool(result['decisions'][0].get('tool_resolution'))==alias
+    assert result['decisions'][0]['response']==msg
+    assert result['decisions'][0]['decision']['arguments']=={'tool_id':ident}
+
+
+@pytest.mark.parametrize('args,field',[
+    ({'rationale':'why'},'tool_id'),({'tool_id':'  '},'tool_id'),({'tool_id':1},'tool_id'),
+    ({'tool_id':'x','rationale':None},'rationale'),
+    ({'tool_id':'x','rationale':{'set':{}}},'rationale'),
+    ({'tool_id':'x','rationale':'why','set':{}},'set'),
+    ({'tool_id':'x','command':'ignored'},'command'),
+])
+def test_tool_argument_diagnostic(args,field):
+    decision,error=R.decode(json.dumps({'operation':'tool','arguments':args}))
+    assert decision is None and field in error
+
+
+def test_tool_rationale_does_not_authorize_unoffered_tool(tmp_path,monkeypatch):
+    msg=json.dumps({'operation':'tool','arguments':{'tool_id':'stale','rationale':'why'}})
+    h,env,calls,events=fake_runtime(tmp_path,monkeypatch,[msg])
+    monkeypatch.setattr(R,'execute_candidate',lambda *a,**k: pytest.fail('stale tool ran'))
+    result=R.run(h,tmp_path,'NB',env,'unused',{'accepted':False},lambda p:None)
+    assert len(calls)==3 and all(row['reason']=='tool_id_not_offered_for_current_state'
+                                for row in result['decisions'])
+
+
 def test_first_repair_can_be_llm_selected_without_running_catalogue(tmp_path,monkeypatch):
     decision=json.dumps({'operation':'repair','arguments':{'set':{'CORE_UTILIZATION':'45'},'rerun_from':'floorplan'}})
     h,env,calls,events=fake_runtime(tmp_path,monkeypatch,[decision])

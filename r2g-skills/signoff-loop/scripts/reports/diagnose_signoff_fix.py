@@ -702,7 +702,7 @@ def _timing_plan(tcheck: dict, cfg: dict, exclude: set,
             and isinstance(wns, (int, float))
             and math.isfinite(float(wns))
             and float(wns) < 0):
-        if str(cfg.get("ABC_CLOCK_PERIOD_IN_PS", "")).strip() != "8000":
+        if not os.environ.get("R2G_ENGINEER_EXECUTOR") and str(cfg.get("ABC_CLOCK_PERIOD_IN_PS", "")).strip() != "8000":
             strategies.append(
                 {"id": "abc_overdrive_8ns",
                  "rationale": "Use an 8 ns internal ABC mapping target while "
@@ -2197,10 +2197,8 @@ def main(argv=None) -> int:
                 gate_plan = _annotate_live_gates(
                     {"strategies": [strat]}, proj, check=args.check, sid=_sid,
                     design_class=design_class, platform=plat)
-            if ((strat.get("requires_ab_promotion")
-                 and strat.get("lifecycle_status") != "promoted")
-                    or strat.get("lifecycle_status") in _LIVE_BLOCKED_LIFECYCLE
-                    or gate_plan.get("lifecycle_gate_ok") is False):
+            from candidate_contract import explicit_lifecycle_blocked
+            if explicit_lifecycle_blocked(gate_plan, strat):
                 print(json.dumps({
                     "status": "lifecycle_blocked", "applied": None,
                     "strategy": strat["id"],

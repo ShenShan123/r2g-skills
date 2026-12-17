@@ -91,12 +91,13 @@ def test_tool_discovery_does_not_execute_and_selected_action_is_config_bound(tmp
 @pytest.mark.parametrize('arm',D.ARMS)
 def test_every_arm_can_select_single_public_tool_through_same_executor(tmp_path,monkeypatch,arm):
     from test_t2_agent_runtime import fake_runtime
-    h,env,calls,events=fake_runtime(tmp_path,monkeypatch,[json.dumps({'operation':'tool','arguments':{'tool_id':'density@1'}})])
+    h,env,calls,events=fake_runtime(tmp_path,monkeypatch,[json.dumps({'operation':'tool','arguments':{'tool_id':'density@1','rationale':'Use the offered edit'}})])
     applied=[]
     public=SimpleNamespace(offered={'density@1':{}},discover=lambda:[{'tool_id':'density@1','set':{'CORE_UTILIZATION':'12'}}],
                            apply=lambda ident:applied.append(ident) or ('floorplan',{}))
     monkeypatch.setattr(R,'PublicTools',lambda *a:public)
     def execute(*a,native_apply=None,component=None):
+        assert json.loads(a[4])=={'tool_id':'density@1'}
         assert component=='catalogue';native_apply()
         return {'status':'RETAINED','rolled_back':False,'verdict':{'accepted':True}}
     monkeypatch.setattr(R,'execute_candidate',execute)
@@ -107,7 +108,8 @@ def test_every_arm_can_select_single_public_tool_through_same_executor(tmp_path,
             purpose='planning',candidate_generating=True))
     result=R.run(h,tmp_path,arm,env,'unused',{'accepted':False},lambda p:None,memory)
     assert len(calls)==1 and applied==['density@1'] and result['last']['accepted']
-    assert 'available_deterministic_tools' in calls[0][-1]['content']
+    observation=json.loads(calls[0][-1]['content'].removeprefix('Current evidence:\n').split('\nSelected historical memory:')[0])
+    assert observation['available_repair_actions']==[{**public.discover()[0],'source':'public_r2g'}]
     assert any(k=='repair_route' and v['choice']=='deterministic_tool' for k,v in events)
 
 
@@ -158,7 +160,7 @@ def test_prompt_does_not_prescribe_design_specific_fixes_or_static_rule_names():
     prompt=R.instructions(h,'sky130hd',{})
     for text in ('density_relief','route_relief','C02786','keccak','sqrt','"12"'):
         assert text not in prompt
-    assert 'currently offered descriptions and parameters' in prompt
+    assert 'available_repair_actions' in prompt and 'Use only offered IDs' in prompt
 
 
 @pytest.mark.parametrize('ident,value',[('store_rule_alpha','17'),('unseen_rule_beta','31')])

@@ -1,0 +1,141 @@
+"""Contract and tool receipts for the isolated SKY130HD, 5 ns DEV executor."""
+import hashlib
+import json
+from decimal import Decimal
+from pathlib import Path
+import re
+
+VERSION = 'sky130hd-abc-cts-v1'
+ABC = 'ABC_CLOCK_PERIOD_IN_PS'
+RULES = ('ABC target is in ps for mapping only, default 5000. STA stays fixed. '
+         'SWAP_ARITH_OPERATORS=1 requires OPENROAD_HIERARCHICAL=1 and empty ADDER_MAP_FILE together, '
+         'uses GIA instead of ABC_AREA. Never combine SWAP_ARITH_OPERATORS with R2G_USE_BOOTH. '
+         'R2G_FA_MODE requires the platform map. Never combine it with an empty ADDER_MAP_FILE. '
+         'GPL_KEEP_OVERFLOW requires timing-driven GPL. ENABLE_PLACE_REPAIR_TIMING runs before CTS.')
+
+
+def period(manifest):
+    n = Decimal(str(manifest['expected_clock_period_ns'])) * 1000
+    if manifest.get('engineer_executor') != VERSION or not n.is_finite() or n != 5000:
+        raise ValueError('Unregistered ABC/STA contract')
+    return str(int(n))
+
+
+def configure(manifest):
+    if manifest['platform'] != 'sky130hd':
+        raise ValueError('Unsupported platform')
+    manifest['engineer_executor'] = VERSION
+    target = period(manifest)
+    enums = {ABC:['4000','4500',target], 'R2G_FA_MODE':['half','full'],
+             'R2G_USE_BOOTH':['1'], 'OPENROAD_HIERARCHICAL':['1'],
+             'SWAP_ARITH_OPERATORS':['1']}
+    manifest['allowlist'].update({k:{'type':'enum','values':v} for k,v in enums.items()})
+    manifest['allowlist']['GPL_KEEP_OVERFLOW'] = {'type':'number','min':0,'max':1}
+    return manifest
+
+
+def violations(cfg):
+    swap = cfg.get('SWAP_ARITH_OPERATORS') == '1'
+    if swap != (cfg.get('OPENROAD_HIERARCHICAL') == '1') or (swap and cfg.get('ADDER_MAP_FILE') != ''):
+        yield {'kind':'swap_requires_hierarchical_and_disabled_adder_map'}
+    if swap and 'R2G_USE_BOOTH' in cfg:
+        yield {'kind':'conflicting_multiplier_transforms'}
+    if 'R2G_FA_MODE' in cfg and cfg.get('ADDER_MAP_FILE') == '':
+        yield {'kind':'no_adder_map_for_extraction'}
+    if 'GPL_KEEP_OVERFLOW' in cfg and (cfg.get('GPL_TIMING_DRIVEN','1') != '1' or
+            not re.fullmatch(r'(?:0(?:\.\d+)?|1(?:\.0+)?)',str(cfg['GPL_KEEP_OVERFLOW']))):
+        yield {'kind':'invalid_timing_driven_overflow'}
+
+
+def restart(stage, applied):
+    edits = set(applied.get('set') or applied.get('config_edits') or {}) | set(applied.get('unset') or [])
+    if edits & {ABC,'ABC_AREA','ADDER_MAP_FILE','SWAP_ARITH_OPERATORS','OPENROAD_HIERARCHICAL',
+                'R2G_FA_MODE','R2G_USE_BOOTH','SYNTH_HIERARCHICAL'}:
+        return 'synth'
+    if edits & {'CORE_UTILIZATION','DIE_AREA','CORE_AREA','CORE_ASPECT_RATIO','CORE_MARGIN'} and stage!='synth':
+        return 'floorplan'
+    if stage in ('cts','route') and edits & {'GPL_KEEP_OVERFLOW','ENABLE_PLACE_REPAIR_TIMING',
+            'GPL_ROUTABILITY_DRIVEN','GPL_TIMING_DRIVEN','PLACE_DENSITY','PLACE_DENSITY_LB_ADDON',
+            'CELL_PAD_IN_SITES_GLOBAL_PLACEMENT','CELL_PAD_IN_SITES_DETAIL_PLACEMENT'}:
+        return 'place'
+    return 'cts' if stage=='route' and edits & {'SETUP_SLACK_MARGIN','TNS_END_PERCENT'} else stage
+
+
+def require(ok, msg):
+    if not ok:
+        raise ValueError(msg)
+
+
+def audit(stage, cfg, logs, objects):
+    def log(name):
+        return (logs/name).read_text(errors='replace')
+    out = {'stage':stage}
+    if stage == 'synth':
+        text = log('1_2_yosys.log')
+        swap = cfg.get('SWAP_ARITH_OPERATORS') == '1'
+        script = 'abc_speed_gia_only.script' if swap else (
+                'abc_area.script' if cfg['ABC_AREA']=='1' else 'abc_speed.script')
+        ps = cfg[ABC]
+        require(ps in ('4000','4500','5000'), 'Unregistered delay target')
+        raw = (objects/script).read_bytes()
+        digest = hashlib.sha256(raw).hexdigest()
+        commands = re.findall(r'^(?:map|&nf|upsize|dnsize)\b.*$',raw.decode(),re.M)
+        require(commands and all(x.endswith(' -D '+ps) for x in commands), 'ABC target missing')
+        marker = f'R2G_ABC_TARGET {script} {ps} {len(commands)} {digest}'
+        require(text.splitlines().count(marker)==1, 'Unbound ABC script')
+        call, = re.findall(r'^abc(?:_new)? -script .*$',text,re.M)
+        require(call.startswith(('abc_new' if swap else 'abc')+' -script ') and
+                '/'+script+' ' in call and ' -D '+ps+' ' in call+' ', 'ABC invocation mismatch')
+        out.update(abc_script=script,ps=int(ps),commands=len(commands),sha256=digest)
+        if cfg.get('R2G_FA_MODE'):
+            flag = {'half':'-ha','full':'-fa'}[cfg['R2G_FA_MODE']]
+            require('R2G_ADDER_EXTRACTION '+flag in text and 'Executing EXTRACT_FA pass' in text,
+                    'Adder selection not applied')
+            out['adder_extraction']=flag
+        if cfg.get('R2G_USE_BOOTH')=='1':
+            require('R2G_BOOTH_REQUESTED' in text and 'Executing BOOTH pass' in text,'Booth pass absent')
+            out['booth_pass']=True
+    elif stage == 'floorplan' and cfg.get('SWAP_ARITH_OPERATORS')=='1':
+        n = re.findall(r'\[INFO RSZ-0160\]\s+(\d+)',log('2_1_floorplan.log'))
+        out['arithmetic_swaps']=int(n[0]) if len(n)==1 else 'UNKNOWN'
+    elif stage == 'place' and (cfg.get('GPL_KEEP_OVERFLOW') or cfg.get('GPL_TIMING_DRIVEN')=='0'):
+        cmd, = re.findall(r'^global_placement(?: .*?)?$',log('3_3_place_gp.log'),re.M)
+        timing='-timing_driven' in cmd.split()
+        require(timing==(cfg.get('GPL_TIMING_DRIVEN','1')=='1'),'GPL driver mismatch')
+        out['timing_driven']=timing
+        if cfg.get('GPL_KEEP_OVERFLOW'):
+            v, = re.findall(r'-keep_resize_below_overflow\s+(\S+)',cmd)
+            require(timing and Decimal(v)==Decimal(cfg['GPL_KEEP_OVERFLOW']),'GPL threshold mismatch')
+            out['keep_overflow']=v
+    elif stage == 'cts':
+        early = cfg.get('ENABLE_PLACE_REPAIR_TIMING')=='1'
+        prior = '3_6_place_repair_timing' if early else '3_5_place_dp'
+        digest, = re.findall(r'^R2G_CTS_INPUT '+prior+r' ([0-9a-f]{64})$', log('4_1_cts.log'),re.M)
+        if early:
+            text=log(prior+'.log')
+            require('R2G_POSTPLACE_OUTPUT '+digest in text and re.search('^repair_timing(?: |$)',text,re.M),
+                    'Missing or unconsumed early repair')
+        out.update(cts_input=prior,sha256=digest)
+    if stage in ('place', 'cts') and cfg.get('ENABLE_PLACE_REPAIR_TIMING')=='1':
+        text = log('3_6_place_repair_timing.log')
+        evidence = re.findall(r'^R2G_CELL_POLICY (\w+) (\d+) (\d+) (\d+) (\d+)$',text,re.M)
+        require(len(evidence)==1 and text.count('R2G_CELL_POLICY ')==1,
+                'Missing or ambiguous early repair cell policy')
+        sha,count,before,after,added = evidence[0]
+        require(re.fullmatch('[a-f0-9]{64}',sha) and int(count)>0 and int(added)==0
+                and int(after)<=int(before) and 0 <= text.find('\nrepair_timing ')
+                < text.index('R2G_CELL_POLICY ') < text.find('R2G_POSTPLACE_OUTPUT '),
+                'Invalid early repair cell policy')
+        out['cell_policy'] = dict(sha256=sha,patterns=int(count),before=int(before),
+                                  after=int(after),introduced=int(added))
+    return out
+
+
+if __name__=='__main__':
+    import sys
+    run, stage, logs, objects = sys.argv[1:]
+    rec = json.loads((Path(run)/'effective-config.json').read_text())
+    require(rec['status']=='PASS','Unverified config')
+    cfg = {k:v['value'] for k,v in rec['effective'].items()}
+    with (Path(run)/'executor.jsonl').open('a') as file:
+        print(json.dumps(audit(stage,cfg,Path(logs),Path(objects)),sort_keys=True),file=file)

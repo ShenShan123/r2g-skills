@@ -183,6 +183,51 @@ def ledger_complete(path):
             raise ValueError('UNKNOWN usage needs separate reconciliation: '+str(path))
 
 
+MALFORMED_RETRY_POLICY='explicit-malformed-output-retry-1-v1'
+MALFORMED_RETRY_SUFFIX='.malformed-retry-1'
+TRANSPORT_RETRY_SUFFIX='.transport-retry-1'
+RETRY_SUFFIXES=(MALFORMED_RETRY_SUFFIX,TRANSPORT_RETRY_SUFFIX)
+STANDING_TRANSPORT_RULE='construction-no-response-occupy-and-retry-once-v1'
+
+
+def retry_kinds(ident):
+    """Retry kinds already used along an ident's chain, e.g. x.transport-retry-1.malformed-retry-1."""
+    return ['malformed']*ident.count(MALFORMED_RETRY_SUFFIX)+['transport']*ident.count(TRANSPORT_RETRY_SUFFIX)
+
+
+def can_retry(ident,kind):
+    """User rule 2026-10-23 ('Allow + wait 30 min'): each failure kind keeps its own single retry,
+    so a request is sent at most 3 times; any further failure pauses for the user."""
+    kinds=retry_kinds(ident)
+    return kind not in kinds and len(kinds)<2
+# Shape errors only: valid JSON whose field has the wrong form (user rule 2026-10-23).
+AMEM_MALFORMED={'Invalid A-MEM context type'}
+
+
+def amem_malformed_reason(response):
+    """The registered shape check, replayed on a saved, never-cached response."""
+    import t2a_construct as C
+    try:raw=load(response);choices=raw.get('choices',[])
+    except (ValueError,AttributeError):return None # e.g. a saved transport error, not a model output
+    if [c.get('finish_reason') for c in choices]==['length']:return None
+    try:verify_amem_contexts(C.parse_answer(choices[0]['message']['content'],False))
+    except RuntimeError as exc:return str(exc) if str(exc) in AMEM_MALFORMED else None
+    except (ValueError,KeyError,IndexError,TypeError):return None
+    return None
+
+
+def invalid_output_reason(response,tolerate=False):
+    """A saved, metered model reply whose content is not one valid JSON object (user rule
+    2026-10-23, 'Extend one retry'): e.g. trailing provider tool-call markup. Not truncation."""
+    import t2a_construct as C
+    try:raw=load(response);choices=raw.get('choices',[]);content=choices[0]['message']['content']
+    except (ValueError,AttributeError,KeyError,IndexError,TypeError):return None
+    if [c.get('finish_reason') for c in choices]==['length'] or not isinstance(content,str):return None
+    try:C.parse_answer(content,tolerate)
+    except ValueError as exc:return 'Invalid JSON output: '+str(exc)[:200]
+    return None
+
+
 def install_constructor(revision):
     import t2a_construct as C
     original=C.Calls
@@ -193,11 +238,214 @@ def install_constructor(revision):
             super().__init__(*args,**kwargs)
             configure_harness(self.H)
 
+        def transport_retry(self,ident,prompt,temperature,max_tokens):
+            """One explicit re-send after a registered transport failure (status -1 or 402, UNKNOWN usage).
+
+            Only for a request the user named (hash-bound in the grant), and only after its UNKNOWN
+            occupancy was recorded in this ledger. Never repeated; actual usage stays UNKNOWN."""
+            path=os.environ.get('R2G_MALFORMED_RETRY_GRANT')
+            if not path:return None
+            if sha(path)!=os.environ.get('R2G_MALFORMED_RETRY_GRANT_SHA256'):raise RuntimeError('Retry grant changed')
+            if not can_retry(ident,'transport'):return None
+            retry=ident+TRANSPORT_RETRY_SUFFIX
+            if (self.project/(retry+'.claim.json')).exists() and list(self.project.glob(retry+'.try*')):
+                # Already sent once: continue with the retry's own handling; it is never re-sent.
+                return self.ask(retry,prompt,temperature,max_tokens)
+            response=self.project/(ident+'.try0.response.json')
+            g=load(path);entry=(g.get('transport_retries') or {}).get(str(response.resolve()))
+            if not entry:
+                entry=self.standing_transport_occupancy(ident,g,path)
+                if not entry:return None
+            request=self.project/(ident+'.try0.request.json')
+            if sha(response)!=entry['response_sha256'] or sha(request)!=entry['request_sha256']:
+                raise RuntimeError('Transport-failure evidence changed: '+ident)
+            ledger=self.project/'reports/resource_ledger.jsonl';ev=rows(ledger)
+            call=[e for e in ev if e.get('type')=='llm_request' and e.get('hold_id')==entry['hold_id']]
+            # -1: connection failure; 402: provider refused for insufficient balance (user, 2026-10-23).
+            if (len(call)!=1 or call[0].get('status') not in (-1,402) or call[0].get('usage_reported')!='UNKNOWN'
+                    or call[0].get('request_id') is not None):
+                raise RuntimeError('Not the registered transport failure: '+ident)
+            if not any(e.get('type')=='budget_unknown_occupancy' and e.get('hold_id')==entry['hold_id'] for e in ev):
+                raise RuntimeError('UNKNOWN occupancy not recorded before the retry: '+ident)
+            if (self.project/(retry+'.answer.json')).exists():return self.ask(retry,prompt,temperature,max_tokens)
+            if list(self.project.glob(retry+'.try*')):raise RuntimeError('Transport retry already sent: '+ident)
+            lineage={'policy':'explicit-transport-retry-1-v1','original_ident':ident,'retry_ident':retry,
+                'original_hold_id':entry['hold_id'],'grant':str(Path(path).resolve()),'grant_sha256':sha(path)}
+            with (self.project/(retry+'.claim.json')).open('x') as f:
+                json.dump(lineage,f,sort_keys=True);f.flush();os.fsync(f.fileno())
+            rc,_=self.H._ledger(self.project,'event','--type','explicit_transport_retry','--json',json.dumps(lineage))
+            if rc:raise RuntimeError('Cannot record transport retry')
+            return self.ask(retry,prompt,temperature,max_tokens)
+
+        def standing_transport_occupancy(self,ident,g,path):
+            """User standing rule 2026-10-23: a construction request with no response (status -1)
+            occupies its booked bound in the build and shared ledgers, then gets one explicit re-send.
+            Only the build's LAST request, and only when it is the build's single uncached response."""
+            if g.get('standing_transport_rule')!=STANDING_TRANSPORT_RULE:return None
+            ledger=self.project/'reports/resource_ledger.jsonl';ev=rows(ledger)
+            calls=[e for e in ev if e.get('type')=='llm_request']
+            # An original whose explicit retry already has an answer is resolved, not outstanding
+            # (2026-10-23, C01878: evolution-0021 malformed+retried, then attribute-0050 dropped).
+            def resolved(p):
+                base=str(p)[:-len('.try0.response.json')]
+                return (Path(base+'.answer.json').exists()
+                        or bool(list(Path(base).parent.glob(Path(base).name+'.*-retry-1*.answer.json'))))
+            uncached=[p for p in self.project.glob('*.try0.response.json') if not resolved(p)]
+            if (not calls or calls[-1].get('status')!=-1 or calls[-1].get('usage_reported')!='UNKNOWN'
+                    or calls[-1].get('request_id') is not None
+                    or [p.name for p in uncached]!=[ident+'.try0.response.json']):return None
+            call=calls[-1];phase=Path(os.environ['R2G_PHASE_LEDGER']).resolve()
+            def booked(led,hold):
+                s=[e for e in rows(led) if e.get('type')=='budget_settle' and e.get('hold_id')==hold]
+                if len(s)!=1:raise RuntimeError('Standing rule: no single settlement for '+hold)
+                return {r:s[0]['booked'][r] for r in ('tokens_in','tokens_out')}
+            targets=[{'ledger_path':str(ledger.resolve()),'hold_id':call['hold_id'],'upper_bound':booked(ledger,call['hold_id'])},
+                     {'ledger_path':str(phase),'hold_id':call['phase_hold_id'],'upper_bound':booked(phase,call['phase_hold_id'])}]
+            out=Path(path).parent/'auto-occupancy'/(self.project.parents[2].name+'-'+self.project.name+'-'+ident+'.json')
+            if not out.exists():
+                out.parent.mkdir(exist_ok=True)
+                save(out,{'schema':'r2g-unknown-occupancy-authorization-v1','user_approved':True,
+                    'standing_rule':STANDING_TRANSPORT_RULE,'user_choice':'Standing rule (Recommended)',
+                    'grant':str(Path(path).resolve()),'grant_sha256':sha(path),'request':ident,'cause':'status -1, no response',
+                    'targets':targets,'meaning':'booked bound occupied for admission safety only; actual usage stays UNKNOWN'})
+            budgets={str(ledger.resolve()):os.environ['R2G_BUDGET_FILE'],str(phase):os.environ['R2G_PHASE_BUDGET_FILE']}
+            for t in targets:
+                if any(e.get('type')=='budget_unknown_occupancy' and e.get('hold_id')==t['hold_id'] for e in rows(t['ledger_path'])):continue
+                r=subprocess.run(['python3',str(self.H.SKILL/'scripts/flow/resource_ledger.py'),'occupy-unknown',str(self.project),
+                    '--hold-id',t['hold_id'],'--authorization',str(out),'--authorization-sha256',sha(out)],
+                    env={**os.environ,'R2G_LEDGER_PATH':t['ledger_path'],'R2G_BUDGET_FILE':budgets[t['ledger_path']]},
+                    capture_output=True,text=True)
+                if r.returncode:raise RuntimeError('Standing-rule occupancy failed: '+r.stderr.strip()[:200])
+            return {'hold_id':call['hold_id'],'response_sha256':sha(self.project/(ident+'.try0.response.json')),
+                    'request_sha256':sha(self.project/(ident+'.try0.request.json'))}
+
+        def wait_for_phase_admission(self,limit=900):
+            """A phase refusal sent nothing. Wait (no request) until no unoccupied UNKNOWN remains."""
+            phase=Path(os.environ['R2G_PHASE_LEDGER']);deadline=time.time()+limit
+            while time.time()<deadline:
+                ev=rows(phase);occ={e['hold_id'] for e in ev if e.get('type')=='budget_unknown_occupancy'}
+                if not any(e.get('type')=='budget_settle' and e['hold_id'] not in occ
+                           and 'UNKNOWN' in json.dumps(e.get('actual')) for e in ev):return True
+                time.sleep(10)
+            return False
+
+        def malformed_grant(self):
+            path=os.environ.get('R2G_MALFORMED_RETRY_GRANT')
+            if not path:return None
+            if sha(path)!=os.environ.get('R2G_MALFORMED_RETRY_GRANT_SHA256'):
+                raise RuntimeError('Malformed-output retry grant changed')
+            if load(path).get('malformed_output_retry')!=MALFORMED_RETRY_POLICY:return None
+            return {'path':str(Path(path).resolve()),'sha256':sha(path)}
+
+        def malformed_retry(self,ident,prompt,temperature,max_tokens,reason):
+            """At most one explicit re-send of the SAME prompt after a malformed output.
+
+            Strict parsers are unchanged; the malformed response and every cost stay recorded.
+            A cached retry answer is replayed without a request; a sent retry is never re-sent."""
+            grant=self.malformed_grant()
+            if not grant or not can_retry(ident,'malformed'):return None
+            retry=ident+MALFORMED_RETRY_SUFFIX
+            if (self.project/(retry+'.answer.json')).exists():return self.ask(retry,prompt,temperature,max_tokens)
+            if (self.project/(retry+'.claim.json')).exists() and list(self.project.glob(retry+'.try*')):
+                return self.ask(retry,prompt,temperature,max_tokens) # sent once: never re-sent
+            if list(self.project.glob(retry+'.try*')):raise RuntimeError('Malformed-output retry already sent: '+ident)
+            ev=rows(self.project/'reports/resource_ledger.jsonl')
+            if ({e['hold_id'] for e in ev if e.get('type')=='budget_hold'}
+                    -{e['hold_id'] for e in ev if e.get('type')=='budget_settle'}):
+                raise RuntimeError('Unsettled prior request before malformed-output retry')
+            lineage={'policy':MALFORMED_RETRY_POLICY,'original_ident':ident,'retry_ident':retry,'reason':reason,
+                'arm':self.project.name,'grant':grant['path'],'grant_sha256':grant['sha256']}
+            with (self.project/(retry+'.claim.json')).open('x') as f:
+                json.dump(lineage,f,sort_keys=True);f.flush();os.fsync(f.fileno())
+            rc,_=self.H._ledger(self.project,'event','--type','explicit_malformed_output_retry','--json',json.dumps(lineage))
+            if rc:raise RuntimeError('Cannot record malformed-output retry')
+            return self.ask(retry,prompt,temperature,max_tokens)
+
+        def invalid_output_retry(self,ident,prompt,temperature,max_tokens):
+            previous=self.project/(ident+'.try0.response.json')
+            if ((self.project/(ident+'.answer.json')).exists() or not can_retry(ident,'malformed')
+                    or not previous.exists()):return None
+            # The A-MEM evolution context policy parses strictly even when the Calls object is
+            # tolerant (2026-10-23, C00584 evolution-0013); judge the reply by the parse that applies.
+            strict=(grant.get('amem_context_policy')==AMEM_CONTEXT_POLICY and self.project.name=='AMEM'
+                    and ident.startswith('evolution-'))
+            reason=invalid_output_reason(previous,False if strict else getattr(self,'tolerate',False))
+            return self.malformed_retry(ident,prompt,temperature,max_tokens,reason) if reason else None
+
+        def standing_active(self):
+            path=os.environ.get('R2G_MALFORMED_RETRY_GRANT')
+            return bool(path) and load(path).get('standing_transport_rule')==STANDING_TRANSPORT_RULE
+
+        def native_evolution_skip(self,ident):
+            """User rule 2026-10-23 ('Native: skip evolution'): an A-MEM evolution reply that is still
+            unusable after its one malformed-output retry is handled as upstream A-MEM does (return
+            False, note): the existing construction fallback records the note in parse_failures and
+            does not evolve it. No request is sent. Replay-safe: judged from the saved reply."""
+            if not (grant.get('amem_context_policy')==AMEM_CONTEXT_POLICY and self.project.name=='AMEM'
+                    and ident.startswith('evolution-') and 'malformed' in retry_kinds(ident)):return None
+            response=self.project/(ident+'.try0.response.json')
+            if (self.project/(ident+'.answer.json')).exists() or not response.exists():return None
+            reason=amem_malformed_reason(response) or invalid_output_reason(response,False)
+            if not reason:return None
+            content=load(response)['choices'][0]['message']['content']
+            record=self.project/(ident+'.native-evolution-skip.json')
+            if not record.exists():
+                lineage={'policy':'amem-native-evolution-skip-after-retry-v1','ident':ident,'reason':reason,
+                    'upstream':'WujiangXu_A-mem memory_layer.process_memory: unusable reply -> return False, note'}
+                with record.open('x') as f:json.dump(lineage,f,sort_keys=True)
+                rc,_=self.H._ledger(self.project,'event','--type','amem_native_evolution_skip','--json',json.dumps(lineage))
+                if rc:raise RuntimeError('Cannot record native evolution skip')
+            return {'_malformed_content':content}
+
         def ask(self,ident,prompt,temperature,max_tokens=800):
+            skipped=self.native_evolution_skip(ident)
+            if skipped is not None:return skipped
+            if (not (self.project/(ident+'.answer.json')).exists()
+                    and (self.project/(ident+'.try0.response.json')).exists()):
+                retried=self.transport_retry(ident,prompt,temperature,max_tokens)
+                if retried is not None:return retried
+                retried=self.invalid_output_retry(ident,prompt,temperature,max_tokens)
+                if retried is not None:return retried
+            try:return self._dispatch(ident,prompt,temperature,max_tokens)
+            except RuntimeError as exc:
+                text=str(exc);standing=self.standing_active()
+                if standing and "'budget_exhausted': True, 'scope': 'phase'" in text and not getattr(self,'_waited',False):
+                    self._waited=True
+                    try:
+                        if self.wait_for_phase_admission():return self.ask(ident,prompt,temperature,max_tokens)
+                    finally:self._waited=False
+                if standing and text.startswith('Construction request stopped') and can_retry(ident,'transport'):
+                    retried=self.transport_retry(ident,prompt,temperature,max_tokens)
+                    if retried is not None:return retried
+                skipped=self.native_evolution_skip(ident)
+                if skipped is not None:return skipped
+                raise
+            except ValueError:
+                retried=self.invalid_output_retry(ident,prompt,temperature,max_tokens)
+                if retried is not None:return retried
+                skipped=self.native_evolution_skip(ident)
+                if skipped is not None:return skipped
+                raise
+
+        def _dispatch(self,ident,prompt,temperature,max_tokens):
             guarded=(grant.get('amem_context_policy')==AMEM_CONTEXT_POLICY
                 and self.project.name=='AMEM' and ident.startswith('evolution-')
                 and not (self.project/(ident+'.answer.json')).exists())
             if not guarded:return self._ask(ident,prompt,temperature,max_tokens)
+            previous=self.project/(ident+'.try0.response.json')
+            if previous.exists() and can_retry(ident,'malformed'):
+                reason=amem_malformed_reason(previous)
+                if reason:
+                    retried=self.malformed_retry(ident,prompt,temperature,max_tokens,reason)
+                    if retried is not None:return retried
+            try:return self._guarded_ask(ident,prompt,temperature,max_tokens)
+            except RuntimeError as exc:
+                if str(exc) in AMEM_MALFORMED and can_retry(ident,'malformed'):
+                    retried=self.malformed_retry(ident,prompt,temperature,max_tokens,str(exc))
+                    if retried is not None:return retried
+                raise
+
+        def _guarded_ask(self,ident,prompt,temperature,max_tokens):
             wire=self.H.llm_call
             def summary_call(key,messages,prefix,**kwargs):
                 content,usage=wire(key,amem_summary_messages(messages),prefix,**kwargs)

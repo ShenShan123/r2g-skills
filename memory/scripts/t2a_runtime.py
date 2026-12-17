@@ -17,7 +17,7 @@ import time
 import t2a_adapters as A
 import t2a_envelope as E
 
-ARMS = ('NB', 'TM0', 'RET', 'RECIPE', 'EXPEL', 'AWM', 'AMEM')
+ARMS = ('NB', 'RET', 'RECIPE', 'EXPEL', 'AWM', 'AMEM', 'TM0', 'REME', 'REASONINGBANK', 'ADAMEM')
 ONLINE_INPUT_BYTES = 96000  # O1, user-authorized common formal/DEV request body
 MEMORY_CONTEXT_BYTES = 80000  # leave nominal room for evidence, history and JSON
 REPORTS = ('drc.json', 'lvs.json', 'route.json', 'ppa.json', 'timing_check.json', 'rcx.json',
@@ -30,8 +30,6 @@ def terminal_status(final):
     """A failed restoration/unknown check is never an ordinary repair failure."""
     acceptance=final.get('acceptance') or {}
     checks=acceptance.get('checks') or {}
-    # A producer/provenance failure cannot be repaired with design knobs and
-    # is not evidence that the repair method failed. Preserve it as technical.
     if checks.get('A11_provenance')=='fail' or final.get('verification_stop') in (75,76,-9,124,137):
         return 'UNVERIFIED_OR_SAFETY_STOP'
     if (final.get('execution_recovery') not in (None,'VERIFIED')
@@ -51,7 +49,7 @@ def terminal_status(final):
 def online_policy():
     return {'revision':'O1','scope':'seven_arm_formal_and_dev_online',
             'input_bytes_ceiling':ONLINE_INPUT_BYTES,'memory_context_bytes':MEMORY_CONTEXT_BYTES,
-            'output_tokens':800,'outer_output_ceiling':2000,'repair_generations':3,
+            'output_tokens':800,'outer_output_ceiling':2000,'repair_generations':3,'total_online_requests':3,'scheduler':'agent_selected',
             'transport_retries':0,'full_insights_and_workflows_required':True}
 
 
@@ -410,7 +408,14 @@ def _completed_quality_failure(project, run, env, verdict):
 
 def public_task_contract(manifest):
     """Public constraints only: no evaluator files, raw RTL or private answers."""
-    return {'task':manifest.get('task'),
+    if manifest.get("area_reference_policy"):
+        from t2_nb_firstlook import resolve_area_reference
+        manifest = resolve_area_reference(manifest)
+    extra={}
+    if manifest.get('engineer_executor'):
+        from engineer_executor import RULES
+        extra['tool_contract']=RULES
+    return {**extra,'task':manifest.get('task'),
             'expected_clock_period_ns':manifest.get('expected_clock_period_ns'),
             'allowlist':manifest.get('allowlist',{}),
             'immutable_knobs':(manifest.get('immutable') or {}).get('knobs',[]),
@@ -446,6 +451,12 @@ def terminal_reason(final, repair_attempts=0):
     return 'incomplete_or_inconsistent_verification'
 
 
+def _recovery_stop(code):
+    if code==76:return 'SAFETY_OR_ACCOUNTING_STOP'
+    if code in (75,-9,124,137):return 'SAFETY_STOP'
+    return 'UNVERIFIED'
+
+
 def recover_execution(H, project, env, final=False):
     marker=project/'reports/t2a-workspace-unsafe.json'
     if not marker.exists():return None
@@ -453,14 +464,14 @@ def recover_execution(H, project, env, final=False):
     config_sha=hashlib.sha256((project/'constraints/config.mk').read_bytes()).hexdigest()
     sdc=project/'constraints/constraint.sdc'
     sdc_sha=hashlib.sha256(sdc.read_bytes()).hexdigest() if sdc.exists() else None
-    failed=marker_data.get('failed_recovery') or {}
+    failed=marker_data.get('stopped_recovery') or marker_data.get('failed_recovery') or {}
     if failed.get('config_sha256')==config_sha and failed.get('sdc_sha256')==sdc_sha:
         # A terminal check is not authority to retry an identical flow already
         # proved unable to restore this configuration. Preserve the stop and its
         # original cost; a new restore transaction/config has a new identity.
         event(H,project,'restoration_not_retried',{'config_sha256':config_sha,
               'recovery_rc':failed['recovery_rc'],'reason':'same restored configuration already failed'})
-        return {'accepted':False,'execution_recovery':failed.get('execution_recovery','UNVERIFIED'),
+        return {'accepted':False,'execution_recovery':_recovery_stop(failed['recovery_rc']),
                 'recovery_rc':failed['recovery_rc'],'recovery_not_retried':True}
     purpose='final_acceptance' if final else 'repair'
     rc,raw=H._ledger(project,'remaining','--purpose',purpose)
@@ -472,6 +483,16 @@ def recover_execution(H, project, env, final=False):
     recovery_env={**env,'FROM_STAGE':'','R2G_BUDGET_PURPOSE':purpose,
                   'R2G_BUDGET_COMPONENT':'rollback_recovery','R2G_VERIFICATION_PURPOSE':purpose}
     recovery_env.pop('R2G_RESUME_NO_CLEAN',None)
+    turn=None
+    if env.get('R2G_ENGINEER_EXECUTOR'):
+        from continuity import recovery_id
+        snapshot=Path(marker_data.get('snapshot',''))
+        if (snapshot.parent==project/'reports/t2a-rollback' and snapshot.name.startswith('turn-')
+                and snapshot.name[5:].isdigit() and snapshot.resolve()==snapshot):
+            turn=snapshot.name
+            recovery_env['R2G_ACTION_ID']=recovery_id(project,turn)
+        else:
+            recovery_env['R2G_ACTION_ID']='recovery:'+project.name+':other:'+str(time.time_ns())
     before=set((project/'backend').glob('RUN_*'))
     code=H.run(['bash',H.FLOW/'run_orfs.sh',project,H.CFG['platform']],recovery_env,project/'eval_arm.log',timeout)
     event(H,project,'restored_state_reflow',{'rc':code,'purpose':purpose,'from_stage':'full_clean',
@@ -490,17 +511,14 @@ def recover_execution(H, project, env, final=False):
             marker.unlink()
             return {'accepted':False,'final_layout':False,'execution_recovery':'PARTIAL_VERIFIED',
                     'recovery_rc':code,'partial_execution':proof,'continuation_only':True}
-        # An executed restore stopped by the watchdog is not permission for
-        # terminal verification to repeat it. Non-launch/accounting refusals
-        # remain distinct; preserve the safety classification and unsafe marker.
-        if code not in (75,76):
-            marker_data['failed_recovery']={'config_sha256':config_sha,'sdc_sha256':sdc_sha,'recovery_rc':code,
-                'execution_recovery':'SAFETY_STOP' if code in (-9,124,137) else 'UNVERIFIED'}
-            temporary=marker.with_suffix('.tmp');temporary.write_text(A.stable(marker_data)+'\n')
-            temporary.replace(marker)
-        return {'accepted':False,'execution_recovery':'SAFETY_OR_ACCOUNTING_STOP' if code==76 else
-                'SAFETY_STOP' if code in (75,-9,124,137) else 'UNVERIFIED',
-                'recovery_rc':code}
+        # A safety/budget stop is distinct from a failed repair. Neither
+        # permits an implicit second recovery during final verification.
+        status=_recovery_stop(code)
+        kind='failed_recovery' if status=='UNVERIFIED' else 'stopped_recovery'
+        marker_data[kind]={'config_sha256':config_sha,'sdc_sha256':sdc_sha,'recovery_rc':code}
+        temporary=marker.with_suffix('.tmp');temporary.write_text(A.stable(marker_data)+'\n')
+        temporary.replace(marker)
+        return {'accepted':False,'execution_recovery':status,'recovery_rc':code}
     H.run(['python3',H.SKILL/'scripts/extract/extract_ppa.py',project,project/'reports/ppa.json'],
           recovery_env,project/'eval_arm.log',600)
     verdict=H.final_verdict(project,recovery_env,project/'eval_arm.log')
@@ -518,6 +536,8 @@ def recover_execution(H, project, env, final=False):
             'run_dir':str(next(iter(new_runs))),'accepted':False,'continuation_only':True,
             'envelope':envelope_feedback(verdict['envelope'])})
     marker.unlink()  # marker only; all rejected runs, receipts and costs remain
+    if turn and len(new_runs)==1 and str(next(iter(new_runs)).name)==verdict.get('judged_run'):
+        verdict={**verdict,'recovered_from_turn':turn}
     return {**verdict,'execution_recovery':'VERIFIED'}
 
 
@@ -531,9 +551,7 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
     """At most three candidate-generating requests; auxiliary text is never executable."""
     if arm not in ARMS:
         raise ValueError('Unknown arm')
-    tehm_agent = (arm == 'TM0' and env.get('R2G_TEHM_AGENT_CONSUMER')
-                  and getattr(memory, 'arm', None) == 'TM0')
-    if (arm in ('RET','EXPEL','AWM','AMEM') or bool(tehm_agent)) != (memory is not None):
+    if (arm in ('RET','EXPEL','AWM','AMEM')) != (memory is not None):
         raise ValueError('Arm/representation mismatch')
     manifest_path = env.get('R2G_TASK_MANIFEST')
     if not manifest_path:
@@ -590,15 +608,7 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
             event(H,project,'memory_retrieval',{'arm':arm,'turn':turn,'unit_ids':ids,
                   'context_bytes':len(context.encode()),'wall_s':time.time()-t0,'cpu_s':time.process_time()-cpu})
             base_messages[-1]['content']+='\nFrozen historical memory (not current-task evidence):\n'+context
-        agent_receipt = None
-        if tehm_agent:
-            agent_receipt=memory.request_receipt(base_messages,turn)
-            event(H,project,'tehm_agent_request_planned',agent_receipt)
         content,usage=H.llm_call(key,base_messages,project/('repair-turn-%d'%turn),ledger=project,role='repair')
-        if agent_receipt is not None:
-            from t2_tehm_agent_memory import verify_request
-            consumed=verify_request(project,agent_receipt)
-            event(H,project,'tehm_agent_consumption',consumed)
         charge_usage(budget,usage)
         if content is None:
             records.append({'turn':turn,'status':'REQUEST_STOP','usage':usage});break
@@ -607,8 +617,6 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
         stage,applied=H.apply_llm(project,content,turn=usage.get('repair_turn_id'),manifest=manifest)
         row={'turn':turn,'repair_turn_id':usage.get('repair_turn_id'),'usage':usage,
              'situation':sit,'proposal':content,'flow_launched':False,'rolled_back':False}
-        if agent_receipt is not None:
-            row['memory_consumption']=consumed
         if stage is None:
             row['status']='REJECTED_PROPOSAL';row['reason']=applied
             records.append(row);event(H,project,'repair_candidate',row)

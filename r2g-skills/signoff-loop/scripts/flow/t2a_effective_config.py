@@ -28,12 +28,26 @@ def make_arguments(manifest, project, environment):
     if not guard['ok']:raise ValueError('Invalid task config: '+json.dumps(guard['violations']))
     immutable=set(manifest.get('immutable',{}).get('knobs',[]))
     keys=sorted(set(config)&set(manifest.get('allowlist',{}))-immutable)
+    if manifest.get('engineer_executor'):
+        from engineer_executor import ABC,period
+        default=period(manifest)
+        if ABC in immutable or default not in manifest['allowlist'][ABC]['values']:
+            raise ValueError('ABC target outside contract')
+        if ABC not in keys:
+            keys.append(ABC)
+            config[ABC]=default
     return [k+'='+config[k] for k in keys]
 
 
 def verify(manifest, project, executed, values, environment):
     config=E.effective_config((project/'constraints/config.mk').read_text())
     errors=[]
+    if manifest.get('engineer_executor'):
+        from engineer_executor import ABC,period
+        row=values.get(ABC,{})
+        if row.get('origin')!='command line' or row.get('value')!=config.get(ABC,period(manifest)):
+            errors.append({'kind':'unbound_abc_delay'})
+
     # run_orfs adds these as later command-line overrides, outside Make's query.
     # Formal tasks have no fast mode; reject it rather than certify a different command.
     for key in ('PLACE_FAST','ROUTE_FAST','ROUTE_FAST_SKIP_DRT','ROUTE_FAST_DRT_ITERS'):

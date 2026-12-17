@@ -123,7 +123,14 @@ class TehmMemoryBackend:
     def __init__(self, *, db_path: Path | None = None,
                  artifact_root: Path | None = None,
                  read_only_eval: bool = False,
-                 trial_candidates: bool = True):
+                 trial_candidates: bool = True,
+                 witness_binding_policy: str | None = None):
+        import os
+        from tehm.activation.observed_witness import LEGACY, POLICIES
+        self.witness_binding_policy=(os.environ.get('TEHM_WITNESS_BINDING_POLICY',LEGACY)
+                                     if witness_binding_policy is None else witness_binding_policy)
+        if self.witness_binding_policy not in POLICIES:
+            raise ValueError('Unknown witness binding policy: '+str(self.witness_binding_policy))
         self.db_path = Path(db_path) if db_path else tehm_config.default_db_path()
         # "Trial on first use" (Phase D-A1; the default since Phase H): runtime also
         # retrieves CANDIDATE rules (never shadow; validity gate unchanged). Their
@@ -453,6 +460,10 @@ class TehmMemoryBackend:
         bound = dict(binding.substitutions) if binding else {}
         bound.update(_situation_holes(rule, context.situation))
         rule = {**rule, "hole_witnesses": _hole_witnesses(conn, rule_id, bound=bound)}
+        from tehm.activation.observed_witness import OBSERVED
+        if self.witness_binding_policy==OBSERVED:
+            rule.update(witness_binding_policy=OBSERVED,
+                        joint_hole_witnesses=_joint_hole_witnesses(conn,rule_id,bound=bound))
         action = instantiate_rewrite(rule, binding, context)
         transfer = transfer_obligations(rule, context)
         target_ref = "query_state_" + hashlib.sha1(
@@ -774,16 +785,23 @@ def _hole_witnesses(conn, rule_id: str, bound: dict | None = None) -> dict[str, 
     transition's value for that hole is the same (e.g. the same violation class). Before this,
     every source transition voted, including NEUTRAL/REGRESSION ones and other classes
     (rule_d3dcee0e mixed an li.3 and an m3.2 delta into one median)."""
-    from tehm.evidence import positive_rule_substitutions
-    categorical = {h: str(v) for h, v in (bound or {}).items()
-                   if v is not None and _num(v) is None}
     out: dict[str, list] = {}
-    for subs in positive_rule_substitutions(conn,rule_id):
-        if any(h not in subs or str(subs[h])!=v for h,v in categorical.items()):
-            continue
+    for subs in _joint_hole_witnesses(conn,rule_id,bound):
         for hole,value in subs.items():
             out.setdefault(hole,[]).append(value)
     return out
+
+
+def _joint_hole_witnesses(conn, rule_id: str, bound: dict | None = None) -> list[dict]:
+    """Preserve each canonical verified own attempt as one parameter tuple.
+
+    Use exactly the existing positive/copy/situation gate. No extra source is
+    admitted and a collection of independent coordinates is never a witness.
+    """
+    from tehm.evidence import positive_rule_substitutions
+    categorical={h:str(v) for h,v in (bound or {}).items() if v is not None and _num(v) is None}
+    return [dict(subs) for subs in positive_rule_substitutions(conn,rule_id)
+            if not any(h not in subs or str(subs[h])!=v for h,v in categorical.items())]
 
 
 def _trial_admissible(conn, rule_id: str, lifecycle_status: str | None) -> bool:

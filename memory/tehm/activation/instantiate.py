@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from contracts import RepairContext
 from tehm.ids import is_hole
+from tehm.activation.observed_witness import LEGACY, OBSERVED, POLICIES
 
 INSTANTIATE_VERSION = "instantiate-v0.1"
 
@@ -18,6 +19,9 @@ def instantiate_rewrite(rule: dict, binding, context: RepairContext) -> dict:
     before = rule.get("before_pattern") or {}
     after = rule.get("after_pattern") or {}
     substitutions = binding.substitutions if binding else {}
+    witness_policy=rule.get('witness_binding_policy',LEGACY)
+    if witness_policy not in POLICIES:
+        raise ValueError('Unknown witness binding policy: '+str(witness_policy))
 
     knob = _resolve(before.get("knob"), substitutions)
     value = _resolve(after.get("rewrite.value"), substitutions)
@@ -32,12 +36,21 @@ def instantiate_rewrite(rule: dict, binding, context: RepairContext) -> dict:
     witness_selected: list[str] = []
     categorical_selected: list[str] = []
     dropped_knobs: list[str] = []
+    witness_receipt=None
     knobs = before.get("knobs")
     if isinstance(knobs, str) and knobs and not is_hole(knobs):
-        config_edits, unresolved_knobs, witness_selected = _multi_knob_edits(
-            knobs.split(","), after, substitutions, context.cfg or {},
-            rule.get("hole_witnesses") or {})
-        if unresolved_knobs:
+        needs_witness=any(is_hole(after.get(f'rewrite.knob.{k}.{mode}'))
+                          for k in knobs.split(',') for mode in ('abs','delta'))
+        if witness_policy==OBSERVED and needs_witness:
+            from tehm.activation.observed_witness import bind
+            config_edits,unresolved_knobs,witness_selected,witness_receipt=bind(
+                knobs.split(','),after,substitutions,context.cfg or {},
+                rule.get('joint_hole_witnesses') or [])
+        else:
+            config_edits, unresolved_knobs, witness_selected = _multi_knob_edits(
+                knobs.split(","), after, substitutions, context.cfg or {},
+                rule.get("hole_witnesses") or {})
+        if unresolved_knobs and witness_policy==LEGACY:
             config_edits, unresolved_knobs, categorical_selected, dropped_knobs = _resolve_categorical(
                 unresolved_knobs, config_edits, after, rule.get("hole_witnesses") or {})
 
@@ -59,6 +72,8 @@ def instantiate_rewrite(rule: dict, binding, context: RepairContext) -> dict:
     }
     if unresolved_knobs:
         payload["unresolved_knobs"] = unresolved_knobs
+    if witness_receipt is not None:
+        payload['witness_binding']=witness_receipt
     if witness_selected:
         payload["witness_selected"] = witness_selected          # numeric holes: median witness
     if categorical_selected:

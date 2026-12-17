@@ -1,0 +1,18 @@
+{
+  "defaults": {
+    "GPL_ROUTABILITY_DRIVEN": 1,
+    "MAX_REPAIR_ANTENNAS_ITER_DRT": 5,
+    "ROUTING_LAYER_ADJUSTMENT": 0.5,
+    "SKIP_ANTENNA_REPAIR": 0
+  },
+  "historical_units": {},
+  "literal_file_knobs": {
+    "ADDER_MAP_FILE": {
+      "path": "platforms/sky130hd/cells_adders_hd.v",
+      "sha256": "96513c601a75e0f09b04d348af7a5c2183713c3ea8b3c2edf05adfe007dea1f5"
+    }
+  },
+  "schema": "figure2-effective-defaults-v1",
+  "variables_file": "scripts/variables.yaml",
+  "variables_sha256": "855e9cdc39be507665474721797be8e4320ce4aed4ba90d9e51c7da6e7e95cc4"
+}

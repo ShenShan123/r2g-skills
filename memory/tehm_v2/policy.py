@@ -76,7 +76,11 @@ def moves(edits: dict, cfg: dict) -> dict:
 
 
 def action_key(edits: dict) -> str:
-    return json.dumps({k: str(v) for k, v in sorted((edits or {}).items())}, sort_keys=True)
+    normalized = {}
+    for knob, value in (edits or {}).items():
+        number = None if isinstance(value, bool) else _num(value)
+        normalized[knob] = str(value) if number is None else (number or 0.0)
+    return json.dumps(normalized, sort_keys=True)
 
 
 def family(t: str) -> str:

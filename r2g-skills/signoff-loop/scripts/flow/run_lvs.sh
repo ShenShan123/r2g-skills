@@ -290,7 +290,12 @@ done
 # "Error 11" while a multi-GB klayout child kept spinning — reaps ANY session
 # survivor before returning, replacing the fragile pattern-scoped pkill reaper
 # (2026-07-04 audit H2 documented those patterns misfiring).
-LVS_RUN_LOG="/tmp/lvs_run_$$.log"
+LVS_DIR="$PROJECT_DIR/lvs"
+mkdir -p "$LVS_DIR"
+if ! LVS_RUN_LOG="$(mktemp "$LVS_DIR/.lvs-run.XXXXXXXX")"; then
+  echo "ERROR: could not create the LVS checker log in $LVS_DIR" >&2
+  exit 76
+fi
 LVS_STATUS=0
 for _attempt in $(seq 1 "$LVS_CRASH_RETRIES"); do
   set +e +o pipefail
@@ -339,8 +344,6 @@ if [[ "$LVS_DIGEST_SET_PRE" != "$LVS_DIGEST_SET_POST" ]]; then
 fi
 
 # Collect results
-LVS_DIR="$PROJECT_DIR/lvs"
-mkdir -p "$LVS_DIR"
 cp "$LVS_RUN_LOG" "$LVS_DIR/lvs_run.log" 2>/dev/null || true
 rm -f "$LVS_RUN_LOG"
 # Drop any stale skip-marker from a prior `no rules available` run — once we

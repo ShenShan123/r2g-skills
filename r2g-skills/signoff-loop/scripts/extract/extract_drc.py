@@ -194,6 +194,12 @@ def main():
 
     if drc_result and drc_result.get('status') in ('stuck', 'timeout', 'failed', 'skipped'):
         status = drc_result['status']
+        if drc_result.get('checker_pin_sha256'):
+            # The pinned runner retains incomplete output for diagnostics.
+            # Its count is unmeasured even if the partial XML contains items.
+            total_count = -1
+            raw = -1
+            categories = {}
     elif total_count == 0:
         status = 'clean_beol' if beol_only else 'clean'
     elif total_count > 0:
@@ -233,7 +239,8 @@ def main():
                   'checker', 'run_tag', 'gds_path', 'gds_sha256',
                   'deck_path', 'deck_sha256', 'klayout_version',
                   'started_at', 'ended_at',
-                  'cell_count', 'gds_bytes', 'wall_s', 'peak_rss_kb'):
+                  'cell_count', 'gds_bytes', 'wall_s', 'peak_rss_kb',
+                  'checker_pin_file', 'checker_pin_sha256', 'last_logged_rule'):
             if k in drc_result and k not in result:
                 result[k] = drc_result[k]
 

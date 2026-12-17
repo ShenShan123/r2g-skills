@@ -11,10 +11,11 @@ import json
 import math
 from pathlib import Path
 
-from tehm_v2.evidence_index import ORFS_DEFAULTS
+from t2_tehm_effective_state import load_registry as precondition_registry, resolve as resolve_preconditions
 
 VERSION = 'tehm-three-way-evidence-gated-v1'
 MIN_SOURCE_GROUPS = 2  # conservative versioned policy, not a measured optimum
+OBSERVED_TRIAL_SOURCE = 'tehm_observed_trial'
 
 
 def sha(path):
@@ -39,6 +40,34 @@ def edits(raw):
 
 def same_edits(a, b):
     return bool(a) and {k: value(v) for k, v in a.items()} == {k: value(v) for k, v in b.items()}
+
+
+def trial_situation_fields(situation):
+    fields = ['platform', 'check', 'die_mode', 'util_band', 'timeout']
+    if situation.get('check') in ('drc', 'orfs_stage'):
+        fields.append('violation_class')
+    if situation.get('check') == 'orfs_stage':
+        fields.append('error_code')
+    return fields
+
+
+def whole_task_config_witness(unit):
+    """Read the verified label and raw action together before counting support."""
+    lab, raw = unit.get('shared_label') or {}, unit.get('raw_row') or {}
+    bound = lab.get('binding') or {}
+    verdict = raw.get('acceptance_result') or {}
+    acceptance = verdict.get('acceptance') or {}
+    return bool(unit.get('source_eligible') and lab.get('admitted') is True
+                and lab.get('outcome_class') == 'admitted_positive'
+                and bound.get('pre') == bound.get('post') == 'KNOWN'
+                and raw.get('pre_run_tag') and raw.get('post_run_tag')
+                and lab.get('rolled_back') == {'status': 'KNOWN', 'value': False}
+                and raw.get('rolled_back') is False
+                and not any(raw.get(k) for k in ('sdc_edits', 'sdc_delta', 'env_edits', 'env_flags'))
+                and isinstance(lab.get('edits'), dict) and same_edits(edits(raw), lab['edits'])
+                and verdict.get('accepted') is True and acceptance.get('accepted') is True
+                and acceptance.get('failed') == [] and acceptance.get('unknown') == []
+                and (verdict.get('envelope') or {}).get('status') == 'PASS')
 
 
 def load_evidence(root, env):
@@ -81,7 +110,7 @@ def load_evidence(root, env):
     return shared, index, {policy['task_ip_family']} if policy.get('task_ip_family') else set(), refs
 
 
-def choose(*, plan, situation, cfg, units, index, exclude_families, used):
+def choose(*, plan, situation, cfg, units, index, exclude_families, used, effective_execution=None):
     """Only the producer's head can qualify; do not bypass its vetoes/ranking.
 
     Advice/abstention never removes an ordinary Agent tool or starts a flow.
@@ -113,17 +142,21 @@ def choose(*, plan, situation, cfg, units, index, exclude_families, used):
         return abstain('not_a_bound_config_only_action')
     if candidate.get('recheck') != ('route' if situation.get('check') == 'orfs_stage' else situation.get('check')):
         return abstain('recheck_mismatch')
-    fields = ['platform', 'check', 'die_mode', 'util_band', 'timeout']
-    if situation.get('check') in ('drc', 'orfs_stage'): fields.append('violation_class')
-    if situation.get('check') == 'orfs_stage': fields.append('error_code')
+    fields = trial_situation_fields(situation)
     if any(situation.get(k) is None for k in fields): return abstain('unknown_applicability')
-    before = {k: cfg.get(k, ORFS_DEFAULTS.get(k)) for k in action}
-    if any(v is None for v in before.values()): return abstain('unknown_action_precondition')
+    registry = precondition_registry()
+    preconditions = resolve_preconditions(cfg, action, registry, execution=effective_execution)
+    result['preconditions'] = preconditions
+    if any(v['status'] != 'KNOWN' for v in preconditions.values()):
+        return abstain('unknown_action_precondition')
+    before = {k: v['value'] for k, v in preconditions.items()}
     if all(value(before[k]) == value(v) for k, v in action.items()): return abstain('no_effect')
     # A direction-only negative may warn against exact replay. It never bans
     # the Agent from adapting that direction or choosing the public tool.
     from tehm_v2.policy import evidence_summary, moves
-    profile = evidence_summary({**candidate, '_moves': moves(action, cfg)}, index, signature, exclude_families)
+    profile = evidence_summary({**candidate, '_moves': moves(action, {**cfg, **before})},
+                               index, signature, exclude_families)
+    result['direction_evidence'] = profile
     if any(profile[k] for k in ('harm', 'ineffective', 'unconfirmed', 'partial')):
         return abstain('conflicting_or_incomplete_historical_evidence')
     groups, witnesses = set(), []
@@ -133,26 +166,23 @@ def choose(*, plan, situation, cfg, units, index, exclude_families, used):
         sit = raw.get('situation') or {}
         if any(sit.get(k) != situation[k] for k in fields): continue
         if raw.get('from_stage') != candidate['rerun_from'] or not same_edits(edits(raw), action): continue
-        if any(value(raw.get('config_before', {}).get(k, ORFS_DEFAULTS.get(k))) != value(v)
-               for k, v in before.items()): continue
+        historical = resolve_preconditions(raw.get('config_before', {}), action, registry,
+                                           historical_unit=unit)
+        if any(historical[k]['status'] != 'KNOWN' or
+               value(historical[k]['value']) != value(v) for k, v in before.items()): continue
         matching = [e for e in index.get('entries', []) if e.get('unit_id') == unit['unit_id']
                     and e.get('signature') == signature and e.get('ip_family') not in exclude_families]
         identities = {(e.get('source_group'), e.get('ip_family')) for e in matching}
         if len(identities) != 1: continue
         group, family = next(iter(identities))
         if not group or not family or not unit.get('source_eligible'): continue
-        rb = lab.get('rolled_back') or {}; bound = lab.get('binding') or {}
-        verdict = raw.get('acceptance_result') or {}; acceptance = verdict.get('acceptance') or {}
-        positive = (lab.get('admitted') is True and lab.get('outcome_class') == 'admitted_positive'
-                    and bound.get('pre') == bound.get('post') == 'KNOWN'
-                    and raw.get('pre_run_tag') and raw.get('post_run_tag')
-                    and rb.get('status') == 'KNOWN' and rb.get('value') is False and raw.get('rolled_back') is False
-                    and verdict.get('accepted') is True and acceptance.get('accepted') is True
-                    and acceptance.get('failed') == [] and acceptance.get('unknown') == []
-                    and (verdict.get('envelope') or {}).get('status') == 'PASS')
-        if not positive: return abstain('matching_trial_not_verified_whole_task_success')
+        if not whole_task_config_witness(unit):
+            return {**abstain('matching_trial_not_verified_whole_task_success'),
+                    'conflicting_exact_unit_id': unit['unit_id']}
         groups.add(group); witnesses.append(unit['unit_id'])
-    if len(groups) < MIN_SOURCE_GROUPS: return abstain('insufficient_independent_exact_action_support')
+    if len(groups) < MIN_SOURCE_GROUPS:
+        return {**abstain('insufficient_independent_exact_action_support'),
+                'witness_ids': sorted(set(witnesses)), 'source_groups': sorted(groups)}
     return {**result, 'choice': 'local_experience', 'reason': 'replicated_verified_procedure_trial',
             'candidate': candidate, 'witness_ids': sorted(set(witnesses)), 'source_groups': sorted(groups),
             'authority': 'verified procedural trial; NOT validated causal mechanism',

@@ -1,0 +1,110 @@
+"""Local, revocable trial references. Never add evidence to the rule store."""
+import json
+import re
+import math
+from pathlib import Path
+from hashlib import sha256
+
+from engineer_executor import VERSION
+from engineer_options import CATALOG
+import t2a_envelope as envelope
+
+
+def multiplier_inventory(text):
+    # Canonical operands, before optimization. Do not infer criticality, folding or equivalence.
+    counts={'literal':0,'variable':0,'unknown':0}
+    for cell in re.findall(r'^  cell \$mul .*?^  end$',text,re.M|re.S):
+        ports=re.findall(r'^    connect \\([AB]) (.+)$',cell,re.M)
+        if sorted(p for p,_ in ports)!=['A','B']:
+            counts['unknown']+=1
+        elif any(re.fullmatch(r"-?[0-9]+(?:'[01]+)?",v) for _,v in ports):
+            counts['literal']+=1
+        elif all('\\' in v or '$' in v for _,v in ports):
+            counts['variable']+=1
+        else:
+            counts['unknown']+=1
+    return counts
+
+
+def read_facts(read, facts):
+    raw=read('results/1_1_yosys_canonicalize.rtlil')
+    if raw:
+        counts=multiplier_inventory(raw)
+        if sum(counts.values()):
+            facts['preopt_mul_operands_not_path_proof']=counts
+    receipts=read('executor.jsonl')
+    if not receipts:
+        return
+    rows=list(map(json.loads,receipts.splitlines()))
+    for row in rows:
+        if row['stage']=='synth':
+            facts.update(abc_target_ps=row['ps'],mapped_with=row['abc_script'])
+        if row['stage']=='cts':
+            facts['early_timing_to_cts']=row['cts_input']=='3_6_place_repair_timing'
+        if 'arithmetic_swaps' in row:
+            facts['arithmetic_swaps']=row['arithmetic_swaps']
+    dp=read('logs/3_5_place_dp.json')
+    if dp:
+        slacks=[v for k,v in json.loads(dp,object_pairs_hook=list) if k.endswith('__timing__setup__ws')]
+        if len(slacks)==1 and type(slacks[0]) in (int,float) and abs(slacks[0])<1e30:
+            facts['dp_wns_ns']=slacks[0]
+
+
+def trials(project,manifest,context,combos,retained,*,snapshot=None):
+    if manifest.get('engineer_executor')!=VERSION or not context or not context.get('setup'):
+        return
+    run=context['proof']['run']
+    cfg=envelope.effective_config((Path(snapshot or project)/'constraints/config.mk').read_text())
+    facts=context['facts']
+    entries={e['id']:e for e in json.loads(CATALOG.read_text())['skills']
+             if e.get('executor')==VERSION and e.get('status')=='reference_only' and
+                e.get('automatic_execution') is False and e['platform']==manifest['platform']
+                and e['action']['kind']=='config_delta'}
+
+    def make(name,why,bind):
+        entry=entries[name]
+        action=entry['action']
+        edits=action['config_edits']
+        if (not set(edits)<=set(manifest['allowlist']) or any(cfg.get(k)==v for k,v in edits.items())
+                or not envelope.check_config(manifest,{**cfg,**edits},project=project)['ok']):
+            return
+        yield dict(id=name,authority='optional_reference',run_tag=run,source_ids=entry['source_ids'],
+            verified_success_on_target=False,current_match=why,risk=entry['risk'],test_only=True,
+            _binding=bind,proposed_operation={'operation':'repair','arguments':dict(
+                set=edits,unset=[],rerun_from=action['rerun_from'],rationale=entry['reference'])})
+
+    # Both evidence paths re-open the trial; a structure seed is never a GPL edit.
+    # There is NO gain evidence for a new implementation. Keep exploration separate.
+    for combo,phases in combos:
+        structural=combo.get('kind')=='remap_tradeoff'
+        resize=combo.get('proposed_operation',{}).get('arguments',{}).get('set')
+        if (combo['run_tag']!=run or (not structural and resize!=
+                {'ADDER_MAP_FILE':'','GPL_TIMING_DRIVEN':'0'}) or not facts.get('fa_pre_mapped')
+                or facts.get('fa_sum_arcs',0)<2):
+            continue
+        balance=phases.get('after_tap_um2')
+        if balance is None or not math.isfinite(balance):
+            continue
+        why='Remapping improved setup but exceeded area and was rolled back. '
+        bind=combo['_binding']
+        geometry=bool(set(combo.get('limits',[])) & {'core','die'})
+        if balance<0 or geometry:
+            if balance<0:
+                why+='Floorplan plus taps exceed the stdcell cap. '
+            if geometry:
+                why+='Core or die also exceeded its cap. '
+            why+='Test alternate mapping from restored inputs and recheck all areas.'
+            yield from make('swap_arithmetic',why,bind)
+            yield from make('extract_half',why,bind)
+            if facts.get('preopt_mul_operands_not_path_proof',{}).get('variable',0)>0:
+                yield from make('booth_mul',why,bind)
+        elif not structural:
+            yield from make('defer_gpl_resize',why+'GPL resizing increased area.',bind)
+    # A retained and observed setup improvement, with remaining slack deficit.
+    if run in retained and facts.get('logic_ns',0)>0:
+        why='Setup improved on this retained run but still fails. Preserve previous edits. '
+        bind={'run':run,'proof':context['proof']['hashes']}
+        if facts.get('early_timing_to_cts') is False and facts.get('dp_wns_ns',0)<0:
+            yield from make('pre_cts_setup',why+'Detailed placement also violated setup.',bind)
+        if facts.get('abc_target_ps')==5000 and facts.get('mapped_with') in ('abc_area.script','abc_speed.script'):
+            yield from make('abc_internal_target',why+'The last mapping target was 5000 ps.',bind)

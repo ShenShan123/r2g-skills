@@ -171,6 +171,7 @@ def test_real_serialized_requests_meter_adaptation_and_no_experience_fallback(ep
     from test_repair_turns import OK,_Resp,_spent
     p,calls,_=ep;env=manifest(p);(p/'backend').mkdir();(p/'shared').mkdir()
     (p/'shared/manifest.json').write_text(json.dumps({'units_sha256':'eligible-source-digest'}))
+    (p/'registration.json').write_text('{}')
     Path(os.environ['R2G_BUDGET_FILE']).write_text(json.dumps(D.episode_budget()))
     monkeypatch.setattr(T,'recover_execution',lambda *a:None)
     monkeypatch.setattr(H,'observation',lambda p:{'drc':18})

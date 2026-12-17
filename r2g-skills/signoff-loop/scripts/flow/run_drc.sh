@@ -43,6 +43,23 @@ fi
 # Auto-detect ORFS + tools (honors ORFS_ROOT / *_EXE env overrides)
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/_env.sh"
+# Checker-only upgrade: never alter the streamout/physical implementation tool.
+# The experiment must bind this complete pin file in its external hash manifest.
+if [[ -n "${R2G_DRC_CHECKER_PIN_FILE:-}" ]]; then
+  _r2g_drc_pinned_command=$(python3 - "$R2G_DRC_CHECKER_PIN_FILE" <<'PYCHECKER'
+import hashlib, json, os, pathlib, sys
+p = pathlib.Path(sys.argv[1]); manifest = json.loads(p.read_text())
+command = manifest['command']; files = manifest['files']
+if command not in files or not os.access(command, os.X_OK):
+    raise SystemExit('DRC pin lacks executable digest')
+for path, expected in files.items():
+    if hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest() != expected:
+        raise SystemExit('DRC checker pin changed: ' + path)
+print(command)
+PYCHECKER
+  ) || { echo "ERROR: DRC checker dependency pin invalid" >&2; exit 76; }
+  export KLAYOUT_CMD="$_r2g_drc_pinned_command"
+fi
 # Bounded process-group checker supervisor (RMD2-P0-01)
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/_bounded_run.sh"
@@ -309,8 +326,16 @@ fi
 # Never derive a count from a timed-out/killed run — KLayout writes the report
 # database at the END, but a kill racing that write could leave partial XML
 # that would read as a too-low count (the no-count path classifies honestly).
-if [[ -f "$LYRDB" && $DRC_STATUS -ne 124 && $DRC_STATUS -ne 137 ]]; then
-  grep -c "<value>" "$LYRDB" > "$OUT_DIR/6_drc_count.rpt" 2>/dev/null || true
+if [[ -f "$LYRDB" && $DRC_STATUS -eq 0 ]]; then
+  # A zero subprocess exit alone is insufficient: require a complete database.
+  # Count violations (<item>), not the several geometry/value fields of each.
+  python3 - "$LYRDB" "$OUT_DIR/6_drc_count.rpt" <<'PYDRCCOUNT' || true
+import pathlib, sys, xml.etree.ElementTree as ET
+root = ET.parse(sys.argv[1]).getroot()
+if root.tag != 'report-database' or root.find('items') is None:
+    raise SystemExit('Invalid DRC database schema')
+pathlib.Path(sys.argv[2]).write_text(str(len(root.findall('./items/item'))) + '\n')
+PYDRCCOUNT
 fi
 
 GDS_SHA_POST="$(sha256sum "$DRC_GDS" 2>/dev/null | cut -d' ' -f1 || true)"
@@ -373,30 +398,20 @@ else
   fi
   REASON="no_count_report"
   STATUS="failed"
-  # If we saw a `*.lydrc:NN` reference, treat as stuck regardless of how the
-  # process exited — observed exit codes for this pattern have included 124
-  # (timeout), 137 (SIGKILL), 2 (make-target failed), and others when klayout
-  # got SIGTERM'd or aborted mid-rule. The stuck_at_rule is the load-bearing
-  # signal; exit code is unreliable across kill mechanisms.
-  if [[ -n "$STUCK_RULE" ]]; then
-    STATUS="stuck"
-    REASON="klayout_polygon_op_no_progress"
-    if [[ $DRC_STATUS -eq 124 || $DRC_STATUS -eq 137 ]]; then
-      echo "DRC STUCK on $STUCK_RULE after ${DRC_TIMEOUT}s — see references/failure-patterns.md"
-    elif [[ $KILLED_KEYWORD -eq 1 ]]; then
-      echo "DRC STUCK on $STUCK_RULE (klayout killed externally, exit=$DRC_STATUS) — see references/failure-patterns.md"
-    else
-      echo "DRC STUCK on $STUCK_RULE (no count report, exit=$DRC_STATUS) — see references/failure-patterns.md"
-    fi
-    echo "HINT: retry with DRC_BEOL_ONLY=1 to skip the FEOL checks (standard cells are library-verified) — see references/failure-patterns.md"
+  # A source location is context, not evidence of a polygon deadlock. Preserve
+  # timeout versus checker error without recommending a reduced rule deck.
+  if [[ $DRC_STATUS -eq 124 || $DRC_STATUS -eq 137 ]]; then
+    STATUS="timeout"
+    REASON="drc_timeout"
+    echo "DRC timed out; last logged rule=$STUCK_RULE (not proof of deadlock)"
+  elif [[ -n "$STUCK_RULE" ]]; then
+    STATUS="failed"
+    REASON="checker_error_at_rule"
+    echo "DRC checker error; last logged rule=$STUCK_RULE, exit=$DRC_STATUS"
     # No pattern pkill here: r2g_bounded_run already reaped this checker's whole
     # session and verified no member survived. The old UID-wide
     # `pkill -9 -f "klayout.*${FLOW_VARIANT}.*6_drc"` also killed OTHER sessions'
     # DRCs whose variant contained ours (CORRECTIONS #16).
-  elif [[ $DRC_STATUS -eq 124 || $DRC_STATUS -eq 137 ]]; then
-    STATUS="timeout"
-    REASON="drc_timeout"
-    echo "DRC timed out after ${DRC_TIMEOUT}s with no log progress recorded"
   elif [[ $KILLED_KEYWORD -eq 1 ]]; then
     echo "DRC killed externally (exit=$DRC_STATUS) but no lydrc rule recorded"
   else
@@ -413,7 +428,7 @@ result = {
     "drc_mode": drc_mode,
 }
 if rule:
-    result["stuck_at_rule"] = rule
+    result["last_logged_rule"] = rule
 with open(out, "w") as f:
     json.dump(result, f, indent=2)
     f.write("\n")
@@ -456,6 +471,11 @@ d.update(checker="klayout_direct",
          gds_bytes=gds_bytes,
          peak_rss_kb=int(peak_rss_kb or 0) or None,
          wall_s=max(0, int(time.time()) - int(started_epoch)))
+if os.environ.get('R2G_DRC_CHECKER_PIN_FILE'):
+    import hashlib
+    pin = os.environ['R2G_DRC_CHECKER_PIN_FILE']
+    d['checker_pin_file'] = pin
+    d['checker_pin_sha256'] = hashlib.sha256(open(pin, 'rb').read()).hexdigest()
 with open(path, "w") as f:
     json.dump(d, f, indent=2)
     f.write("\n")

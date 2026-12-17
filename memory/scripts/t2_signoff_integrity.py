@@ -33,7 +33,10 @@ def fingerprint(project,env):
     records['runs']=[p.name for p in runs]
     # Purpose (repair vs terminal) does not change physical validity. Overrides
     # which CAN alter checks must not inherit a prior result.
-    records['check_options']={k:str(v) for k,v in env.items() if k.startswith(('DRC_','LVS_','RCX_','R2G_LVS_'))}
+    records['check_options']={k:str(v) for k,v in env.items() if k.startswith(('DRC_','LVS_','RCX_','R2G_DRC_','R2G_LVS_'))}
+    drc_pin=env.get('R2G_DRC_CHECKER_PIN_FILE')
+    if drc_pin:
+        records['drc_checker_pin_sha256']=sha(drc_pin)
     records['checker_tools']={k:{'path':str(env[k]),'sha256':sha(env[k]) if Path(env[k]).is_file() else None}
         for k in ('KLAYOUT_CMD','R2G_LVS_KLAYOUT_CMD','OPENROAD_EXE','NETGEN_EXE','MAGIC_EXE') if env.get(k)}
     return hashlib.sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()

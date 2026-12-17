@@ -1,0 +1,406 @@
+"""Run the gated native selector and present at most one additional engineering option."""
+from hashlib import sha256
+import json
+from pathlib import Path
+
+from engineer_memory import EngineerMemory, apply_bound_edit
+from engineer_options import candidates, key, select_next
+from t2_agent_dispatch import IntegrityStop
+from t2_agent_tools import valid_overrides
+from t2_tehm_agent_memory import digest
+import short_card_progress
+import t2a_envelope as envelope
+
+
+class ShortCard(EngineerMemory):
+    parameterized_reference = True
+    reference_progress_policy = short_card_progress
+
+    def __init__(self, base, adder_evidence):
+        super().__init__(base)
+        self.adder_evidence = adder_evidence
+        self.reference_friction = {}
+        self.declined = set()
+        self.area_trials = []
+        self.retained_runs = set()
+        self.kept_steps = {}
+        self.advice_shown = set()
+        self.advisory = None
+        self.bypasses = {}
+        self.native_reference = False
+
+        self.path_family = None
+        self.path_trials = {}
+        self.abstain = False
+
+    def bind_repair_context(self,context,verdict):
+        self.base.bind_repair_context(context,verdict)
+        self.offer = self.advisory = self.request_receipt = None
+        self.cached = self.selection = self.forced = None
+        self.native_reference = self.abstain = False
+        family=((context or {}).get('path') or {}).get('family')
+        if not family or family==self.path_family:
+            return
+        if self.path_family:
+            self.event('engineering_path_reassessed',{'from':self.path_family,
+                       'to':family,'run':verdict['judged_run']})
+            self.path_trials[self.path_family]=(self.reference_attempted,self.advice_shown,self.area_trials)
+            self.reference_attempted,self.advice_shown,self.area_trials=self.path_trials.get(family,(set(),set(),[]))
+        self.path_family=family
+
+    def diagnose(self, apply=None):
+        plan = super().diagnose(apply)
+        if not plan or apply is not None:
+            return plan
+        remaining = []
+        for candidate in plan.get('strategies') or []:
+            move = key(candidate.get('rerun_from'),candidate.get('config_edits') or {})
+            if move in self.reference_attempted:
+                self.event('engineering_repeat_withdrawn', {'id':candidate['id']})
+                continue
+            remaining.append(candidate)
+        return {**plan,'strategies':remaining}
+
+    def presentation_key(self, move):
+        # Local to this episode and measured state, independent of design names.
+        proof=(getattr(self.base,'repair_context',None) or {}).get('proof')
+        cfg=(self.base.project/'constraints/config.mk').read_text()
+        return digest([self.last['judged_run'],proof,cfg,move])
+
+    def presentations(self, options):
+        """Only control what is suggested. Never change native authority."""
+        declined=getattr(self,'declined',set())
+        friction=getattr(self,'reference_friction',{})
+        for option in options:
+            args=option.get('proposed_operation',{}).get('arguments')
+            if args and (declined or friction):
+                identity=self.presentation_key(key(args['rerun_from'],args['set']))
+                if identity in declined:
+                    continue
+                count=friction.get(identity,0)
+                if count:
+                    option={**option,'_preflight_count':count}
+            yield option
+
+    def decline_reference(self, tool_id, sequence):
+        if not self.has_reference_tool(tool_id):
+            raise IntegrityStop('No live reference to decline')
+        self.declined.add(self.offer['state_key'])
+        self.event('engineering_reference_declined',{'tool_id':tool_id,'sequence':sequence,
+            'skill':self.offer['card']['id'],'effect':'UNKNOWN','write_back':False})
+        self.offer=None
+
+    def next_option(self, *, record=False):
+        if self.no_memory() or self.base.procedure_route_blocked():
+            return None
+        options = list(candidates(self.base.project, self.manifest, self.last, history=self.adder_evidence))
+        from trial_phases import compensation,structure_seed
+        alternatives = [compensation(self.base.project,self.manifest,self.last,options,x)
+                        for x in self.area_trials]
+        from engineer_trials import trials
+        combos=[(a,x['trial_phases']) for a,x in zip(alternatives,self.area_trials) if a]
+        # Keep the compensation pool separate: the top raw GPL score must
+        # not crowd out an unrelated, evidence-backed fallback.
+        placement_options=[a for a,_ in combos]
+        # Geometry failures may require new synthesis even when no GPL
+        # compensation is valid. Do not grant placement actions from a seed.
+        for a,x in zip(alternatives,self.area_trials):
+            if a is None:
+                seed=structure_seed(self.base.project,self.manifest,self.last,options,x)
+                if seed:
+                    combos.append((seed,x['trial_phases']))
+        # Recheck both the new run and prior ownership on each lookup, including
+        # the lookup immediately before an offered action would be executed.
+        from continuity import rebound
+        link=rebound(self.base.project,self.last,self.kept_steps)
+        retained=self.retained_runs.copy()
+        if link:
+            retained.add(link['run'])
+            if record:
+                self.event('engineering_progress_revalidated',link)
+        trial_options=list(trials(self.base.project,self.manifest,getattr(self.base,'repair_context',None),
+                                  combos,retained))
+        trial_options.extend(placement_options)
+        if link:
+            for opt in trial_options:
+                opt['_binding']={**opt['_binding'],'recovery':link}
+        untried=[o for o in trial_options if key(o['proposed_operation']['arguments']['rerun_from'],
+              o['proposed_operation']['arguments']['set']) not in self.reference_attempted]
+        # Form related options before filtering. A declined parent must
+        # not suppress different compensations or public repair operations.
+        offered=list(self.presentations(options))
+        untried=list(self.presentations(untried))
+        def log(rows):
+            setup=(getattr(self.base,'repair_context',None) or {}).get('setup')
+            self.abstain=bool(options or setup) and not any(r['evidence_backed'] for r in rows)
+            if self.abstain and not untried:
+                self.event('engineering_skill_abstained',{'run':self.last['judged_run'],
+                    'reason':'no_supported_gain' if rows else ('already_attempted_or_shown' if options else 'no_applicable_reference')})
+            self.event('engineering_skill_ranking', {'run':self.last['judged_run'], 'candidates':rows})
+        selected=select_next(offered,self.reference_attempted,self.advice_shown,log=log if record else None)
+        from trial_selection import choose,describe
+        choice,ranking=choose(untried,selected,getattr(self.base,'repair_context',None))
+        if record and ranking:
+            self.event('engineering_trial_ranking',{'run':self.last['judged_run'],
+                'candidates':ranking,'selected':choice['id'] if choice else None,
+                'gain':'UNKNOWN','automatic_execution':False})
+        if choice is None:
+            if ranking:
+                self.abstain=True
+                if record:
+                    resize=[r for r in ranking if r['target']=='resize']
+                    reason=('insufficient_area_compensation' if any(r.get('area') for r in resize)
+                            else 'unknown_area_support' if resize else 'no_supported_gain')
+                    self.event('engineering_skill_abstained',{'run':self.last['judged_run'],
+                               'reason':reason,'route':'no_experience_online'})
+            return None
+        self.abstain=False
+        if record and choice.get('test_only'):
+            self.event('engineering_trial_reference',{'run':self.last['judged_run'],
+                'eligible':[o['id'] for o in untried],'selected':choice['id'],
+                'gain':'UNKNOWN','automatic_execution':False})
+        return describe(choice)
+
+    def no_memory(self):
+        ctx = getattr(self.base, 'repair_context', None)
+        return (self.base.experience_disabled or (self.selection and self.selection.mode=='NO_MEMORY')
+                or (ctx is not None and not ctx['proof'].get('run')))
+
+    def record_bypass(self, row, result):
+        """Record what the agent passed over, without grading an untested action."""
+        skill = self.offer['card']['id']
+        self.bypasses[skill] = self.bypasses.get(skill,0)+1
+        self.event('engineering_skill_bypass',{'sequence':row.get('sequence'),
+            'skill':skill,'count':self.bypasses[skill],'other_action':result.get('status')})
+
+    def native_action(self):
+        self.base.route_state = None
+        self.base.local_selection = None
+        if self.no_memory():
+            return None
+        return super().native_action()
+
+    def native_outcome(self, action, result):
+        self.base.native_outcome(action, result)
+        if result.get('flow_launched'):
+            self.reference_attempted.add(key(action['rerun_from'], action['config_edits']))
+
+    def binding(self, option):
+        project = self.base.project
+        config = (project/'constraints/config.mk').read_text()
+        from repair_context import capture
+        return digest([self.last['judged_run'], config, self.manifest, option,
+                       capture(project,self.last)['proof']])
+
+    def agent_context(self, observation, gateway):
+        self.offer = None
+        self.advisory = None
+        self.native_reference = False
+        if self.base.route_state is None and not self.no_memory():
+            self.base.route_knowledge(json.dumps(observation,sort_keys=True),self.base.current_situation())
+        self.abstain=False
+        option = self.next_option(record=True)
+        context = ''
+        rendered = b''
+        if option:
+            args = option.get('proposed_operation', {}).get('arguments')
+            card = {k: v for k, v in option.items() if k not in ('proposed_operation', 'run_tag','advisory_move','_rank','_binding','_preflight_count')}
+            if args:
+                token = self.binding(option)
+                ident = 'engineer-reference@' + token[:16]
+                move=key(args['rerun_from'],args['set'])
+                self.offer = {'tool_id': ident, 'token': token, 'card': option,
+                              'identity': move, 'state_key': self.presentation_key(move)}
+                card.update(tool_id=ident, source='engineer_experience', **{
+                    k: args[k] for k in ('set', 'unset', 'rerun_from')})
+                if option['id'] == 'sky130hd_adder_mapping':
+                    card['historical_outcomes'] = self.adder_evidence
+                observation['available_repair_actions'].append(card)
+                rendered = json.dumps(card,sort_keys=True,separators=(',',':')).encode()
+            else:
+                context = json.dumps(card,sort_keys=True,separators=(',',':'))
+                rendered = context.encode()
+                self.advice_shown.add(option['id'])
+                self.advisory = option['id']
+        elif self.abstain:
+            self.base.guidance_active=False
+        elif not self.no_memory() and not self.base.procedure_route_blocked():
+            # A single native reference may fill an empty engineering slot.
+            # Never echo an unsuccessful engineering edit through this fallback.
+            context = self.base.agent_context(observation,gateway)
+            if context:
+                doc = json.loads(context)
+                blocks = doc.get('selected_evidence') or []
+                repeats = any(key(example['rerun_from'],example['after']) in self.reference_attempted
+                              for b in blocks for example in b.get('examples',[]))
+                if (len(blocks)==1 and not repeats and len(context.encode())<=1600 and
+                        (blocks[0].get('examples') or not self.reference_attempted)):
+                    self.native_reference = True
+                    return context
+                self.base.guidance_active=False
+                self.event('native_reference_not_rendered',{'reason':'single_card_budget'})
+        self.request_receipt = {
+            'selected_skill': option['id'] if option else None,
+            'tool_id': self.offer['tool_id'] if self.offer else None,
+            'route': 'experience_assisted_online' if option else 'no_experience_online',
+            'judged_run': self.last.get('judged_run'),
+            'context_sha256': sha256(rendered).hexdigest(), 'context_bytes': len(rendered),
+            'automatic_execution': False, 'write_back': False}
+        self.event('engineering_skill_route', self.request_receipt)
+        return context
+
+    def consume(self, messages, prefix):
+        if self.native_reference:
+            return self.base.consume(messages, prefix)
+        observation, _, advice = messages[-1]['content'].partition('\nSelected historical memory:\n')
+        data = json.loads(observation.removeprefix('Current evidence:\n'))
+        offered = [c for c in data['available_repair_actions'] if c.get('source') == 'engineer_experience']
+        if len(offered) > 1 or (offered and advice):
+            raise IntegrityStop('More than one engineering option in a request')
+        rendered = json.dumps(offered[0], sort_keys=True, separators=(',',':')) if offered else advice
+        if sha256(rendered.encode()).hexdigest() != self.request_receipt['context_sha256']:
+            raise IntegrityStop('Engineering option changed during rendering')
+        super().consume(messages, prefix)
+
+    def matches_offer(self, decision):
+        if not self.offer or decision['operation'] != 'repair':
+            return False
+        args = decision['arguments']
+        return (not args.get('unset') and
+                key(args['rerun_from'], args.get('set', {})) == self.offer['identity'])
+
+    def uses_offer(self, decision):
+        if not self.offer or decision.get('operation')!='repair':
+            return False
+        args=decision['arguments']
+        expected=self.offer['card']['proposed_operation']['arguments']
+        return (args.get('rerun_from')==expected['rerun_from'] and all(
+            k in args.get('set',{}) and str(args['set'][k])==str(v)
+            for k,v in expected['set'].items()))
+
+    def apply_reference_tool(self, tool_id, overrides=None, turn=None):
+        if not self.has_reference_tool(tool_id):
+            raise IntegrityStop('Reference tool was not offered')
+        if json.loads(Path(self.base.env['R2G_TASK_MANIFEST']).read_bytes())!=self.manifest:
+            raise IntegrityStop('Task contract changed before execution')
+        current = self.next_option()
+        if not current or self.binding(current) != self.offer['token']:
+            raise IntegrityStop('Reference evidence changed before execution')
+        if overrides is None:
+            return apply_bound_edit(self.base.H,self.base.project,self.base.env,self.manifest,current)
+        # Only an explicitly referenced current offer inherits parameters.
+        # Apply the merged variant as a fresh agent proposal, never as a
+        # verified local action. The host owns turn accounting and restart.
+        if not turn:
+            return None,'not_a_repair_turn'
+        if not valid_overrides(overrides):
+            return None,'invalid_reference_overrides'
+        template=current['proposed_operation']['arguments']
+        project=self.base.project
+        path=project/'constraints/config.mk'
+        before=envelope.effective_config(path.read_text())
+        edit={**template['set'],**{k:str(v) for k,v in overrides.items()}}
+        if template.get('unset') or not set(edit)<=set(self.base.H.executable_knobs(self.manifest)):
+            return None,'unauthorized_reference_edit'
+        if not any(before.get(k)!=edit[k] for k in template['set']):
+            return None,'reference_cancelled_use_independent_repair'
+        expected={**before,**edit}
+        check=envelope.check_config(self.manifest,expected,project=project,env=self.base.env)
+        if not check['ok']:
+            return None,{'reason':'reference_contract','violations':check['violations']}
+        payload=json.dumps({**template,'set':edit,'rationale':'agent-adapted reference '+tool_id})
+        stage,applied=self.base.H.apply_llm(project,payload,turn=turn,manifest=self.manifest)
+        if stage is not None and envelope.effective_config(path.read_text())!=expected:
+            raise IntegrityStop('Adapted action produced unexpected config')
+        return stage,applied
+
+    def note_preflight(self,row,result):
+        """A rejected proposal provides no evidence of efficacy or harm."""
+        if not self.offer or result.get('status') not in ('REJECTED_PROPOSAL','CONSTRAINT_REJECTION'):
+            return
+        decision=row.get('decision') or {}
+        args=decision.get('arguments') or {}
+        required=self.offer['card']['proposed_operation']['arguments']
+        missing=[]
+        if decision.get('operation')=='repair':
+            # Associate incomplete manual edits only if the overlapping
+            # parameters agree and adding the missing ones resolves the
+            # constraint in a dry check. Never modify the actual proposal.
+            edits=args.get('set') or {}
+            shared=set(edits)&set(required['set'])
+            missing=sorted(set(required['set'])-shared)
+            if (not shared or not missing or args.get('unset') or
+                    args.get('rerun_from')!=required['rerun_from'] or
+                    any(str(edits[k])!=required['set'][k] for k in shared)):
+                return
+            project=self.base.project
+            cfg=envelope.effective_config((project/'constraints/config.mk').read_text())
+            proposed={**cfg,**{k:str(v) for k,v in edits.items()}}
+            def valid(config):
+                return envelope.check_config(self.manifest,config,project=project,env=self.base.env)['ok']
+            if valid(proposed) or not valid({**proposed,**required['set']}):
+                return
+        elif not (decision.get('operation')=='tool' and self.has_reference_tool(args.get('tool_id'))):
+            return
+        ident=self.offer['state_key']
+        self.reference_friction[ident]=self.reference_friction.get(ident,0)+1
+        self.event('engineering_reference_preflight',{'sequence':row.get('sequence'),
+            'skill':self.offer['card']['id'],'effect':'UNKNOWN','missing':missing,
+            'flow_launched':False,'count':self.reference_friction[ident],'write_back':False})
+
+    def observe_decision(self, row):
+        if self.native_reference:
+            self.base.observe_decision(row)
+        result = row.get('execution') or {}
+        if not result.get('flow_launched'):
+            self.note_preflight(row,result)
+            return
+        obs=result.get('attempt_observation') or {}
+        if (not result.get('rolled_back') and (result.get('partial_continuation') or {}).get('retained')
+                and obs.get('status')=='MEASURED_SIGNOFF' and obs.get('run')
+                and obs['run']==(result.get('verdict') or {}).get('judged_run')):
+            if (result['partial_continuation'].get('setup_advanced',True)
+                    and 'A6_setup' in obs.get('failed_checks',[])):
+                self.retained_runs.add(obs['run'])
+                self.kept_steps[obs['run']]=result
+        if result.get('rolled_back') and result.get('trial_phases'):
+            self.area_trials.append(result)
+        applied = result.get('applied') or {}
+        decision = row.get('decision') or {}
+        args = decision.get('arguments') or {}
+        associated={'cts_setup_resizer':{'SETUP_SLACK_MARGIN','TNS_END_PERCENT'},
+                    'abc_speed_mapping':{'ABC_AREA'}}
+        if self.advisory in associated:
+            changed = applied.get('set') or applied.get('config_edits') or {}
+            overlap = sorted(set(changed) & associated[self.advisory])
+            if overlap:
+                self.event('advisory_action_overlap', {'sequence':row.get('sequence'),
+                    'skill':self.advisory,'knobs':overlap,'causal_use':'UNKNOWN',
+                    'rolled_back':result.get('rolled_back')})
+        if self.offer:
+            selected = decision.get('operation')=='tool' and self.has_reference_tool(args.get('tool_id'))
+            exact = decision.get('operation')=='repair' and self.matches_offer(decision)
+            adapted = (selected and bool(args.get('overrides'))) or (self.uses_offer(decision) and not exact)
+            if selected or exact or adapted:
+                # A changed parameter is evidence about the variant only.
+                template=self.offer['card']['proposed_operation']['arguments']['set']
+                changes=args.get('overrides',{}) if selected else {}
+                if all(str(changes.get(k,v))==str(v) for k,v in template.items()):
+                    self.reference_attempted.add(self.offer['identity'])
+                self.event('engineering_skill_execution',{
+                    'tool_id':self.offer['tool_id'],'skill':self.offer['card']['id'],
+                    'agent_selected':selected,'agent_proposed':not selected,'adapted':adapted,
+                    'flow_launched':True,'action':applied,'rolled_back':result['rolled_back'],
+                    'strict_accepted':bool((result.get('verdict') or {}).get('accepted')),
+                    'partial_retained':bool((result.get('partial_continuation') or {}).get('retained')),
+                    'status':result['status'],'extra_online_requests':0,'write_back':False})
+            else:
+                self.record_bypass(row, result)
+        if decision.get('operation')=='repair' and args.get('set') and not args.get('unset'):
+            self.reference_attempted.add(key(args['rerun_from'],args['set']))
+        if applied.get('rerun_from') and applied.get('set'):
+            # A manual edit is also a trial. A later lookup must not suggest
+            # the same completed move after its rollback.
+            self.reference_attempted.add(key(applied['rerun_from'],applied['set']))
+        if result.get('rerun_from') and applied.get('config_edits'):
+            self.reference_attempted.add(key(result['rerun_from'],applied['config_edits']))

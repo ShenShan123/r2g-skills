@@ -11,12 +11,13 @@ import time
 import sys
 
 import t2a_envelope as E
+from t2_agent_verdict import task_failure
 
 
 def begin(H,project,sequence,component,content):
     sys.path.insert(0,str(H.SKILL/'knowledge'))
     import situation
-    check,vclass,count=H._task_failure(project)
+    check,vclass,count=task_failure(H,project)
     runs=sorted((project/'backend').glob('RUN_*'))
     config=E.effective_config((project/'constraints/config.mk').read_text())
     path=project/'reports/drc.json'
@@ -52,6 +53,11 @@ def finish(project,entry,result,stage,component):
          'rolled_back':result['rolled_back'],'flow_rc':result.get('flow_rc'),
          'acceptance_result':verdict,'comparison':result.get('comparison'),
          'usage':result.get('usage'),'evidence_admission':'NOT_ASSERTED'}
+    if 'attempt_observation' in result:
+        raw.update(attempt_observation=result['attempt_observation'],attempt_evidence=result.get('attempt_evidence'))
+        if result.get('step_assessment'):
+            from t2_attempt_feedback import history_row
+            raw['step_feedback'] = history_row({'sequence':entry['iter'], 'execution':result})['execution']
     log=project/'reports/fix_log.jsonl'
     line=json.dumps(raw,sort_keys=True)
     with log.open('a') as f:f.write(line+'\n')

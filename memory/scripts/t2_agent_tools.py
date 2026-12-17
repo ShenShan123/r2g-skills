@@ -7,6 +7,7 @@ its separate eligibility policy and never enters the public catalogue here.
 from __future__ import annotations
 import hashlib
 import json
+import math
 from pathlib import Path
 import resource
 import subprocess
@@ -15,9 +16,24 @@ import time
 
 import t2a_runtime as T
 import t2a_envelope as E
+from t2_agent_verdict import task_failure
 from t2_agent_dispatch import IntegrityStop
 
 MEMORY_SOURCES={'tehm_rule','tehm_compose','recipe'}
+
+
+def valid_overrides(changes):
+    """Flat, explicit setting changes only. The manifest validates their meanings."""
+    if not isinstance(changes,dict) or not changes:
+        return False
+    for knob,value in changes.items():
+        if not isinstance(knob,str) or not knob or type(value) not in (str,int,float):
+            return False
+        if isinstance(value,float) and not math.isfinite(value):
+            return False
+        if isinstance(value,str) and (not value.isprintable() or value.strip()!=value):
+            return False
+    return True
 
 
 def public_env(env):
@@ -57,7 +73,7 @@ class PublicTools:
         return plan
 
     def discover(self):
-        check,_,_=self.H._task_failure(self.project)
+        check,_,_=task_failure(self.H,self.project)
         check='route' if check=='orfs_stage' else check
         self.offered={};self.check=check
         self.config_sha=hashlib.sha256((self.project/'constraints/config.mk').read_bytes()).hexdigest()
@@ -65,13 +81,14 @@ class PublicTools:
         plan=self._query(check)
         # The native producer has already applied the common knob/task gates.
         # Only immutable-input, config-edit repair actions fit this host tool.
-        from candidate_contract import contract_errors
+        from candidate_contract import contract_errors, explicit_lifecycle_blocked
         for c in plan.get('strategies') or []:
             if c.get('source') in MEMORY_SOURCES:raise IntegrityStop('Memory leaked into public tool listing')
             if not c.get('auto_apply') or c.get('rerun_from') not in ('synth','floorplan','place','cts','route'):
                 continue
             if c.get('sdc_edits') or c.get('env_edits'):continue
             if contract_errors(c):raise IntegrityStop('Invalid public candidate: '+str(c.get('id')))
+            if explicit_lifecycle_blocked(plan,c):continue
             key=hashlib.sha256(json.dumps([check,self.config_sha,c],sort_keys=True).encode()).hexdigest()
             ident=c['id']+'@'+key[:12]
             if ident not in self.used:self.offered[ident]=c

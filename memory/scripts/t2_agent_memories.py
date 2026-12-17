@@ -22,10 +22,16 @@ import t2a_runtime as T
 import t2a_envelope as E
 from t2_agent_dispatch import IntegrityStop
 from t2_agent_new_methods import NativeMemory
+from t2_agent_verdict import task_failure
+from t2_partial_progress import VERSION as PARTIAL_PROGRESS_VERSION, retained as partial_retained
 from t2_tehm_agent_memory import AgentMemory, digest, verify_request
 
 TM0_POLICY='tehm-adaptive-advice-withdrawal-v1'
 TM0_THREE_WAY_POLICY='tehm-three-way-evidence-gated-v1'
+TM0_FLEXIBLE_POLICY='tehm-flexible-reference-v2'
+TM0_SCOPED_POLICY='tehm-scoped-reference-v3'
+TM0_TARGETED_POLICY='tehm-targeted-reference-v4'
+LOCAL_POLICIES=(TM0_THREE_WAY_POLICY,TM0_FLEXIBLE_POLICY,TM0_SCOPED_POLICY,TM0_TARGETED_POLICY)
 
 
 class Memory:
@@ -35,10 +41,18 @@ class Memory:
         self.experience_disabled=False;self.fallback_reason=None;self.guidance_active=False
         self.local_selection=None
         registration=Path(root)/'registration.json'
-        self.execution_policy=(json.loads(registration.read_text()).get('tehm_consumer_policy',TM0_POLICY)
-                               if registration.exists() else TM0_POLICY)
-        if arm=='TM0' and self.execution_policy not in (TM0_POLICY,TM0_THREE_WAY_POLICY):
+        config=json.loads(registration.read_text()) if registration.exists() else {}
+        self.execution_policy=config.get('tehm_consumer_policy',TM0_POLICY)
+        self.local_execution_enabled=config.get('tehm_local_execution_enabled',True)
+        self.partial_progress_policy=config.get('tehm_partial_progress_policy') if arm=='TM0' else None
+        if type(self.local_execution_enabled) is not bool:
+            raise IntegrityStop('Local execution switch must be an explicit boolean')
+        if arm=='TM0' and self.execution_policy not in (TM0_POLICY,*LOCAL_POLICIES):
             raise IntegrityStop('Unregistered TEHM execution policy')
+        if self.partial_progress_policy is not None and (
+                self.partial_progress_policy!=PARTIAL_PROGRESS_VERSION or not self.require_native_acceptance
+                or not self.local_execution_enabled):
+            raise IntegrityStop('Unregistered partial-progress policy or local execution disabled')
         path=H.SKILL/'knowledge/situation.py'
         spec=importlib.util.spec_from_file_location('agent9_situation',path)
         self.situation=importlib.util.module_from_spec(spec);spec.loader.exec_module(self.situation)
@@ -48,8 +62,14 @@ class Memory:
         elif arm in ('RET','EXPEL','AWM','AMEM'):self.inner=A.PromptMemory(arm,root/'controls')
         else:raise IntegrityStop('Missing memory adapter: '+arm)
 
+    def bind_repair_context(self,context,verdict):
+        self.repair_context=context
+        self.active_verdict=verdict
+        self.local_selection=None
+        self.route_state=None
+
     def current_situation(self):
-        check,vclass,count=self.H._task_failure(self.project)
+        check,vclass,count=task_failure(self.H,self.project)
         return self.situation.from_project(self.project,check,vclass,count)
 
     def agent_context(self,observation,gateway):
@@ -72,6 +92,18 @@ class Memory:
         elif self.arm=='TM0':text,ids=self.adaptive_context(query,sit)
         elif self.arm in ('REME','REASONINGBANK'):text,ids=self.inner.context(query)
         else:text,ids=self.inner.context(query,sit,auxiliary=keywords,max_bytes=None)
+        # Opt-in only in a newly registered, isolated runtime. The native
+        # admission/execution policy above is untouched by this model view.
+        view=json.loads((self.root/'registration.json').read_text()).get('tehm_model_view')
+        if self.arm=='TM0' and view is not None:
+            from t2_memory_short_view import ReferenceTokenizer, render, VERSION
+            if view.get('version')!=VERSION:
+                raise IntegrityStop('Unregistered TEHM model view')
+            tokenizer=ReferenceTokenizer(view['tokenizer_asset'],view['tokenizer_sha256'])
+            text,ids,view_receipt=render(text,ids,sit,tokenizer,view['budget'])
+            self.guidance_active=bool(text)
+            self.short_view_receipt=view_receipt
+            T.event(self.H,self.project,'memory_short_view',view_receipt)
         self.receipt={'arm':self.arm,'selected_ids':ids,'context_sha256':hashlib.sha256(text.encode()).hexdigest(),
             'context_bytes':len(text.encode()),'shared_units_sha256':json.loads((self.root/'shared/manifest.json').read_text())['units_sha256'],
             'write_back':False,'wall_s':time.time()-start,'cpu_s':time.process_time()-cpu}
@@ -80,6 +112,8 @@ class Memory:
                 consumer_policy=self.execution_policy if hasattr(self,'execution_policy') else TM0_POLICY,
                 mode='experience_assisted' if self.guidance_active else 'no_experience',
                 fallback_reason=self.fallback_reason,automatic_execution=False)
+            if hasattr(self,'short_view_receipt'):
+                self.receipt['model_view']=self.short_view_receipt
         T.event(self.H,self.project,'memory_agent_context',self.receipt)
         return text
 
@@ -130,7 +164,11 @@ class Memory:
             # The native index's None query means unrestricted lookup. That is
             # not relevance evidence and must not become advice on an unknown fault.
             strategies=[]
+        from t2_tehm_execution_policy import OBSERVED_TRIAL_SOURCE
         for candidate in strategies:
+            if candidate.get('source') == OBSERVED_TRIAL_SOURCE:
+                # The executable shortlist does not expand the model's advice payload.
+                continue
             decision=decisions.get(candidate['id'],{})
             evidence=decision.get('evidence') or {}
             observed=any(evidence.get(k,0)>0 for k in ('support','harm','partial','ineffective','unconfirmed'))
@@ -250,9 +288,16 @@ class Memory:
     def native_action(self):
         # Historical packages retain advice-only semantics. A new registration
         # is required to opt into procedural execution; no frozen run is changed.
-        if self.arm=='TM0' and getattr(self,'execution_policy',TM0_POLICY)==TM0_THREE_WAY_POLICY:
-            return self.gated_native_action()
-        if self.arm!='RECIPE' or self.native_failures>=2:return None
+        if self.arm=='TM0' and getattr(self,'execution_policy',TM0_POLICY) in LOCAL_POLICIES:
+            action=self.gated_native_action()
+            enabled=getattr(self,'local_execution_enabled',True)
+            T.event(self.H,self.project,'memory_local_eligibility',{
+                'eligible':action is not None,'enabled':enabled,
+                'candidate':action.get('id') if action else None,
+                'model_requests':0,'execution_performed':False,
+                'decision':getattr(self,'last_native_decision',None)})
+            return action if enabled else None
+        if self.arm!='RECIPE' or self.native_failures>=3:return None
         plan=self.diagnose()
         if plan is None:return None
         T.event(self.H,self.project,'native_memory_plan',{'arm':self.arm,'plan':plan,
@@ -280,7 +325,11 @@ class Memory:
 
     @property
     def require_native_acceptance(self):
-        return self.arm=='TM0' and getattr(self,'execution_policy',TM0_POLICY)==TM0_THREE_WAY_POLICY
+        return self.arm=='TM0' and getattr(self,'execution_policy',TM0_POLICY) in LOCAL_POLICIES
+
+    def choose_procedure(self, **kwargs):
+        from t2_tehm_execution_policy import choose
+        return choose(**kwargs)
 
     def gated_native_action(self):
         from t2_tehm_execution_policy import choose, load_evidence, sha
@@ -288,10 +337,19 @@ class Memory:
         if self.experience_disabled:return None
         self.local_selection=None
         sit=self.current_situation()
-        self.route_knowledge(A.stable(self.H.observation(self.project)),sit)
+        obs=self.H.observation(self.project)
+        context=getattr(self,'repair_context',None)
+        if context is not None:
+            from repair_context import capture, enrich
+            if not context['proof'].get('run') or context!=capture(self.project,self.active_verdict):
+                T.event(self.H,self.project,'memory_execution_choice',{
+                    'choice':'no_experience_online','reason':'current_signoff_not_bound','repair_executed':False})
+                return None
+            enrich(obs,context)
+        self.route_knowledge(A.stable(obs),sit)
         if self.procedure_route_blocked():
             T.event(self.H,self.project,'memory_execution_choice',{
-                'policy':TM0_THREE_WAY_POLICY,'choice':'no_experience_online',
+                'policy':self.execution_policy,'choice':'no_experience_online',
                 'reason':'native_router_veto_or_abstention','repair_executed':False})
             return None
         plan=self.diagnose() or {}
@@ -304,9 +362,18 @@ class Memory:
             raise IntegrityStop('Three-way evidence integrity failure: '+str(exc)) from exc
         cfgpath=self.project/'constraints/config.mk'
         cfg=E.effective_config(cfgpath.read_text())
-        decision=choose(plan=plan,situation=sit,cfg=cfg,units=units,index=index,
-                        exclude_families=excluded,used=self.used)
+        from t2_tehm_effective_state import current_execution
+        decision=self.choose_procedure(plan=plan,situation=sit,cfg=cfg,units=units,index=index,
+                        exclude_families=excluded,used=self.used,
+                        effective_execution=current_execution(self.project,cfgpath))
         action=decision['candidate']
+        if action is not None and context:
+            from repair_context import local_block
+            reason=local_block(context,action.get('config_edits') or {})
+            if reason:
+                decision.update(choice='experience_assisted_online', candidate=None,
+                                reason=reason, deferred_candidate=action['id'])
+                action=None
         if action is not None:
             updated=dict(cfg)
             for k,v in action['config_edits'].items():
@@ -323,6 +390,7 @@ class Memory:
         decision.update(evidence_binding=refs,config_sha256=sha(cfgpath),
                         current_target_verification_required=True,repair_executed=False,
                         wall_s=time.time()-start,cpu_s=time.process_time()-cpu)
+        self.last_native_decision=decision
         T.event(self.H,self.project,'memory_execution_choice',decision)
         if action is not None:
             self.local_selection={'action':json.loads(json.dumps(action)),
@@ -331,7 +399,7 @@ class Memory:
         return action
 
     def apply_native(self,action):
-        if self.arm=='TM0' and getattr(self,'execution_policy',TM0_POLICY)==TM0_THREE_WAY_POLICY:
+        if self.arm=='TM0' and getattr(self,'execution_policy',TM0_POLICY) in LOCAL_POLICIES:
             from t2_tehm_execution_policy import sha
             selected=self.local_selection
             if (not selected or selected['action']!=action or
@@ -359,7 +427,7 @@ class Memory:
                 'journal_ref':result.get('journal_ref'),'status':result.get('status'),
                 'rolled_back':result.get('rolled_back'),'model_requests':0,
                 'causal_authority_granted':False,'write_back':False})
-        if result.get('rolled_back') or not (result.get('verdict') or {}).get('accepted'):
+        if result.get('rolled_back') or not ((result.get('verdict') or {}).get('accepted') or partial_retained(result)):
             self.native_failures+=1
             if self.arm=='TM0' and getattr(self,'execution_policy',TM0_POLICY)==TM0_THREE_WAY_POLICY:
                 self.experience_disabled=True;self.guidance_active=False
@@ -378,4 +446,22 @@ def make_memory(H,project,arm,root,env):
     if arm=='ADAMEM':
         from t2_adamem import AdaMemory
         return AdaMemory(H,project,root,env)
+    if arm=='TM0':
+        registration=Path(root)/'registration.json'
+        if registration.exists() and json.loads(registration.read_text()).get('tehm_logic_policy') is not None:
+            from t2_tehm_local_capacity import VERSION
+            config=json.loads(registration.read_text())
+            if config.get('tehm_logic_policy')!=VERSION or config.get('tehm_consumer_policy')!=TM0_TARGETED_POLICY:
+                raise IntegrityStop('Unregistered logic-only memory variant')
+            from t2_tehm_logic_memory import LogicMemory
+            return LogicMemory(H,project,arm,root,env)
+        if registration.exists() and json.loads(registration.read_text()).get('tehm_consumer_policy')==TM0_TARGETED_POLICY:
+            from t2_tehm_targeted_memory import TargetedMemory
+            return TargetedMemory(H,project,arm,root,env)
+        if registration.exists() and json.loads(registration.read_text()).get('tehm_consumer_policy')==TM0_SCOPED_POLICY:
+            from t2_tehm_scoped_memory import ScopedMemory
+            return ScopedMemory(H,project,arm,root,env)
+        if registration.exists() and json.loads(registration.read_text()).get('tehm_consumer_policy')==TM0_FLEXIBLE_POLICY:
+            from t2_tehm_flexible_memory import FlexibleMemory
+            return FlexibleMemory(H,project,arm,root,env)
     return None if arm=='NB' else Memory(H,project,arm,root,env)

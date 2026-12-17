@@ -88,6 +88,8 @@ def signoff_strategies(*, project_dir: Path, check: str, design_id: str | None,
             "activation_id": proposal.activation_id,
             "obligation_coverage": proposal.obligation_coverage,
         }
+        if action_payload.get('witness_binding') is not None:
+            strategy['witness_binding']=action_payload['witness_binding']
         # Current TEHM candidates also expose their synthesized skill payload;
         # retain its executable fields when the proposal binding is structural.
         skill = payload.get("rule") or payload.get("skill") or payload
@@ -186,7 +188,8 @@ def mechanisms(strategy: dict) -> list[str]:
     if strategy.get("memory_trial"):
         tags.append("trial_candidate")
     if strategy.get("witness_selected"):
-        tags.append("value_median")
+        tags.append('observed_joint_witness' if (strategy.get('witness_binding') or {}).get('version')=='observed-joint-v1'
+                    else 'value_median')
     if strategy.get("categorical_selected"):
         tags.append("value_categorical")
     if strategy.get("dropped_knobs"):

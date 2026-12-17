@@ -222,7 +222,8 @@ def test_task_contract_can_refuse_local_reuse_without_blocking_the_agent(tmp_pat
     manifest['allowlist']['CORE_UTILIZATION']['min'] = 18
     (tmp_path / 'manifest.json').write_text(json.dumps(manifest))
     assert m.native_action() is None and not m.experience_disabled and applied == []
-    assert events[-1][1]['reason'] == 'current_task_contract_rejects_local_action'
+    choices=[data for kind,data in events if kind=='memory_execution_choice']
+    assert choices[-1]['reason'] == 'current_task_contract_rejects_local_action'
 
 
 def test_invalid_candidate_is_technical_not_no_experience(tmp_path, monkeypatch):
@@ -280,6 +281,7 @@ def test_real_ledger_counts_three_fallback_requests_after_one_local_trial(ep, mo
     p, calls, _ = ep; env = manifest(p)
     (p / 'backend').mkdir(); (p / 'shared').mkdir()
     (p / 'shared/manifest.json').write_text(json.dumps({'units_sha256': 'same-history'}))
+    (p / 'registration.json').write_text('{}')
     Path(os.environ['R2G_BUDGET_FILE']).write_text(json.dumps(D.episode_budget()))
     monkeypatch.setattr(T, 'recover_execution', lambda *a: None)
     monkeypatch.setattr(H, 'observation', lambda p: {'drc': 18})

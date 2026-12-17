@@ -325,7 +325,7 @@ def seal_runtime(root,fold,nb,registry,hid):
     save(fold/'registration.json',reg);B.preflight(fold,'TEST')
 
 
-def dispatch(root,jobs,popen=None,sleep=time.sleep,terminal_policy=None):
+def dispatch(root,jobs,popen=None,sleep=time.sleep,terminal_policy=None,accounting_policy=None):
     """Seven slots; never retry completed/partial episodes. Drain on a technical fault."""
     popen=popen or subprocess.Popen;pending=list(jobs);live={};done=[];reason=None
     while pending or live:
@@ -345,7 +345,9 @@ def dispatch(root,jobs,popen=None,sleep=time.sleep,terminal_policy=None):
             log.close();file=Path(row['root'])/'episodes'/name/'episode.json';e=load(file) if file.exists() else {}
             valid_terminal=(e.get('status') in ('ACCEPTED','NOT_ACCEPTED') or
                             (terminal_policy is not None and terminal_policy(file.parent,e)))
-            if p.returncode or not valid_terminal or not e.get('accounting',{}).get('passed'):
+            accounting_valid=(e.get('accounting',{}).get('passed') or
+                (accounting_policy is not None and accounting_policy(file.parent,e)))
+            if p.returncode or not valid_terminal or not accounting_valid:
                 reason='technical/accounting fault: '+name
             done.append({**row,'status':e.get('status'),'returncode':p.returncode});del live[i]
         save(root/'dispatch-state.json',{'status':'PAUSED_DRAINING' if reason and live else 'PAUSED' if reason else 'RUNNING',

@@ -49,7 +49,8 @@ def label(rec: dict, unit: dict) -> dict:
             "step_effect": rec.get("step_effect"), "new_failures": rec.get("new_failures"),
             "rolled_back": {"status": rb.get("status"), "value": rb.get("value")},
             "binding": {"post": (b.get("post") or {}).get("status"), "pre": (b.get("pre") or {}).get("status")},
-            "edits": {k: str(int(a) if float(a).is_integer() else a) for k, (_, a, _) in moves.items()},
+            "edits": {k: a if isinstance(a,str) else str(int(a) if a.is_integer() else a)
+                      for k, (_, a, _) in moves.items()},
             "cost": {"flows": (1 if rerun else 0) if (post_known or not rerun) else None,
                      "flows_status": "KNOWN" if (post_known or not rerun) else "UNKNOWN"}}
 

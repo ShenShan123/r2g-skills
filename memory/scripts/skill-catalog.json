@@ -1,0 +1,919 @@
+{
+  "schema": "tehm-engineer-skill-catalog-v1",
+  "catalog_revision": 3,
+  "general_skill_platforms": [
+    "sky130hd",
+    "nangate45",
+    "gf180"
+  ],
+  "catalog_date": "2026-12-15",
+  "orfs_reviewed_revision": "0c162cf5f558bdc5c191f2ccb509fb74314330ea",
+  "sources": {
+    "orfs-ibex": {
+      "kind": "upstream_example",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/designs/sky130hd/ibex/config.mk"
+    },
+    "yosys-extract-fa": {
+      "kind": "official_manual",
+      "url": "https://yosyshq.readthedocs.io/projects/yosys/en/0.65/cmd/index_passes_techmap.html#extract-fa-find-and-extract-full-adders"
+    },
+    "orfs-synth": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/synth.tcl"
+    },
+    "orfs-variables": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/variables.yaml"
+    },
+    "orfs-tutorial": {
+      "kind": "official_tutorial",
+      "url": "https://openroad-flow-scripts.readthedocs.io/en/latest/tutorials/FlowTutorial.html"
+    },
+    "orfs-abc": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/synth_preamble.tcl"
+    },
+    "openroad-resizer": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/src/rsz/README.html"
+    },
+    "openroad-global-placement": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/src/gpl/README.html"
+    },
+    "openroad-padding": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/src/dpl/README.html#set-placement-padding"
+    },
+    "openroad-global-routing": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/src/grt/README.html"
+    },
+    "orfs-congestion-attempts": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/issues/3656"
+    },
+    "orfs-pad-congestion": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/issues/3439"
+    },
+    "openroad-pin-placement": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/src/ppl/README.html"
+    },
+    "openlane-pin-pressure": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenLane/issues/1677"
+    },
+    "openroad-pdn": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/src/pdn/README.html"
+    },
+    "orfs-pdn-small-core": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/issues/1839"
+    },
+    "orfs-nangate45-platform": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/platforms/nangate45/config.mk"
+    },
+    "orfs-nangate45-fastroute": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/platforms/nangate45/fastroute.tcl"
+    },
+    "orfs-floorplan-routing-setup": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/floorplan.tcl"
+    },
+    "orfs-gf180-platform": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/platforms/gf180/config.mk"
+    },
+    "orfs-gf180-pdn-9t": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/platforms/gf180/openROAD/pdn/pdn_grid_strategy_9t_6M.cfg"
+    },
+    "orfs-gf180-sram-obs-case": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/issues/4496"
+    },
+    "orfs-gf180-nwell-proposal": {
+      "kind": "upstream_proposal",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/pull/4699"
+    },
+    "rsz-arith": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/openroad/rsz/README.html#optimizing-arithmetic-modules"
+    },
+    "gpl-resize": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/openroad/gpl/README.html"
+    },
+    "tap-area": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/openroad/tap/README.html"
+    },
+    "orfs-early": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/repair_timing_post_place.tcl"
+    },
+    "yosys-map": {
+      "kind": "official_manual",
+      "url": "https://yosyshq.readthedocs.io/projects/yosys/en/v0.65/cmd/index_passes_techmap.html"
+    },
+    "yosys-abc-source": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/YosysHQ/yosys/blob/v0.65/passes/techmap/abc.cc"
+    },
+    "yosys-mcm": {
+      "kind": "community_proposal",
+      "url": "https://yosyshq.discourse.group/t/adding-a-pass-for-multiple-constant-multiplication-mcm/165"
+    },
+    "orfs-wrap": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/synth_wrap_operators.tcl"
+    }
+  },
+  "skills": [
+    {
+      "id": "sky130hd_adder_mapping",
+      "title": "Try logic mapping without the platform adder map",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "observations_required": [
+        "Fresh constrained setup failure and the worst paths show repeated sky130_fd_sc_hd full-adder SUM arcs",
+        "The effective nonempty adder map matches the pinned platform file and the synthesis log confirms full-adder extraction",
+        "The task has a measured standard-cell area reference and explicit area limits"
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "ADDER_MAP_FILE": ""
+        },
+        "rerun_from": "synth",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Confirm the effective map is empty and synthesis skipped the map-specific extraction path",
+        "Measure setup WNS, TNS and violations plus final standard-cell, core and die area against the unchanged task contract",
+        "Pass full final acceptance"
+      ],
+      "risk": "The same WNS improvement can cost too much standard-cell area. Keep the measured area rejection in the evidence considered for this action.",
+      "reference": "If repeated full-adder SUM arcs dominate failing setup paths, consider switching off the platform map. Evaluate area at full signoff.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-ibex",
+        "yosys-extract-fa",
+        "orfs-synth"
+      ],
+      "local_evidence_scope": {
+        "platform": "sky130hd",
+        "clock_period_ns": 5,
+        "kind": "development_trials"
+      },
+      "local_evidence": [
+        {
+          "design": "C02884",
+          "unit_id": "public-adder-remap:C02884:4e0ae2bffa3dff39346d",
+          "outcome": "accepted",
+          "wns_before_ns": -0.163537,
+          "wns_after_ns": 0.558467,
+          "stdcell_area_change_fraction": 0.511118
+        },
+        {
+          "design": "C02105",
+          "unit_id": "public-adder-remap:C02105:8d2dfa851b8fcedce6e5",
+          "outcome": "accepted",
+          "wns_before_ns": -0.250247,
+          "wns_after_ns": 0.518137,
+          "stdcell_area_change_fraction": 0.354392
+        },
+        {
+          "design": "C03510",
+          "unit_id": "public-adder-remap:C03510:c07b53b254a25157d778",
+          "outcome": "area_cap_rejected_and_rolled_back",
+          "wns_before_ns": -0.250379,
+          "wns_after_ns": 0.433042,
+          "stdcell_area_change_fraction": 0.598609,
+          "stdcell_area_cap_fraction": 0.55
+        }
+      ]
+    },
+    {
+      "id": "abc_speed_mapping",
+      "title": "Evaluate speed-oriented ABC mapping",
+      "signature": "setup",
+      "observations_required": [
+        "Fresh constrained setup failure has substantial combinational delay",
+        "The effective synthesis settings use the default area-oriented ABC script and the active flow supports the speed script",
+        "The task permits a synthesis configuration change"
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "ABC_AREA": 0
+        },
+        "rerun_from": "synth",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Confirm the selected ABC script in the synthesis trace",
+        "Check setup, hold, routing and the full acceptance envelope"
+      ],
+      "risk": "The new logic mapping may increase cell area or congestion. A custom synthesis script can change which ABC strategy is used.",
+      "reference": "When area-oriented ABC mapping leaves a combinational setup bottleneck, verify which ABC script actually runs and consider the speed-oriented script.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-abc",
+        "orfs-tutorial"
+      ]
+    },
+    {
+      "id": "cts_setup_resizer",
+      "title": "Repair measured setup violations with the resizer",
+      "signature": "setup",
+      "observations_required": [
+        "Measured setup violations after CTS with propagated clocks and current parasitics",
+        "The effective flow exposes the setup resizer pass and the candidate changes an actionable option",
+        "A compatible Liberty library and the current utilization and area headroom are known"
+      ],
+      "action": {
+        "kind": "tool_procedure",
+        "tool": "OpenROAD",
+        "operation": "repair_timing -setup",
+        "parameters_to_bind": [
+          "failing path group",
+          "allowed setup repair controls",
+          "area and utilization headroom"
+        ],
+        "recheck": "timing"
+      },
+      "verify": [
+        "Re-extract setup WNS, TNS and violating endpoints",
+        "Check hold, DRVs and full final acceptance"
+      ],
+      "risk": "Resizing, buffering and cloning can consume area and routing resources. Repeating the same effective pass can add cost without changing the layout.",
+      "reference": "Use propagated clocks and fresh parasitics to review setup repair after CTS. Choose an allowed resizer control that changes the current path's treatment.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-resizer",
+        "orfs-variables"
+      ]
+    },
+    {
+      "id": "cts_hold_resizer",
+      "title": "Repair measured hold violations while preserving setup",
+      "signature": "hold",
+      "observations_required": [
+        "Fresh constrained hold violations after CTS with propagated clocks",
+        "Current setup slack and cell utilization are measured",
+        "The executor can run hold repair with setup protection"
+      ],
+      "action": {
+        "kind": "tool_procedure",
+        "tool": "OpenROAD",
+        "operation": "repair_timing -hold",
+        "parameters_to_bind": [
+          "hold corner and failing path",
+          "allowed buffer and utilization bounds"
+        ],
+        "recheck": "timing"
+      },
+      "verify": [
+        "Measure hold WNS, TNS and violating endpoints",
+        "Recheck setup, DRVs, routing and full final acceptance"
+      ],
+      "risk": "Delay buffers can reduce setup margin and increase area. The observed result must preserve setup under the task's actual constraints.",
+      "reference": "Review hold repair after setup with propagated clocks. Keep setup protection enabled and remeasure both checks on the resulting layout.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-resizer",
+        "orfs-tutorial"
+      ]
+    },
+    {
+      "id": "resizer_slew_capacitance",
+      "title": "Repair measured slew or capacitance violations",
+      "signature": "drv",
+      "observations_required": [
+        "Current per-net reports distinguish slew from capacitance violations",
+        "Parasitics match the active design stage",
+        "The current stage actually consumes the authorized repair option"
+      ],
+      "action": {
+        "kind": "tool_procedure",
+        "tool": "OpenROAD",
+        "operation": "repair_design",
+        "parameters_to_bind": [
+          "violating net and check type",
+          "effective SLEW_MARGIN or CAP_MARGIN where supported",
+          "utilization headroom"
+        ],
+        "recheck": "timing"
+      },
+      "verify": [
+        "Re-extract slew and capacitance counts",
+        "Recheck setup, hold, area and full final acceptance"
+      ],
+      "risk": "Placement parasitics are an estimate. Extra buffering can create setup or congestion regressions.",
+      "reference": "Check actual slew and capacitance separately. Tune only the relevant margin against current parasitics and verify the routed result.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-resizer",
+        "orfs-variables"
+      ]
+    },
+    {
+      "id": "placement_congestion_relief",
+      "title": "Create placement and routing space for distributed congestion",
+      "signature": "route:GRT-0116",
+      "observations_required": [
+        "Fresh global route error and a congestion report showing distributed cell-density or cell-pin pressure",
+        "Floorplan mode, effective placement density, lower-bound density controls, routing pressure and legal area bounds are known",
+        "Check hotspot localization against pad, macro and routing blockages before binding an action"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {
+            "key": "CORE_UTILIZATION",
+            "unit": "percent",
+            "direction": "decrease",
+            "rerun_from": "floorplan"
+          },
+          {
+            "key": "PLACE_DENSITY",
+            "unit": "fraction",
+            "direction": "decrease",
+            "rerun_from": "place"
+          },
+          {
+            "key": "CELL_PAD_IN_SITES_GLOBAL_PLACEMENT",
+            "unit": "row_sites",
+            "direction": "increase",
+            "rerun_from": "place"
+          }
+        ],
+        "recheck": "route"
+      },
+      "verify": [
+        "Confirm the active option changed",
+        "Compare overflow and hotspot maps, then detailed routing, DRC, timing and full final acceptance"
+      ],
+      "risk": "Public reports include failed density, die and padding attempts. Pin and macro hotspots may require a different remedy. A lower density below the feasible bound can itself stop placement.",
+      "reference": "Locate congestion before choosing floorplan or placement changes. Use effective density and area headroom, then verify that the chosen change actually reaches the placer.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-global-placement",
+        "openroad-padding",
+        "openroad-global-routing",
+        "orfs-variables",
+        "orfs-congestion-attempts",
+        "orfs-pad-congestion"
+      ]
+    },
+    {
+      "id": "pin_slot_pressure",
+      "title": "Fit I/O pins in the permitted boundary slots",
+      "signature": "place:PPL-0024",
+      "observations_required": [
+        "Fresh pin placer report with required pins and available legal slots",
+        "Allowed routing layers, track spacing, edge intervals and reserved regions are known",
+        "Any change to die boundaries or pin constraints is allowed by the task contract"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {
+            "keys": [
+              "DIE_AREA",
+              "CORE_AREA"
+            ],
+            "unit": "micron_coordinates",
+            "direction": "increase_legal_perimeter",
+            "rerun_from": "floorplan"
+          }
+        ],
+        "recheck": "route"
+      },
+      "verify": [
+        "Confirm that every required port has a legal pin slot",
+        "Check area limits, required pin constraints and full final acceptance"
+      ],
+      "risk": "Geometric perimeter alone overcounts slots when fixed pins, spacing rules or excluded intervals consume available tracks.",
+      "reference": "Count usable boundary slots after layer, track and spacing constraints. Expand approved perimeter only when the actual shortage remains.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-pin-placement",
+        "openlane-pin-pressure",
+        "orfs-variables"
+      ]
+    },
+    {
+      "id": "pdn_strap_clearance",
+      "title": "Make room for the failing power-grid straps",
+      "signature": "floorplan:PDN-0185",
+      "observations_required": [
+        "Fresh PDN-0185 report identifies the grid, layer, available width, strap-group width and offset",
+        "The binding distinguishes standard-cell core grid from macro grid and selects the correct axis and track grid",
+        "Area envelope, effective floorplan mode and the applicable PDN rule file are known"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {
+            "key": "CORE_UTILIZATION",
+            "unit": "percent",
+            "direction": "decrease_for_auto_floorplan",
+            "rerun_from": "floorplan"
+          },
+          {
+            "keys": [
+              "DIE_AREA",
+              "CORE_AREA"
+            ],
+            "unit": "micron_coordinates",
+            "direction": "increase_core_clearance",
+            "rerun_from": "floorplan"
+          }
+        ],
+        "recheck": "route"
+      },
+      "verify": [
+        "Verify the specific grid and layer fit after rebuilding the floorplan",
+        "Check power connectivity, full signoff and the area envelope"
+      ],
+      "risk": "A reported utilization reduction was still insufficient. Expanding the core may not change a macro's strap footprint. Changes to strap rules require their own separate binding and verification.",
+      "reference": "Use the failing grid's geometry to compare available span with the strap footprint and offset. For a core grid, consider a permitted floorplan change.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-pdn",
+        "orfs-pdn-small-core",
+        "orfs-variables"
+      ]
+    },
+    {
+      "id": "verified_antenna_repair",
+      "title": "Repair measured process antenna violations",
+      "signature": "drc:antenna",
+      "observations_required": [
+        "A fresh rule deck or antenna checker identifies the affected nets and antenna rules",
+        "Approved routing layers and the active technology's jumper or diode support are verified",
+        "Filler state and the route stage allow antenna repair in the local flow"
+      ],
+      "action": {
+        "kind": "tool_procedure",
+        "tool": "OpenROAD",
+        "operation": "repair_antennas",
+        "parameters_to_bind": [
+          "affected nets",
+          "supported repair mode",
+          "technology diode support",
+          "active reroute stage"
+        ],
+        "recheck": "drc"
+      },
+      "verify": [
+        "Run the antenna checker on the new routed layout",
+        "Recheck full DRC, LVS, timing and area"
+      ],
+      "risk": "A generic DRC code alone does not identify antenna. Some technology antenna-ratio models gain nothing from diode insertion.",
+      "reference": "Require a real antenna violation and mapped nets. Check technology support for diode or jumper repair before trying it and rerunning final DRC.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-global-routing",
+        "orfs-variables"
+      ]
+    },
+    {
+      "id": "nangate45_pdn_standard_cell_grid",
+      "title": "Fit the Nangate45 standard-cell power grid",
+      "signature": "floorplan:PDN-0185",
+      "platform": "nangate45",
+      "observations_required": [
+        "The fresh PDN-0185 names the standard-cell grid and metal4 or metal7; the task uses grid_strategy-M1-M4-M7.tcl",
+        "Measure the failing axis, strap-group width, offset and legal core span in the active design",
+        "Verify that paired explicit CORE_AREA and DIE_AREA are allowed if automatic floorplanning cannot provide sufficient span"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {
+            "keys": [
+              "DIE_AREA",
+              "CORE_AREA"
+            ],
+            "unit": "micron_coordinates",
+            "direction": "increase_core_clearance",
+            "rerun_from": "floorplan"
+          }
+        ],
+        "recheck": "route"
+      },
+      "verify": [
+        "Confirm sufficient realized core geometry on the failing axis and legal PDN generation",
+        "Check VDD/VSS connectivity, area compliance and full final acceptance"
+      ],
+      "risk": "The public Nangate45 example reports that lowering utilization still left the metal4 span insufficient. Its successful explicit rectangles are case-specific.",
+      "reference": "For the Nangate45 standard-cell grid, bind an allowed core/die pair to the measured strap clearance. Recheck area and power connectivity.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-nangate45-platform",
+        "openroad-pdn",
+        "orfs-pdn-small-core",
+        "orfs-variables"
+      ]
+    },
+    {
+      "id": "nangate45_fastroute_layer_capacity",
+      "title": "Verify and adjust effective Nangate45 layer capacity",
+      "signature": "route:GRT-0116",
+      "platform": "nangate45",
+      "observations_required": [
+        "A fresh overflow report identifies the congested layers and capacity shortfall",
+        "The active FASTROUTE_TCL or fallback branch and legal signal and clock layers are known",
+        "The candidate changes the allowance on a reachable layer without assuming tracks already occupied by PDN or macros"
+      ],
+      "action": {
+        "kind": "tool_procedure",
+        "tool": "OpenROAD",
+        "operation": "set_global_routing_layer_adjustment",
+        "parameters_to_bind": [
+          "overloaded routing layer",
+          "observed legal routing capacity",
+          "authorized hook and earliest floorplan consumer"
+        ],
+        "recheck": "route"
+      },
+      "verify": [
+        "Confirm the effective layer adjustment from the new run and compare overflow on the same layers",
+        "Perform detailed routing and verify DRC, timing and full final acceptance"
+      ],
+      "risk": "The default Nangate45 hook sets metal2–metal3 and upper layers separately. When FASTROUTE_TCL is active, editing the fallback ROUTING_LAYER_ADJUSTMENT alone can be a no-op. Excess capacity in the model can shift failures into detailed routing.",
+      "reference": "Check which FastRoute branch actually sets capacity. Match the congested layer and lawful tracks before changing a layer allowance.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-nangate45-platform",
+        "orfs-nangate45-fastroute",
+        "orfs-floorplan-routing-setup",
+        "openroad-global-routing"
+      ]
+    },
+    {
+      "id": "gf180_pdn_track_grid_clearance",
+      "title": "Fit GF180 straps using the active track and metal stack",
+      "signature": "floorplan:PDN-0185",
+      "platform": "gf180",
+      "observations_required": [
+        "Bind the effective TRACK_OPTION, METAL_OPTION, KVALUE, TECH_LEF and PDN_TCL",
+        "The failing grid is the standard-cell block grid from the active platform script, with measured strap width, offset, track alignment and short axis",
+        "Check that the proposed die/core geometry is within the task area bounds"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {
+            "keys": [
+              "DIE_AREA",
+              "CORE_AREA"
+            ],
+            "unit": "micron_coordinates",
+            "direction": "increase_core_clearance",
+            "rerun_from": "floorplan"
+          }
+        ],
+        "recheck": "route"
+      },
+      "verify": [
+        "On the same track and metal stack, confirm that the failing grid and layer can be generated and powered nets are connected",
+        "Check placement legality, routing, full final acceptance and area"
+      ],
+      "risk": "The source describes a platform grid, not a measured repair outcome. The 7t and 9t files differ, and custom or macro grids can have different geometry entirely.",
+      "reference": "Read the actual GF180 PDN script selected by the track option, locate the failing block grid and bind floorplan dimensions to its strap clearance.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-gf180-platform",
+        "orfs-gf180-pdn-9t",
+        "openroad-pdn"
+      ]
+    },
+    {
+      "id": "gf180_sram_obstruction_import",
+      "title": "Restore GF180 SRAM routing obstructions during LEF import",
+      "signature": "lef_import:ODB-0176",
+      "platform": "gf180",
+      "observations_required": [
+        "The fresh import reports ODB-0176 for Nwell and the macro LEF references Nwell before Metal1–Metal3 OBS shapes",
+        "The active GF180 technology LEF lacks the referenced Nwell layer and the OpenDB SRAM master is missing the expected metal obstructions",
+        "Verify the effective stack and macro release. The reported reproduction used ORFS-derived 5LM/9K/9t inputs with a specific generated SRAM LEF"
+      ],
+      "action": {
+        "kind": "tool_procedure",
+        "tool": "OpenROAD",
+        "operation": "Reload with a verified stack-matched technology LEF that defines the missing Nwell masterslice",
+        "parameters_to_bind": [
+          "technology LEF identity",
+          "SRAM LEF identity",
+          "task-approved artifact location",
+          "earliest LEF import stage"
+        ],
+        "recheck": "drc"
+      },
+      "verify": [
+        "Compare imported metal obstruction shapes and macro pin access against the intended stack-matched abstraction",
+        "Confirm that non-pin routes stay outside the obstructions, then run full DRC, LVS and timing with the registered stack"
+      ],
+      "risk": "The public routing A/B is a bounded experiment and used separate downstream checker settings. The upstream change is a proposal as of the catalogue review. Loading incompatible technology collateral can hide or introduce physical errors.",
+      "reference": "When GF180 SRAM import warns that Nwell is undefined, compare the imported metal obstructions against the macro LEF. Use only a verified tech LEF for the same stack.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-gf180-platform",
+        "orfs-gf180-sram-obs-case",
+        "orfs-gf180-nwell-proposal"
+      ]
+    },
+    {
+      "id": "abc_internal_target",
+      "title": "Try a tighter mapping delay without changing the STA clock.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P0",
+      "observations_required": [
+        "Constrained logic path with measured 5000 ps mapping target."
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "ABC_CLOCK_PERIOD_IN_PS": "4500"
+        },
+        "rerun_from": "synth",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Match script hash, ABC command targets and mapped output.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "May grow area or produce the same netlist.",
+      "reference": "Try a tighter mapping delay without changing the STA clock.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-abc",
+        "yosys-map",
+        "yosys-abc-source"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    },
+    {
+      "id": "pre_cts_setup",
+      "title": "Try setup repair after detailed placement, before CTS.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P0",
+      "observations_required": [
+        "Negative detailed placement slack and post-CTS residual, early repair disabled."
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "ENABLE_PLACE_REPAIR_TIMING": "1"
+        },
+        "rerun_from": "place",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Confirm repair_timing in 3_6 and CTS input hash equals repaired output.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "Resizing can consume area and hold margin.",
+      "reference": "Try setup repair after detailed placement, before CTS.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-early",
+        "openroad-resizer"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    },
+    {
+      "id": "swap_arithmetic",
+      "title": "Test hierarchical arithmetic variants with the platform adder map off.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P0",
+      "observations_required": [
+        "Mapped SUM chain. Remap helped timing but violated area and was rolled back."
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "ADDER_MAP_FILE": "",
+          "OPENROAD_HIERARCHICAL": "1",
+          "SWAP_ARITH_OPERATORS": "1"
+        },
+        "rerun_from": "synth",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Check wrapper creation, RSZ-0154 and RSZ-0160. Distinguish packaging from actual swaps.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "Setup-driven swap may grow area. Verify equivalence and actual swap count.",
+      "reference": "Test hierarchical arithmetic variants with the platform adder map off.",
+      "status": "reference_only",
+      "source_ids": [
+        "orfs-ibex",
+        "rsz-arith",
+        "orfs-wrap"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    },
+    {
+      "id": "defer_gpl_resize",
+      "title": "Retest remapping with GPL timing weights and deferred resize retention.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P0",
+      "observations_required": [
+        "Remap improved setup but exceeded area in timing-driven GPL with measured resizing."
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "ADDER_MAP_FILE": "",
+          "GPL_KEEP_OVERFLOW": "0.0"
+        },
+        "rerun_from": "synth",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Confirm keep_resize_below_overflow and GPL-1013.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "Later resize and CTS can still add area.",
+      "reference": "Retest remapping with GPL timing weights and deferred resize retention.",
+      "status": "reference_only",
+      "source_ids": [
+        "gpl-resize",
+        "orfs-variables"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    },
+    {
+      "id": "tap_headroom",
+      "title": "Check remaining area after floorplan plus measured taps before reducing utilization.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P1",
+      "observations_required": [
+        "Matched rejected trial has floorplan stdcell, tap area and final area cap."
+      ],
+      "action": {
+        "kind": "diagnosis_only"
+      },
+      "verify": [
+        "Keep all required taps and measure the new layout.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "A different netlist or core invalidates this estimate.",
+      "reference": "Check remaining area after floorplan plus measured taps before reducing utilization.",
+      "status": "reference_only",
+      "source_ids": [
+        "tap-area",
+        "orfs-variables"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    },
+    {
+      "id": "extract_half",
+      "title": "Extract only half adders before platform mapping.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P1",
+      "observations_required": [
+        "Active full adder mapping and constrained arithmetic path."
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "R2G_FA_MODE": "half"
+        },
+        "rerun_from": "synth",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Verify extract_fa flag and cell distribution.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "Other adder types may expand. Check mapping, sign and width equivalence.",
+      "reference": "Extract only half adders before platform mapping.",
+      "status": "reference_only",
+      "source_ids": [
+        "yosys-map",
+        "orfs-synth"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    },
+    {
+      "id": "extract_full",
+      "title": "Extract only full adders before platform mapping.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P1",
+      "observations_required": [
+        "Active full adder mapping and constrained arithmetic path."
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "R2G_FA_MODE": "full"
+        },
+        "rerun_from": "synth",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Verify extract_fa flag and cell distribution.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "Other adder types may expand. Check mapping, sign and width equivalence.",
+      "reference": "Extract only full adders before platform mapping.",
+      "status": "reference_only",
+      "source_ids": [
+        "yosys-map",
+        "orfs-synth"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    },
+    {
+      "id": "booth_mul",
+      "title": "Compare Booth recoding under the same platform map.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P1",
+      "observations_required": [
+        "Canonical two-input nonconstant multiplier, setup problem and area pressure."
+      ],
+      "action": {
+        "kind": "config_delta",
+        "config_edits": {
+          "R2G_USE_BOOTH": "1"
+        },
+        "rerun_from": "synth",
+        "recheck": "timing"
+      },
+      "verify": [
+        "Check BOOTH pass, mapped cells and signed equivalence.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "Canonical presence alone does not prove the failing cone contains a multiplier.",
+      "reference": "Compare Booth recoding under the same platform map.",
+      "status": "reference_only",
+      "source_ids": [
+        "yosys-map",
+        "orfs-synth"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    },
+    {
+      "id": "constant_mul_analysis",
+      "title": "Audit constant folding and critical-path overlap before studying shift-add networks.",
+      "signature": "setup",
+      "platform": "sky130hd",
+      "priority": "P2",
+      "observations_required": [
+        "Literal multiplier operand in canonical RTLIL."
+      ],
+      "action": {
+        "kind": "diagnosis_only"
+      },
+      "verify": [
+        "Require cone ownership, signed widths, truncation and functional equivalence.",
+        "Check setup/hold, DRV, routing, all areas and full signoff. No clock or RTL change."
+      ],
+      "risk": "No mcm pass installed. Do not edit RTL or issue an mcm command.",
+      "reference": "Audit constant folding and critical-path overlap before studying shift-add networks.",
+      "status": "reference_only",
+      "source_ids": [
+        "yosys-mcm",
+        "yosys-map"
+      ],
+      "executor": "sky130hd-abc-cts-v1",
+      "local_evidence": [],
+      "automatic_execution": false
+    }
+  ]
+}

@@ -55,7 +55,9 @@ class OnlineGateway:
         self.budget_path = Path(path)
         self.budget_bytes = self.budget_path.read_bytes()
         budget = json.loads(self.budget_bytes)
-        if budget.get('caps') != episode_budget()['caps'] or budget.get('reserve', {}):
+        online_only = (budget.get('policy') == 'online_requests_only_v1'
+                       and budget.get('caps') == {'llm_requests': 3})
+        if (budget.get('caps') != episode_budget()['caps'] and not online_only) or budget.get('reserve', {}):
             raise IntegrityStop('Expected three total online requests and no extra episode caps')
         if budget.get('combined_tokens_cap') is not None:
             raise IntegrityStop('Unregistered episode token cap')

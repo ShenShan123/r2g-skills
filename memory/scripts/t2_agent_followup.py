@@ -33,7 +33,7 @@ SCRIPTS=('t2_agent_followup.py','t2_agent_memories.py','t2_agent_new_methods.py'
          't2_agent_runtime.py','t2_agent_dispatch.py','t2_agent_nb_package.py',
          't2_agent_tools.py','t2_agent_verdict.py','t2_agent_journal.py',
          't2_nb_followup.py','t2a_construct.py','t2a_adapters.py','t2_shared_history.py',
-         't2_embedding_broker.py','t2_tehm_agent_memory.py','t2_tehm_execution_policy.py')
+         't2_embedding_broker.py','t2_tehm_agent_memory.py')
 sha,load,save=F.sha,F.load,F.save
 
 

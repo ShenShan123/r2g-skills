@@ -67,6 +67,9 @@ def check_config(manifest: dict, final_cfg: dict, env: dict | None = None, proje
     allow = manifest.get("allowlist") or {}
     imm = manifest.get("immutable") or {}
     violations = []
+    if manifest.get('engineer_executor'):
+        from engineer_executor import violations as contract_errors
+        violations.extend(contract_errors(final_cfg))
     for k in sorted(set(init) | set(final_cfg)):
         old, new = init.get(k), final_cfg.get(k)
         if str(old) == str(new):
@@ -146,6 +149,9 @@ def area_metrics(run_dir: Path | None) -> dict:
 def check_area(manifest: dict, metrics: dict) -> dict:
     """Per metric: absolute area, relative change against its own frozen reference, and the cap."""
     out, violations, unverified = {}, [], []
+    if manifest.get("area_reference_policy"):
+        from t2_nb_firstlook import resolve_area_reference
+        manifest = resolve_area_reference(manifest)
     specs = manifest.get('area') or {}
     for m in AREA_KEYS:
         spec = specs.get(m)

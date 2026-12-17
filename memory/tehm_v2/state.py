@@ -26,8 +26,9 @@ def from_reports(check: str, situation: dict | None, drc: dict | None, route: di
         if rule:
             failures.append(f"drc:{rule}")
     elif check in ("route", "orfs_stage"):
-        stage = sit.get("violation_class") or ("route" if check == "route" else None)
-        if stage:
+        stage = sit.get("violation_class")
+        # A dispatch alias or error code alone is not a measured failing stage.
+        if stage and sit.get('error_code') not in (None, '', 'None', 'UNKNOWN'):
             failures.append(f"{stage}:{sit.get('error_code')}")
     elif check == "timing":
         t = timing or {}

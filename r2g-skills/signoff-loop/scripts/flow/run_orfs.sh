@@ -683,6 +683,11 @@ run_stage() {
   fi
   set -e -o pipefail
 
+  if [[ "${R2G_ENGINEER_EXECUTOR:-}" == sky130hd-abc-cts-v1 && "$STAGE_STATUS" == 0 ]]; then
+    local _suffix="$PLATFORM/$DESIGN_NICKNAME/$FLOW_VARIANT"
+    python3 "$R2G_TEHM_ROOT/scripts/engineer_executor.py" "$BACKEND_DIR" "$stage" \
+      "$WORK_HOME/logs/$_suffix" "$WORK_HOME/objects/$_suffix" || STAGE_STATUS=76
+  fi
   local stage_end
   stage_end=$(date +%s)
   local stage_elapsed=$((stage_end - stage_start))
