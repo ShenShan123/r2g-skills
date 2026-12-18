@@ -110,6 +110,21 @@ def _obj(props: dict, required: list | None = None) -> dict:
 
 
 # ---------------------------------------------------------------------------
+_FILTERS_SCHEMA = {
+    "type": "object",
+    "description": "optional design filters; give only the ones the user asked for. "
+                   "min_rtl_loc/max_rtl_loc: non-empty RTL lines of the design. "
+                   "min_cells/max_cells: post-synthesis cells. "
+                   "macros: 'none' | 'required' (hard-macro instances in the synthesized netlist), "
+                   "with min_macros/max_macros for a count range. "
+                   "testbench: 'required' | 'absent' (a testbench that drives the design).",
+    "properties": {"min_rtl_loc": {"type": "integer"}, "max_rtl_loc": {"type": "integer"},
+                   "min_cells": {"type": "integer"}, "max_cells": {"type": "integer"},
+                   "macros": {"type": "string", "enum": ["any", "none", "required"]},
+                   "min_macros": {"type": "integer"}, "max_macros": {"type": "integer"},
+                   "testbench": {"type": "string", "enum": ["any", "required", "absent"]}}}
+
+
 @tool("List the built-in example RTL designs that can be run immediately (good for a quick demo).",
       _obj({}))
 def list_examples() -> dict:
@@ -138,9 +153,19 @@ def list_examples() -> dict:
                                       "layout, congestion/IR-drop label maps from the routed one); 'signoff' = "
                                       "stop once DRC and LVS are clean, no dataset. Ask the user if "
                                       "they did not say which."},
+            "filters": {**_FILTERS_SCHEMA, "description": "optional: only designs matching these run to the end. "
+                        "RTL lines and testbench are checked before synthesis, cells and hard-macro "
+                        "instances right after it; a non-matching design stops there, before "
+                        "place-and-route, and is reported as filtered (not failed). "
+                        + _FILTERS_SCHEMA["description"]},
             "title": {"type": "string"}, "params": {"type": "object", "description": "flow parameters overriding r2g's measured defaults (omit to use the defaults; call flow_params first). Keys: period_ns, period_tiers, utilization, area_allowance, pdn_floor_um, die_side_um, io_pct, setup_uncertainty_pct, hold_uncertainty_ns, place_density_lb_addon"}}, ["designs"]))
 def start_job(designs: list, platform: str = "nangate45", output: str = "graph", title: str = "",
-              params: dict | None = None) -> dict:
+              params: dict | None = None, filters: dict | None = None) -> dict:
+    try:
+        from . import rtl_search
+        rtl_search.filter_spec(filters)
+    except ValueError as e:
+        return {"error": "bad filters: %s" % e}
     if not isinstance(designs, list):
         return {"error": "designs must be a list of {example|path, top, name} objects"}
     if len(designs) > 5000:
@@ -208,7 +233,7 @@ def start_job(designs: list, platform: str = "nangate45", output: str = "graph",
                 "note": "running in background; use job_status to follow progress"}
     try:
         jid = RT.pipeline.submit(sources, platform=platform, title=title, output=output, params=params,
-                                 session_id=CURRENT_SESSION.get())
+                                 session_id=CURRENT_SESSION.get(), filters=filters)
     except ValueError as e:
         return {"error": str(e)}
     return {"job_id": jid, "designs": [s["name"] for s in sources],
@@ -251,9 +276,13 @@ def scan_batch(path: str) -> dict:
       "restart. Designs whose top module cannot be decided are skipped and listed.",
       _obj({"path": {"type": "string"}, "output": {"type": "string", "enum": ["graph", "image"]},
             "platform": {"type": "string", "enum": replay_platforms()}, "title": {"type": "string"},
-            "params": {"type": "object", "description": "flow parameters overriding r2g's measured defaults (omit to use the defaults; call flow_params first). Keys: period_ns, period_tiers, utilization, area_allowance, pdn_floor_um, die_side_um, io_pct, setup_uncertainty_pct, hold_uncertainty_ns, place_density_lb_addon"}}, ["path", "output"]))
+            "params": {"type": "object", "description": "flow parameters overriding r2g's measured defaults (omit to use the defaults; call flow_params first). Keys: period_ns, period_tiers, utilization, area_allowance, pdn_floor_um, die_side_um, io_pct, setup_uncertainty_pct, hold_uncertainty_ns, place_density_lb_addon"},
+            "filters": {**_FILTERS_SCHEMA, "description": "optional: only designs matching these run to the end; "
+                        "the others stop before synthesis (RTL lines, testbench) or right after it (cells, "
+                        "hard macros) and are reported as filtered. " + _FILTERS_SCHEMA["description"]}},
+           ["path", "output"]))
 def start_batch(path: str, output: str = "graph", platform: str = "nangate45", title: str = "",
-                params: dict | None = None) -> dict:
+                params: dict | None = None, filters: dict | None = None) -> dict:
     from . import batch
     try:
         r = batch.scan(Path(path))
@@ -268,7 +297,7 @@ def start_batch(path: str, output: str = "graph", platform: str = "nangate45", t
         return {"error": str(e)}
     try:
         jid = RT.pipeline.submit(src, platform=platform, output=output, params=params,
-                                 session_id=CURRENT_SESSION.get(),
+                                 session_id=CURRENT_SESSION.get(), filters=filters,
                                  title=title or "批量 · %s · %d 个设计" % (Path(r["root"]).name, len(src)))
     except ValueError as e:
         return {"error": str(e)}
@@ -515,27 +544,41 @@ def knowledge_lookup(query: str) -> dict:
 
 
 @tool("Search public GitHub repositories for RTL by keyword (e.g. 'uart', 'risc-v core', 'fft'). "
-      "Returns candidate repositories ranked by rtl-acquire's quality score. Use only when the user "
-      "asks you to find designs; then fetch_rtl one of them.",
-      _obj({"keyword": {"type": "string"}, "count": {"type": "integer", "description": "1-30, default 10"}},
+      "Returns candidate repositories ranked by rtl-acquire's quality score. With `filters`, the "
+      "search is targeted: repositories are screened on their file listing WITHOUT downloading "
+      "them, and one that cannot hold a matching design comes back with skip=true and "
+      "screen_reason -- do not fetch those. Use only when the user asks you to find designs; then "
+      "fetch_rtl one of the others with the same filters.",
+      _obj({"keyword": {"type": "string"}, "count": {"type": "integer", "description": "1-30, default 10"},
+            "filters": _FILTERS_SCHEMA},
            ["keyword"]))
-def search_rtl(keyword: str, count: int = 10) -> dict:
+def search_rtl(keyword: str, count: int = 10, filters: dict | None = None) -> dict:
     from . import rtl_search
     try:
-        return {"repos": rtl_search.search(keyword, max(1, min(int(count), 30)))}
+        spec = rtl_search.filter_spec(filters)
+        repos = rtl_search.search(keyword, max(1, min(int(count), 30)), filters=filters)
+        return {"repos": repos, "filters": spec.to_dict(drop_defaults=True),
+                "skipped_without_download": sum(1 for r in repos if r["skip"])}
     except Exception as e:                                      # noqa: BLE001
         return {"error": str(e)}
 
 
 @tool("Shallow-clone one repository found by search_rtl (or given by the user) and list the designs in "
       "it: one per directory, with top-module candidates and any modules it uses but does not define. "
+      "Each design carries rtl_loc, has_testbench, platform_macros, predicted_cells and, when "
+      "`filters` is given, `filter` (pass/reject/unknown) with the reason per filter; cells and "
+      "hard-macro counts are exact only after synthesis, so pass the same `filters` to start_job "
+      "and non-matching designs stop before place-and-route. "
       "Only a self_contained design can be submitted as is: start_job with its `path` and a `top`. "
       "Always tell the user the repository's licence.",
-      _obj({"url": {"type": "string", "description": "https://github.com/<owner>/<repo>"}}, ["url"]))
-def fetch_rtl(url: str) -> dict:
+      _obj({"url": {"type": "string", "description": "https://github.com/<owner>/<repo>"},
+            "filters": _FILTERS_SCHEMA,
+            "platform": {"type": "string", "description": "platform whose hard macros to look for (default nangate45)"}},
+           ["url"]))
+def fetch_rtl(url: str, filters: dict | None = None, platform: str = "nangate45") -> dict:
     from . import rtl_search
     try:
-        return rtl_search.fetch(url)
+        return rtl_search.fetch(url, filters=filters, platform=platform)
     except Exception as e:                                      # noqa: BLE001
         return {"error": str(e)}
 
@@ -600,7 +643,10 @@ def retry_designs(job_id: str, designs: list | None = None) -> dict:
         if busy:
             return {"error": "still running in this job: %s" % ", ".join(busy)}
     else:
-        picks = [d for d in j["designs"] if d["status"] in ("failed", "cancelled")]
+        # a design the job's filters set aside did not fail: re-running it under
+        # the same filters only repeats the same answer, so it is not picked by default
+        picks = [d for d in j["designs"] if d["status"] in ("failed", "cancelled")
+                 and not (d.get("detail") or {}).get("filtered")]
         if not picks:
             return {"error": "no failed or cancelled design to re-run in this job"}
     sources = []
@@ -615,6 +661,7 @@ def retry_designs(job_id: str, designs: list | None = None) -> dict:
     try:
         jid = RT.pipeline.submit(sources, platform=spec.get("platform", "nangate45"),
                                  output=spec.get("output", "graph"), params=spec.get("params") or None,
+                                 filters=spec.get("filters") or None,
                                  title="重新运行 · %s" % re.sub(r"^(重新运行 · )+", "", j["title"] or ""), session_id=CURRENT_SESSION.get(),
                                  retry_of=job_id)
     except ValueError as e:

@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import re
 import urllib.parse
 import urllib.request
@@ -22,6 +23,7 @@ from skill_env import (
     default_downloads_root,
     workspace_path,
 )
+from common import acquire_filters as filters
 
 DEFAULT_OUT_CSV = workspace_path("manifests/repo_manifest_candidates.csv")
 DEFAULT_OUT_MD = workspace_path("manifests/repo_manifest_candidates.md")
@@ -113,6 +115,13 @@ def normalize_text(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", (text or "").lower()).strip()
 
 
+def github_auth_headers() -> dict[str, str]:
+    """A token only raises the rate limit (60 -> 5000 listing calls an hour); it
+    is read from the environment and never written anywhere."""
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def json_get(url: str, *, headers: dict[str, str] | None = None) -> dict | list:
     req = urllib.request.Request(
         url,
@@ -126,6 +135,105 @@ def json_get(url: str, *, headers: dict[str, str] | None = None) -> dict | list:
         return json.loads(resp.read().decode("utf-8"))
 
 
+class RateLimited(Exception):
+    pass
+
+
+def github_tree(full_name: str, branch: str) -> tuple[list[tuple[str, int]], bool, int | None]:
+    """The repository's whole file listing in ONE call, nothing downloaded:
+    ([(path, bytes)], truncated, API calls left this hour)."""
+    ref = urllib.parse.quote(branch or "HEAD", safe="")
+    url = f"https://api.github.com/repos/{full_name}/git/trees/{ref}?recursive=1"
+    req = urllib.request.Request(url, headers={
+        "Accept": "application/vnd.github+json", "User-Agent": "rtl-acquire",
+        **github_auth_headers()})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+            left = resp.headers.get("X-RateLimit-Remaining")
+    except urllib.error.HTTPError as exc:
+        if exc.code in (403, 429) and (exc.headers.get("X-RateLimit-Remaining") == "0"
+                                       or exc.code == 429):
+            raise RateLimited(str(exc)) from exc
+        raise
+    entries = [(e.get("path", ""), int(e.get("size") or 0))
+               for e in payload.get("tree", []) if e.get("type") == "blob"]
+    return entries, bool(payload.get("truncated")), int(left) if left and left.isdigit() else None
+
+
+def prescreen_rows(rows: list[dict], spec: "filters.FilterSpec", *, limit: int, cache_dir: Path,
+                   reserve: int = 2, fetch_tree=None) -> dict[str, int]:
+    """Stage 1: screen the best `limit` GitHub rows on their file listing.
+
+    One API call per repository instead of one clone. A listing is cached by
+    (repository, last push), so a later round re-reads it for free. Rows that
+    were not screened (other backends, budget spent, API error) keep
+    prescreen=not_checked: unknown, never a pass or a reject.
+    """
+    fetch_tree = fetch_tree or github_tree
+    counts = {"checked": 0, "cached": 0, "rejected": 0, "not_checked": 0}
+    budget_left = True
+    for row in rows:
+        row.update({"est_rtl_loc": "", "hdl_files": "", "testbench_files": "",
+                    "macro_hints": "", "prescreen": "not_checked", "prescreen_reason": "",
+                    "filter_fit": ""})
+    for row in rows[: max(0, limit)]:
+        if row.get("backend") != "github" or not budget_left:
+            continue
+        key = re.sub(r"[^A-Za-z0-9_.-]+", "__", f"{row['full_name']}@{row.get('pushed_at', '')}")
+        cache = cache_dir / f"{key}.json"
+        tree = None
+        if cache.is_file():
+            try:
+                tree = json.loads(cache.read_text(encoding="utf-8"))
+                counts["cached"] += 1
+            except (OSError, json.JSONDecodeError):
+                tree = None
+        if tree is None:
+            try:
+                entries, truncated, left = fetch_tree(row["full_name"], row.get("branch", ""))
+            except RateLimited:
+                budget_left = False
+                row["prescreen_reason"] = "listing budget spent (set GITHUB_TOKEN for 5000/hour)"
+                continue
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
+                row["prescreen_reason"] = f"listing unavailable: {type(exc).__name__}"
+                continue
+            tree = filters.summarize_tree(entries, truncated=truncated)
+            try:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                cache.write_text(json.dumps(tree), encoding="utf-8")
+            except OSError:
+                pass
+            if left is not None and left <= reserve:
+                budget_left = False
+        verdict = filters.prescreen_repo(spec, tree)
+        counts["checked"] += 1
+        row.update({
+            "est_rtl_loc": verdict["est_rtl_loc"], "hdl_files": tree["hdl_files"],
+            "testbench_files": tree["testbench_file_count"],
+            "macro_hints": "+".join(Path(h).name for h in tree["macro_hints"][:4]),
+            "prescreen": verdict["verdict"],
+            "prescreen_reason": filters.reason_text(verdict, (filters.REJECT,))
+            or filters.reason_text(verdict, (filters.UNKNOWN,)),
+            "filter_fit": verdict["fit"],
+        })
+        if verdict["verdict"] == filters.REJECT:
+            counts["rejected"] += 1
+            row["clone_decision"] = "skip_filter"
+    counts["not_checked"] = sum(1 for r in rows if r["prescreen"] == "not_checked")
+    return counts
+
+
+def filter_order_key(row: dict) -> tuple:
+    """Clone order under filters: screened and still possible first (best fit
+    first), then the ones whose listing was never read, then the rejects."""
+    return (row["prescreen"] == filters.REJECT,
+            row["prescreen"] == "not_checked",
+            -float(row["filter_fit"] or 0.0),
+            -int(row["score"]), -int(row["stars"]), row["full_name"])
+
+
 def github_search(query: str, *, per_page: int, page: int) -> list[dict]:
     params = {
         "q": query,
@@ -135,7 +243,8 @@ def github_search(query: str, *, per_page: int, page: int) -> list[dict]:
         "page": str(page),
     }
     url = f"{GITHUB_SEARCH_URL}?{urllib.parse.urlencode(params)}"
-    payload = json_get(url, headers={"Accept": "application/vnd.github+json"})
+    payload = json_get(url, headers={"Accept": "application/vnd.github+json",
+                                     **github_auth_headers()})
     return payload.get("items", [])
 
 
@@ -218,10 +327,11 @@ def quality_bucket(score: int) -> str:
     return "conditional"
 
 
-def make_query(keywords: list[str], language: str) -> str:
+def make_query(keywords: list[str], language: str, qualifiers: list[str] | None = None) -> str:
     parts = [kw.strip() for kw in keywords if kw.strip()]
     if language:
         parts.append(f"language:{language}")
+    parts.extend(qualifiers or [])
     return " ".join(parts)
 
 
@@ -236,6 +346,9 @@ def canonical_item(item: dict, *, backend: str) -> dict[str, object]:
             "default_branch": item.get("default_branch", ""),
             "pushed_at": item.get("pushed_at", ""),
             "backend": backend,
+            "size_kb": int(item.get("size", 0) or 0),
+            "topics": list(item.get("topics") or []),
+            "license": ((item.get("license") or {}).get("spdx_id") or ""),
         }
     if backend == "gitlab":
         web_url = item.get("web_url", "")
@@ -280,10 +393,25 @@ def main() -> None:
     parser.add_argument("--downloads-root", type=Path, default=DEFAULT_DOWNLOADS)
     parser.add_argument("--out-csv", type=Path, default=DEFAULT_OUT_CSV)
     parser.add_argument("--out-md", type=Path, default=DEFAULT_OUT_MD)
+    parser.add_argument("--prescreen-limit", type=int, default=12,
+                        help="with filters set: screen this many of the best-scoring GitHub "
+                             "repositories on their file listing (one API call each, no clone). "
+                             "0 disables. Unauthenticated GitHub allows 60 listings an hour; "
+                             "export GITHUB_TOKEN for 5000.")
+    parser.add_argument("--tree-cache-dir", type=Path, default=None,
+                        help="where file listings are cached, keyed by repository + last push "
+                             "(default: .tree_cache beside --out-csv)")
+    filters.add_cli_args(parser)
     args = parser.parse_args()
 
     if not args.keyword:
         raise SystemExit("at least one --keyword is required")
+    try:
+        spec = filters.FilterSpec.from_args(args)
+    except ValueError as exc:
+        raise SystemExit(f"bad filter: {exc}")
+    # Stage 0: qualifiers ride the search itself, so they cost nothing.
+    qualifiers = {"github": filters.github_qualifiers(spec) if spec.active else []}
 
     backends = args.backend or ["github"]
     preferred_sizes = set(args.preferred_size)
@@ -293,7 +421,7 @@ def main() -> None:
 
     for backend in backends:
         for keyword in args.keyword:
-            query = make_query([keyword], args.language)
+            query = make_query([keyword], args.language, qualifiers.get(backend))
             for page in range(1, args.pages + 1):
                 try:
                     if backend == "github":
@@ -341,6 +469,11 @@ def main() -> None:
                         preferred_sizes=preferred_sizes,
                         quality_profile=args.quality_profile,
                     )
+                    nudge, nudge_bits = filters.score_adjustment(
+                        spec, f"{name} {desc}", item.get("topics") or ())
+                    score += nudge
+                    if nudge_bits:
+                        rationale = "; ".join([rationale, *nudge_bits])
                     existing = by_repo.get(full_name)
                     entry = {
                         "source_type": "git",
@@ -361,12 +494,32 @@ def main() -> None:
                         "already_cloned": str((args.downloads_root / infer_dest_name(repo_url)).exists()).lower(),
                         "clone_decision": "pending_review",
                         "pushed_at": str(item.get("pushed_at", "")),
+                        "repo_size_kb": item.get("size_kb", ""),
+                        "license": item.get("license", ""),
                     }
                     if existing is None or entry["score"] > existing["score"]:
                         by_repo[full_name] = entry
                     by_query_count[f"{backend}:{keyword}"] += 1
 
     rows = sorted(by_repo.values(), key=lambda row: (-int(row["score"]), -int(row["stars"]), row["full_name"]))
+    prescreen_counts: dict[str, int] = {}
+    if spec.active:
+        prescreen_counts = prescreen_rows(
+            rows, spec, limit=args.prescreen_limit,
+            cache_dir=args.tree_cache_dir or (args.out_csv.parent / ".tree_cache"))
+        # Clone order: repositories that cannot satisfy the filters go last (and
+        # are marked skip_filter); before them the ones whose listing was never
+        # read (nothing is known, so a screened repository is the better bet);
+        # among the screened ones the best-fitting come first.
+        rows.sort(key=filter_order_key)
+        print(f"[discover] filters: {spec.describe()}", flush=True)
+        print("[discover] prescreen: " + " ".join(f"{k}={v}" for k, v in prescreen_counts.items()),
+              flush=True)
+    else:
+        for row in rows:
+            row.update({"est_rtl_loc": "", "hdl_files": "", "testbench_files": "",
+                        "macro_hints": "", "prescreen": "", "prescreen_reason": "",
+                        "filter_fit": ""})
     args.out_csv.parent.mkdir(parents=True, exist_ok=True)
     with args.out_csv.open("w", newline="", encoding="utf-8") as fh:
         writer = csv.DictWriter(
@@ -390,6 +543,15 @@ def main() -> None:
                 "already_cloned",
                 "clone_decision",
                 "pushed_at",
+                "repo_size_kb",
+                "license",
+                "est_rtl_loc",
+                "hdl_files",
+                "testbench_files",
+                "macro_hints",
+                "prescreen",
+                "prescreen_reason",
+                "filter_fit",
             ],
         )
         writer.writeheader()
@@ -410,6 +572,9 @@ def main() -> None:
         fh.write(f"- preferred_size: {', '.join(sorted(preferred_sizes)) or 'any'}\n")
         fh.write(f"- quality_profile: {args.quality_profile}\n")
         fh.write(f"- candidate_count: {len(rows)}\n")
+        fh.write(f"- filters: {spec.describe()}\n")
+        if prescreen_counts:
+            fh.write("- prescreen: " + ", ".join(f"{k}={v}" for k, v in prescreen_counts.items()) + "\n")
         fh.write(f"- backend_failures: {len(backend_failures)}\n")
         fh.write(f"- recommended_now: {counts['recommended_now']}\n")
         fh.write(f"- review: {counts['review']}\n")

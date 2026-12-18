@@ -48,6 +48,10 @@ def main() -> None:
         "graph_format",
         "duplicate_reason",
         "notes",
+        # acquisition metrics, restored from design_meta.json (blank = not measured)
+        "rtl_loc",
+        "macro_count",
+        "has_testbench",
     ]
 
     rows: list[dict[str, str]] = []
@@ -81,6 +85,7 @@ def main() -> None:
         else:
             status = "synth_failed"
         rtl_files = meta.get("rtl_files", [])
+        acq = meta.get("acquisition_metrics") if isinstance(meta.get("acquisition_metrics"), dict) else {}
         source_path = ";".join(str(p) for p in rtl_files) if isinstance(rtl_files, list) else ""
         rows.append(
             {
@@ -96,6 +101,9 @@ def main() -> None:
                 "graph_format": str(meta.get("graph_schema_version", "")),
                 "duplicate_reason": "",
                 "notes": str(meta.get("notes", "")),
+                "rtl_loc": "" if acq.get("rtl_loc") is None else str(acq["rtl_loc"]),
+                "macro_count": "" if acq.get("macro_count") is None else str(acq["macro_count"]),
+                "has_testbench": {True: "yes", False: "no"}.get(acq.get("has_testbench"), ""),
             }
         )
 

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { FolderUp, Play, Loader2, X, FileCode2, MessagesSquare, ChevronRight, Check, FolderTree, Search, AlertTriangle } from "lucide-react";
+import { FolderUp, Play, Loader2, X, FileCode2, MessagesSquare, ChevronRight, Check, FolderTree, Search, AlertTriangle, SlidersHorizontal } from "lucide-react";
 import { api, fmtBytes, fmtTime, Inspect, Job, jobStatus, Output, Scan, Platform, PlatformInfo, PLATFORM_LABEL, Upload } from "../lib/api";
 import OutputPicker from "../components/OutputPicker";
 import ParamsPicker, { cleanParams, Params } from "../components/ParamsPicker";
 import { StatusBadge } from "../components/ui";
+import FilterPanel, { cleanFilters, filterChips, filterError, Filters, NO_FILTERS } from "../components/FilterPanel";
 import { t, tb, useLang } from "../lib/i18n";
 
 const HDL = /\.(s?v|s?vh)$/i;
@@ -33,6 +34,8 @@ export default function Home() {
   const [jobs, setJobs] = useState<Job[]>([]);
   const [mode, setMode] = useState<"single" | "batch">("single");
   const [params, setParams] = useState<Params | null>(null);
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [showFilters, setShowFilters] = useState(false);
   const [scan, setScan] = useState<Scan | null>(null);
   const dirInput = useRef<HTMLInputElement>(null);
   // uploads made on this page and not (yet) submitted: removed again when replaced or left behind
@@ -82,12 +85,12 @@ export default function Home() {
       if (mode === "batch" && scan) {
         const designs = scan.designs.filter((d) => !d.problem).map((d) => ({ path: d.path, top: d.top, name: d.name }));
         const name = scan.root.split("/").pop();
-        const r = await api.createJob(designs, `批量 · ${name} · ${designs.length} 个设计`, output, cleanParams(params), platform);
+        const r = await api.createJob(designs, `批量 · ${name} · ${designs.length} 个设计`, output, cleanParams(params), platform, cleanFilters(filters));
         unsubmitted.current.clear(); nav(`/jobs/${r.job_id}`); return;
       }
       const designs: any[] = [...picked].map((example) => ({ example }));
       if (rtlReady && rtl?.info) designs.push({ path: rtl.info.path, top: top || rtl.info.top || undefined, name: rtl.info.name });
-      const r = await api.createJob(designs, "", output, cleanParams(params), platform);
+      const r = await api.createJob(designs, "", output, cleanParams(params), platform, cleanFilters(filters));
       unsubmitted.current.clear(); nav(`/jobs/${r.job_id}`);
     } catch (e: any) { setErr(tb(e.message)); } finally { setBusy(false); }
   }
@@ -226,9 +229,23 @@ export default function Home() {
           <ParamsPicker key={platform} platform={platform} value={params} onChange={setParams} />
         </Step>
 
-        {/* 5 */}
-        <Step n={5} title={t("开始")} done={false}>
-          <button className="btn-primary w-full justify-center py-3 text-base" onClick={start} disabled={busy || count === 0 || blocked}>
+        {/* 5 -- optional, so it stays folded until asked for */}
+        <Step n={5} title={t("筛选条件（可选）")} done>
+          {!showFilters && !filterChips(cleanFilters(filters)).length ? (
+            <button type="button" className="flex w-full items-center gap-3 rounded-xl border border-dashed border-line px-4 py-3 text-left hover:bg-panel2" onClick={() => setShowFilters(true)}>
+              <SlidersHorizontal size={17} className="shrink-0 text-accent" />
+              <span className="min-w-0 flex-1 text-sm">
+                <span className="font-medium">{t("只处理符合条件的设计")}</span>
+                <span className="mt-0.5 block text-xs text-muted">{t("按 RTL 行数、单元数、硬宏、测试平台筛选；不符合的设计会尽早停止，不占后续算力。不设就全部处理。")}</span>
+              </span>
+              <ChevronRight size={16} className="shrink-0 text-faint" />
+            </button>
+          ) : <FilterPanel value={filters} onChange={setFilters} mode="job" />}
+        </Step>
+
+        {/* 6 */}
+        <Step n={6} title={t("开始")} done={false}>
+          <button className="btn-primary w-full justify-center py-3 text-base" onClick={start} disabled={busy || count === 0 || blocked || !!filterError(filters)}>
             {busy ? <Loader2 size={18} className="animate-spin" /> : <Play size={18} />}
             {busy ? t("提交中…") : progress ? t("等待上传完成…") : blocked ? t("先在第 1 步选好顶层模块")
               : count ? t("开始处理 {n} 个设计", { n: count }) + (cleanParams(params) ? t("（自定义参数）") : "") : t("先在第 1 步选择设计")}

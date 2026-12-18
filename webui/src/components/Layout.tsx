@@ -1,13 +1,14 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { PlayCircle, MessagesSquare, ListChecks, Settings, Moon, Sun } from "lucide-react";
+import { PlayCircle, MessagesSquare, ListChecks, Settings, Moon, Sun, Telescope } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Logo } from "./ui";
 import { api } from "../lib/api";
 import { Lang, setLang, t, useLang } from "../lib/i18n";
 
-// three things a user does, in the order they do them; settings sits apart
+// what a user does, in the order they do it; settings sits apart
 const NAV = [
   { to: "/", label: "开始", Icon: PlayCircle, end: true },
+  { to: "/find", label: "找设计", Icon: Telescope },
   { to: "/jobs", label: "任务", Icon: ListChecks },
   { to: "/chat", label: "对话", Icon: MessagesSquare },
 ];
@@ -94,7 +95,7 @@ export default function Layout() {
       <main className="min-h-0 min-w-0 flex-1 overflow-y-auto pb-16 md:pb-0"><Outlet key={lang} /></main>
 
       {/* phone tab bar */}
-      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-3 border-t border-line bg-panel md:hidden">
+      <nav className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t border-line bg-panel md:hidden">
         {NAV.map(({ to, label, Icon, end }) => (
           <NavLink key={to} to={to} end={end}
             className={({ isActive }) => `flex flex-col items-center gap-0.5 py-2 text-[11px] ${isActive ? "text-accent" : "text-muted"}`}>

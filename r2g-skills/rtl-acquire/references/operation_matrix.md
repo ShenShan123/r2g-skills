@@ -16,6 +16,7 @@
 | run one full expansion round | `scripts/run_expansion_round.py` | candidate CSV or `--discover`; ORFS flow usable | yes | status json/log, run manifest, refreshed indexes/manifests/reports |
 | keep expanding until candidate queue is empty | `scripts/run_until_empty.py` | discoverable or prebuilt candidate source | yes | repeated round outputs, updated workspace ledgers |
 | search repos until target dataset size is reached | `scripts/search_and_expand_until_target.py` | network/repo search inputs, target count | yes | discovered candidates, round outputs, refreshed merged manifest |
+| acquire only designs of a given size / macro content / with a testbench | any of the three drivers or the discover/expand scripts with the filter flags (`--min-cells`, `--max-rtl-loc`, `--macros`, `--testbench`, `--target-accepted`) | see `references/acquisition_filters.md` | yes | as the script, plus `<out_root>/_filtered/filtered.csv` and `filter_summary.json`; filtered designs never enter `index.csv` |
 | discover candidate RTL from `_downloads` | `scripts/acquire/discover_download_candidates.py` | populated `_downloads` tree | yes | candidate CSV, `scan_state/downloads_scan_state.json` |
 | discover candidates from a repo manifest | `scripts/acquire/discover_repo_manifest_candidates.py` | repo manifest CSV | no | candidate CSV |
 | clone missing repos into `_downloads` | `scripts/acquire/clone_repo_manifest.py` | repo manifest CSV | yes | cloned repo trees under `_downloads` |

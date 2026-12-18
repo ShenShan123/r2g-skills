@@ -17,6 +17,7 @@ if str(SCRIPT_DIR) not in sys.path:
 from common.io_utils import load_json, now_iso
 from common.manifest_utils import changed_global_targets, snapshot_global_targets, write_run_manifest
 from common.state_utils import compact_status_log, pid_is_alive, refresh_design_stage_index
+from common import acquire_filters
 from skill_env import (
     default_data_root,
     default_downloads_root,
@@ -432,8 +433,28 @@ def main() -> None:
     parser.add_argument("--llm-repair-policy-json", type=Path, default=POLICY_DIR / "llm_repair_policy.json")
     parser.add_argument("--versioning-policy-json", type=Path, default=POLICY_DIR / "versioning_policy.json")
     parser.add_argument("--skip-validation-gate", action="store_true")
+    parser.add_argument("--target-accepted", type=int, default=0,
+                        help="stop synthesizing once this many designs passed the filters "
+                             "(best-fit candidates run first)")
+    acquire_filters.add_cli_args(parser)
     args = parser.parse_args()
     candidate_policy = read_policy(args.candidate_policy_json)
+    # Filters: the policy file's "filters" block gives the standing defaults, a
+    # flag on the command line overrides the matching field. They are resolved
+    # ONCE here and handed to every stage as flags, so discovery and synthesis
+    # can never disagree about what is being looked for.
+    try:
+        cli_spec = acquire_filters.FilterSpec.from_args(args)
+        filter_spec = acquire_filters.FilterSpec.from_dict({
+            **{k: v for k, v in (candidate_policy.get("filters") or {}).items()
+               if not k.startswith("_")},
+            **cli_spec.to_dict(drop_defaults=True)})
+    except ValueError as exc:
+        raise SystemExit(f"bad filter: {exc}")
+    filter_cli = filter_spec.to_cli() + (
+        ["--filter-verify-predicted"] if args.filter_verify_predicted else [])
+    expand_filter_cli = filter_cli + (
+        ["--target-accepted", str(args.target_accepted)] if args.target_accepted else [])
     repair_policy = read_policy(args.repair_policy_json)
     quality_policy = read_policy(args.quality_policy_json)
     mutation_policy = read_policy(args.mutation_policy_json)
@@ -491,6 +512,7 @@ def main() -> None:
             "llm_repair_policy_json": str(args.llm_repair_policy_json),
             "versioning_policy_json": str(args.versioning_policy_json),
             "candidate_policy": candidate_policy,
+            "acquisition_filters": filter_spec.to_dict(drop_defaults=True),
             "repair_policy": repair_policy,
             "quality_policy": quality_policy,
             "mutation_policy": mutation_policy,
@@ -580,6 +602,7 @@ def main() -> None:
                     "--out-csv",
                     str(args.discovered_out),
                     *(["--repo-manifest-csv", str(args.repo_manifest_csv)] if args.repo_manifest_csv else []),
+                    *filter_cli,
                 ],
                 status_path=args.status_json,
                 log_path=args.status_log,
@@ -621,6 +644,7 @@ def main() -> None:
                 str(OUT_ROOT),
                 "--priorities",
                 *args.priorities,
+                *expand_filter_cli,
             ]
             run(
                 batch_cmd,
@@ -678,6 +702,7 @@ def main() -> None:
                     "high",
                     "medium",
                     "low",
+                    *filter_cli,
                 ],
                 status_path=args.status_json,
                 log_path=args.status_log,

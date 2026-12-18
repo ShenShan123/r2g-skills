@@ -64,6 +64,7 @@ from skill_env import (  # noqa: E402
     run_orfs_script,
     signoff_loop_dir,
 )
+from common import acquire_filters  # noqa: E402
 from common.clock_infer import infer_clock_ports  # noqa: E402
 from common.rtl_readiness import (  # noqa: E402
     assess as assess_rtl_readiness,
@@ -555,6 +556,24 @@ def promote_one(design: str, *, out_root: Path, base_dir: Path, args,
         return result
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     top = str(meta.get("top") or design)
+    # Acquisition filters (common/acquire_filters.py) on the numbers recorded
+    # when the design was synthesized. A design whose value was never measured
+    # (a pre-2026-12-18 corpus entry) is reported as such and not promoted: the
+    # filter was asked for, so "unknown" cannot count as a pass.
+    spec = getattr(args, "filter_spec", None)
+    if spec is not None and spec.active:
+        m = meta.get("acquisition_metrics") or {}
+        source = acquire_filters.static_verdict(
+            spec, {"rtl_loc": m.get("rtl_loc"), "has_testbench": m.get("has_testbench")})
+        verdict = acquire_filters.combine(
+            [r for r in source["reasons"] if r["criterion"] in ("rtl_loc", "testbench")]
+            + acquire_filters.post_synth_verdict(
+                spec, m.get("cells_netlist"), m.get("macro_count"))["reasons"])
+        if verdict["verdict"] != acquire_filters.PASS:
+            result["status"] = ("filtered_out" if verdict["verdict"] == acquire_filters.REJECT
+                                else "filter_unverified")
+            result["reason"] = acquire_filters.reason_text(verdict)
+            return result
     # Resolve against the corpus's own vendored rtl/ when the recorded
     # acquisition-time absolute path is gone or unreadable (P1-N6). The manifest
     # key stays the RECORDED path — relocation changes where bytes are read
@@ -1027,6 +1046,21 @@ def promote_one(design: str, *, out_root: Path, base_dir: Path, args,
         variant = str(meta.get("synth_variant") or synth_cfg.get("SYNTH_VARIANT") or "")
         abc_area = 1 if variant in {"area", "abc_area1", "yosys_abc_area1"} \
             else int(synth_cfg.get("ABC_AREA", "1") or 1)
+        # Platform hard macros bound at synthesis ride into the full-flow config
+        # too, re-resolved on the PROMOTION platform: a macro that platform does
+        # not ship cannot be placed, so that is a block, not a silent drop.
+        bound_macros = [str(n) for n in (meta.get("platform_macros") or [])]
+        if bound_macros:
+            catalog = acquire_filters.load_macro_catalog(platform, resolve_str_env("ORFS_ROOT", ""))
+            absent = [n for n in bound_macros if n not in catalog]
+            if absent:
+                result["status"] = "platform_macro_unavailable"
+                result["reason"] = (f"the design instantiates hard macro(s) {', '.join(absent)} "
+                                    f"that platform {platform} does not ship")
+                return _fail_after_init(result)
+            extra["ADDITIONAL_LEFS"] = " ".join(catalog[n]["lef"] for n in bound_macros)
+            extra["ADDITIONAL_LIBS"] = " ".join(catalog[n]["lib"] for n in bound_macros)
+            result["platform_macros"] = bound_macros
         config_text = render_config_mk(
             (assets / "config-template.mk").read_text(encoding="utf-8"),
             design=top, platform=platform, verilog_files=vendored, sdc_path=sdc_path,
@@ -1188,7 +1222,13 @@ def main() -> int:
     ap.add_argument("--run", action="store_true",
                     help="kick run_orfs.sh full flow after a successful promote")
     ap.add_argument("--dry-run", action="store_true")
+    acquire_filters.add_cli_args(ap)
     args = ap.parse_args()
+    try:
+        args.filter_spec = acquire_filters.FilterSpec.from_args(args)
+    except ValueError as exc:
+        print(f"bad filter: {exc}", file=sys.stderr)
+        return 2
 
     if args.place_density < 0.10:
         ap.error("--place-density below 0.10 violates the placer Hard Rule")

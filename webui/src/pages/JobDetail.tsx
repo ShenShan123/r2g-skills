@@ -3,7 +3,8 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import { ArrowLeft, Download, Square, X, Image as ImageIcon, FileText, LayoutGrid, Grid3x3, ChevronDown, ChevronRight,
          CheckCircle2, XCircle, AlertTriangle, Circle, MessagesSquare, Wand2, Loader2, Search, PackageOpen, RotateCcw, RefreshCw } from "lucide-react";
 import { api, ApiError, askAgent, Design, fmtClock, Job, jobStatus, JobEvent, OUTPUT_LABEL, PLATFORM_LABEL } from "../lib/api";
-import { StatusBadge, Stat, isActive } from "../components/ui";
+import { StatusBadge, Stat, isActive, viewStatus } from "../components/ui";
+import { filterChips } from "../components/FilterPanel";
 import DeleteResource from "../components/DeleteResource";
 import ConfirmDialog from "../components/ConfirmDialog";
 import StageViews from "../components/StageViews";
@@ -92,7 +93,8 @@ export default function JobDetail() {
   if (!job) return <div className="p-10 text-muted">{loadError ? <span className="text-bad">{t("加载失败，正在重试：")}{tb(loadError)}</span> : t("加载中…")}</div>;
   const ds = job.designs ?? [];
   const passed = ds.filter((d) => d.status === "passed").length;
-  const failed = ds.filter((d) => d.status === "failed").length;
+  const failed = ds.filter((d) => viewStatus(d) === "failed").length;
+  const filtered = ds.filter((d) => viewStatus(d) === "filtered").length;
   const cancelled = ds.filter((d) => d.status === "cancelled").length;
   const running = ds.filter((d) => d.status === "running").length;
   const pending = ds.filter((d) => d.status === "pending").length;
@@ -119,6 +121,7 @@ export default function JobDetail() {
             {Object.keys(job.spec?.params ?? {}).length
               ? <span className="text-accent2">{t("自定义参数：")}{Object.entries(job.spec.params).map(([k, v]) => `${PARAM_ZH[k] ? t(PARAM_ZH[k]) : k} ${typeof v === "object" ? t("已改") : v}`).join(t("、"))}</span>
               : t("r2g 经验参数")} · {job.id}
+            {filterChips(job.spec?.filters).length > 0 && <> · <span title={t("提交时设的筛选条件")}>{t("筛选：")}{filterChips(job.spec.filters).join(t("、"))}</span></>}
             {job.spec?.retry_of && <> · <Link className="text-accent hover:underline" to={`/jobs/${job.spec.retry_of}`}>{t("重新运行自 {id}", { id: job.spec.retry_of })}</Link></>}</div>
         </div>
         <div className="flex items-center gap-2">
@@ -134,14 +137,14 @@ export default function JobDetail() {
           {active ? (
             <>
               <div className="flex items-center gap-2 font-semibold"><Loader2 size={17} className="animate-spin text-run" />
-                {stopping ? t("正在停止所有未完成设计") : running ? t("正在处理") : t("排队等待计算资源")}{t(" · 已结束 {n}/{total}", { n: passed + failed + cancelled, total: ds.length })}</div>
+                {stopping ? t("正在停止所有未完成设计") : running ? t("正在处理") : t("排队等待计算资源")}{t(" · 已结束 {n}/{total}", { n: passed + failed + filtered + cancelled, total: ds.length })}</div>
               <div className="mt-1 text-sm text-muted">{t("{r} 运行 · {p} 排队 · {c} 已取消 · 已用 {m} 分钟", { r: running, p: pending, c: cancelled, m: minutes })}</div>
               {now && running > 0 && !stopping && <div className="mt-1 truncate text-sm text-muted">{now.design ?? ""} {tb(now.message)}</div>}
             </>) : (
             <>
-              <div className="font-semibold">{job.status === "cancelled" ? t("任务已停止：{n} 个设计已取消", { n: cancelled }) : passed ? t("完成：{n}/{total} 个设计通过", { n: passed, total: ds.length }) : t("没有设计通过（{n}/{total} 失败）", { n: failed, total: ds.length })}</div>
+              <div className="font-semibold">{job.status === "cancelled" ? t("任务已停止：{n} 个设计已取消", { n: cancelled }) : passed ? t("完成：{n}/{total} 个设计通过", { n: passed, total: ds.length }) : failed === 0 && filtered ? t("没有设计符合筛选条件（{n} 个已筛除）", { n: filtered }) : t("没有设计通过（{n}/{total} 失败）", { n: failed, total: ds.length })}</div>
               <div className="mt-1 text-sm text-muted">
-                {job.status === "cancelled" ? t("已完成的结果和报告保留。") : passed ? (signoffOnly ? t("通过的设计都已签核（DRC、LVS 干净）。") : t("通过的设计都已签核（DRC、LVS 干净）并通过数据集校验，已打包。")) : t("点开失败的设计查看原因，或让 agent 帮你分析。")}
+                {job.status === "cancelled" ? t("已完成的结果和报告保留。") : passed ? (signoffOnly ? t("通过的设计都已签核（DRC、LVS 干净）。") : t("通过的设计都已签核（DRC、LVS 干净）并通过数据集校验，已打包。")) : failed === 0 && filtered ? t("它们在综合前或布局布线前就停止了，没有占用后续算力。可以放宽条件后重新提交。") : t("点开失败的设计查看原因，或让 agent 帮你分析。")}
                 {passed > 0 && failed > 0 && !signoffOnly && t(" {n} 个失败的设计不在数据集里。", { n: failed })}{t(" 用时 {m} 分钟。", { m: minutes })}
               </div>
             </>)}
@@ -169,13 +172,13 @@ export default function JobDetail() {
           <p>{t("排队中的 {p} 个设计会取消，运行中的 {r} 个设计会立即停止（它们的 EDA 进程会被结束）。已经完成的设计、报告和数据集保留。", { p: pending, r: running })}</p>
           <p>{t("停止后不能继续；需要时可以把未通过的设计重新运行。")}</p>
         </ConfirmDialog>)}
-      <div className="mt-3 text-sm text-muted">{t("DRC + LVS 双清：")}<strong className="text-ok">{dual}</strong>{t(" · 数据集通过：{p} · 失败：{f}", { p: passed, f: failed })}
+      <div className="mt-3 text-sm text-muted">{t("DRC + LVS 双清：")}<strong className="text-ok">{dual}</strong>{t(" · 数据集通过：{p} · 失败：{f}", { p: passed, f: failed })}{filtered > 0 && t(" · 已筛除：{n}", { n: filtered })}
         <span className="ml-2 text-xs">{t("双清与数据集校验分别统计。")}</span></div>
 
       {ds.length > BIG ? <BatchList jobId={id} ds={ds} onOpen={setSel} /> : (
         <div className="mt-4 space-y-3">
           {ds.map((d) => <DesignCard key={d.name} jobId={id} d={d} onOpen={() => setSel(d.name)}
-            onRetry={!active && !deleting && ["failed", "cancelled"].includes(d.status) ? () => rerun([d.name]) : undefined} retryBusy={retry.busy} />)}
+            onRetry={!active && !deleting && ["failed", "cancelled"].includes(viewStatus(d)) ? () => rerun([d.name]) : undefined} retryBusy={retry.busy} />)}
         </div>)}
 
       <div className="mt-6">
@@ -201,7 +204,7 @@ export default function JobDetail() {
   );
 }
 
-const DOT: Record<string, string> = { passed: "bg-ok", failed: "bg-bad", running: "bg-run", pending: "bg-line", cancelled: "bg-warn" };
+const DOT: Record<string, string> = { passed: "bg-ok", failed: "bg-bad", running: "bg-run", pending: "bg-line", cancelled: "bg-warn", filtered: "bg-faint" };
 const BIG = 12;      // more designs than this: a filterable list instead of cards
 const PAGE = 50;
 
@@ -242,22 +245,23 @@ function BatchList({ jobId, ds, onOpen }: { jobId: string; ds: Design[]; onOpen:
   const [page, setPage] = useState(0);
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
-    ds.forEach((d) => { c[d.status] = (c[d.status] ?? 0) + 1; });
+    ds.forEach((d) => { const k = viewStatus(d); c[k] = (c[k] ?? 0) + 1; });
     return c;
   }, [ds]);
   const reasons = useMemo(() => {
     const m = new Map<string, number>();
-    ds.filter((d) => d.status === "failed").forEach((d) => m.set(reasonKey(d), (m.get(reasonKey(d)) ?? 0) + 1));
+    ds.filter((d) => viewStatus(d) === "failed").forEach((d) => m.set(reasonKey(d), (m.get(reasonKey(d)) ?? 0) + 1));
     return [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 6);
   }, [ds]);
-  const rows = ds.filter((d) => (filter === "all" || d.status === filter) && (!reason || reasonKey(d) === reason)
+  const rows = ds.filter((d) => (filter === "all" || viewStatus(d) === filter) && (!reason || reasonKey(d) === reason)
     && (!q || d.name.toLowerCase().includes(q.toLowerCase())));
   const pages = Math.max(1, Math.ceil(rows.length / PAGE));
   const shown = rows.slice(page * PAGE, page * PAGE + PAGE);
   const tabs: [string, string][] = [["all", t("全部")], ["running", t("运行中")], ["pending", t("排队中")], ["passed", t("数据集通过")], ["failed", t("失败")], ["cancelled", t("已取消")]];
+  if (counts.filtered) tabs.push(["filtered", t("已筛除")]);
   return (
     <div className="mt-4 space-y-3">
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-6">
+      <div className={`grid grid-cols-2 gap-2 ${tabs.length > 6 ? "sm:grid-cols-7" : "sm:grid-cols-6"}`}>
         {tabs.map(([k, l]) => (
           <button key={k} onClick={() => { setFilter(k); setReason(null); setPage(0); }}
             className={`rounded-xl border px-3 py-2 text-left ${filter === k ? "border-accent bg-accent/10" : "border-line bg-panel hover:bg-panel2"}`}>
@@ -289,8 +293,8 @@ function BatchList({ jobId, ds, onOpen }: { jobId: string; ds: Design[]; onOpen:
             <button key={d.name} onClick={() => onOpen(d.name)} className="flex w-full items-center gap-3 px-3 py-2.5 text-left hover:bg-panel2/60">
               <span className={`h-2 w-2 shrink-0 rounded-full ${DOT[d.status] ?? "bg-line"}`} />
               <span className="w-40 shrink-0 truncate font-mono text-sm sm:w-56">{d.name}</span>
-              <span className={`min-w-0 flex-1 truncate text-xs ${d.status === "failed" ? "text-bad" : "text-muted"}`}>{plain(d)}</span>
-              <StatusBadge status={d.status} />
+              <span className={`min-w-0 flex-1 truncate text-xs ${viewStatus(d) === "failed" ? "text-bad" : "text-muted"}`}>{plain(d)}</span>
+              <StatusBadge status={viewStatus(d)} />
             </button>))}
           {shown.length === 0 && <div className="px-3 py-6 text-center text-sm text-muted">{t("没有符合条件的设计")}</div>}
         </div>
@@ -312,7 +316,7 @@ function plain(d: Design): string {
   const v = d.detail?.verify;
   if (d.status === "pending") return t("排队中，等待空闲的算力");
   if (d.status === "passed") return v ? t("完成：签核通过，数据集校验 {n}/{total} 项全部通过", { n: v.passed, total: v.total }) : t("完成");
-  if (d.status === "failed") return tb(d.detail?.reason) ?? t("失败");
+  if (d.status === "failed") return tb(d.detail?.reason) ?? t("失败");   // a filtered design reads its own reason too
   if (d.status === "cancelled") return t("已取消");
   return t("正在{stage}…", { stage: STAGE_ZH[d.stage] ? t(STAGE_ZH[d.stage]) : d.stage });
 }
@@ -326,11 +330,11 @@ function DesignCard({ jobId, d, onOpen, onRetry, retryBusy }: { jobId: string; d
     <div className="card p-4 md:p-5">
       <div className="flex items-center gap-3">
         <div className="min-w-0 flex-1 truncate font-mono font-semibold">{d.name}</div>
-        <StatusBadge status={d.status} />
+        <StatusBadge status={viewStatus(d)} />
         <button className="btn-ghost px-3 py-1.5" onClick={onOpen}>{t("详情")}</button>
       </div>
       <div className="mt-4"><StageViews jobId={jobId} d={d} /></div>
-      <p className={`mt-3 text-sm ${d.status === "failed" ? "text-bad" : "text-muted"}`}>{plain(d)}</p>
+      <p className={`mt-3 text-sm ${viewStatus(d) === "failed" ? "text-bad" : "text-muted"}`}>{plain(d)}</p>
       {(s || so) && (
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
           {s && <span>{t("{cells} 个单元 · die {die} µm{b} · 时钟 {p} ns{ps}", { cells: s.cells, die: s.die_side_um, p: s.period_ns,
@@ -348,9 +352,9 @@ function DesignCard({ jobId, d, onOpen, onRetry, retryBusy }: { jobId: string; d
             {repaired && <li>{t("签核未通过后自动诊断并修复（{n} 步，见详情）", { n: d.detail.repair.length })}</li>}
           </ul>
         </div>)}
-      {(d.status === "failed" || onRetry) && (
+      {(viewStatus(d) === "failed" || onRetry) && (
         <div className="mt-3 flex flex-wrap gap-2">
-          {d.status === "failed" && (
+          {viewStatus(d) === "failed" && (
             <Link className="btn-ghost" to={askAgent(t("任务 {job} 里的设计 {name} 失败了，帮我分析原因并告诉我怎么改", { job: jobId, name: d.name }))}>
               <MessagesSquare size={15} /> {t("让 agent 分析原因")}</Link>)}
           {onRetry && (
@@ -464,7 +468,13 @@ function DesignPanel({ jobId, d, output, onClose }: { jobId: string; d: Design; 
                     })}
                   </div>
                 </section>)}
-              {d.status === "failed" && (
+              {viewStatus(d) === "filtered" && (
+                <div className="rounded-xl border border-line bg-panel2/60 p-4 text-sm">
+                  <div className="font-medium">{d.detail.filtered.stage === "prepare" ? t("已筛除：在综合前停止") : t("已筛除：在布局布线前停止")}</div>
+                  <div className="mt-1 text-muted">{tb(d.detail?.reason)}</div>
+                  <div className="mt-2 text-xs text-faint">{t("这不是失败：设计不符合提交时设的筛选条件，所以没有继续占用算力。")}</div>
+                </div>)}
+              {viewStatus(d) === "failed" && (
                 <div className="rounded-xl border border-bad/40 bg-bad/10 p-4 text-sm">
                   <div className="font-medium text-bad">{t("失败于：")}{STAGE_ZH[d.detail?.failed_stage] ? t(STAGE_ZH[d.detail?.failed_stage]) : d.detail?.failed_stage}</div>
                   <div className="mt-1 text-muted">{tb(d.detail?.reason)}</div>

@@ -49,6 +49,34 @@ STAGE_LABEL = {"prepare": "准备工程", "synth": "综合", "size": "定尺寸�
                "preview": "版图预览"}
 
 
+def _want(lo, hi) -> str:
+    if lo is not None and hi is not None:
+        return "%d–%d" % (lo, hi)
+    return "≥%d" % lo if lo is not None else "≤%d" % hi
+
+
+def filter_reason_text(reason: dict, measured: dict, fspec) -> str:
+    """One filter reason as the user reads it (the rule module's own `detail`
+    is English, for the command line)."""
+    c, unknown = reason["criterion"], reason["verdict"] == "unknown"
+    if c == "rtl_loc":
+        return "RTL 行数未能统计" if unknown else "RTL %d 行，要求 %s" % (
+            measured.get("rtl_loc"), _want(fspec.min_rtl_loc, fspec.max_rtl_loc))
+    if c == "testbench":
+        if unknown:
+            return "未能扫描测试平台"
+        return "没有驱动该设计的测试平台" if fspec.testbench == "required" else "存在驱动该设计的测试平台"
+    if c == "cells":
+        return "单元数未能统计" if unknown else "综合后 %d 个单元，要求 %s" % (
+            measured.get("cells"), _want(fspec.min_cells, fspec.max_cells))
+    if c == "macros":
+        if unknown:
+            return "硬宏数量未能统计"
+        want = "不含硬宏" if fspec.macros == "none" else _want(fspec.min_macros, fspec.max_macros) + " 个"
+        return "综合后 %d 个硬宏，要求 %s" % (measured.get("macro_count"), want)
+    return "%s：%s" % (c, reason.get("detail", ""))
+
+
 class Cancelled(Exception):
     pass
 
@@ -228,7 +256,7 @@ class Pipeline:
     # -- public -------------------------------------------------------------
     def submit(self, sources: list[dict], platform: str = "nangate45", title: str = "",
                output: str = "graph", params: dict | None = None, session_id: str | None = None,
-               retry_of: str | None = None) -> str:
+               retry_of: str | None = None, filters: dict | None = None) -> str:
         """sources: [{"name":..., "path":..., "top": optional}]"""
         if output not in OUTPUTS:
             raise ValueError("output must be one of %s" % ", ".join(OUTPUTS))
@@ -243,6 +271,10 @@ class Pipeline:
             designs.append({"name": name, "detail": {"source": str(s["path"]), "top": s.get("top"),
                                                      "requested_top": s.get("top")}})
         spec = {"platform": platform, "output": output, "sources": sources, "params": params or {}}
+        from . import rtl_search
+        fspec = rtl_search.filter_spec(filters)   # a bad filter is refused here, not per design
+        if fspec.active:
+            spec["filters"] = fspec.to_dict(drop_defaults=True)
         if session_id:
             spec['session_id'] = session_id
         if retry_of:
@@ -540,6 +572,35 @@ class Pipeline:
             # Visualisation is optional and cannot change a design's verdict.
             self.store.event(jid, name, stage, 'info', '阶段预览暂不可用：' + str(exc))
 
+    def _filter_spec(self, jid):
+        """The job's acquisition filters (None when it has none)."""
+        raw = (self.store.job(jid) or {}).get("spec", {}).get("filters")
+        if not raw:
+            return None
+        from . import rtl_search
+        return rtl_search.filter_spec(raw)
+
+    def _filtered_out(self, jid, name, stage, reasons: list[dict], measured: dict, fspec) -> None:
+        """End a design the job's filters rule out, BEFORE the next (costlier) stage.
+
+        It is not a flow failure and is not recorded as one: nothing is ingested
+        into the knowledge store, the event kind is `filtered`, and
+        detail.filtered carries the criterion and the numbers so the UI and
+        retry treat it as set aside, not broken. (The designs table has no status
+        of its own for it; `failed` + detail.filtered is the encoding.)"""
+        self._check_cancel(jid)
+        unknown = all(r["verdict"] == "unknown" for r in reasons)
+        text = "；".join(filter_reason_text(r, measured, fspec) for r in reasons)
+        where = "综合前" if stage == "prepare" else "布局布线前"
+        msg = ("无法确认是否符合筛选条件，已在%s停止：%s" if unknown
+               else "不符合筛选条件，已在%s停止：%s") % (where, text)
+        self._capture_view(jid, name, stage)
+        self.store.event(jid, name, stage, "filtered", msg, {"reasons": reasons, "measured": measured})
+        self.store.set_design(jid, name, status=FAILED, detail={
+            "failed_stage": stage, "reason": msg,
+            "filtered": {"stage": stage, "reasons": reasons, "measured": measured,
+                         "unverified": unknown}})
+
     def _fail(self, jid, name, stage, msg, data=None):
         self._check_cancel(jid)
         self._capture_view(jid, name, stage)
@@ -626,6 +687,20 @@ class Pipeline:
         for m in meta["missing_data_files"]:
             self._fail_soft(jid, name, "prepare", "缺少数据文件：%s 里的 $readmem 读取 %s，%s；请补传这个文件"
                             % (m["file"], m["reference"], m["reason"]), m)
+        # Filters the SOURCE can answer are checked here, before synthesis is spent
+        # on a design that cannot pass them (see rtl-acquire acquire_filters.py).
+        fspec = self._filter_spec(jid)
+        acq: dict = {}
+        if fspec is not None:
+            from . import rtl_search
+            F = rtl_search.filters_mod()
+            acq = rtl_search.source_metrics(src, meta["files"], meta["top"], platform)
+            self.store.set_design(jid, name, detail={"acquisition": acq})
+            source = [r for r in F.static_verdict(fspec, acq)["reasons"]
+                      if r["criterion"] in ("rtl_loc", "testbench") and r["verdict"] != F.PASS]
+            if source:
+                self._filtered_out(jid, name, "prepare", source, acq, fspec)
+                return
         # synth, then at most one re-run per frontend recipe whose signature is in the log
         self._stage(jid, name, "synth")
         tried: list[str] = []
@@ -704,6 +779,23 @@ class Pipeline:
         if sizing["binding"] == "fixed" and sizing["rule_die_side_um"] > sizing["die_side_um"]:
             self._fail_soft(jid, name, "size", "固定 die %g µm 小于规则算出的 %g µm，可能放不下或拥塞"
                             % (sizing["die_side_um"], sizing["rule_die_side_um"]))
+        # Cells and hard-macro instances are exact now: a design outside the
+        # wanted range stops here, before place-and-route -- by far the most
+        # expensive part of the flow.
+        if fspec is not None and (fspec.cells_active or fspec.macros_active):
+            try:
+                census = F.netlist_census(run / "results" / "1_2_yosys.v", meta["top"],
+                                          rtl_search.macro_catalog(platform))
+                macro_count = census["macro_count"]
+            except (OSError, ValueError):
+                macro_count = None
+            acq = {**acq, "cells": sizing["cells"], "macro_count": macro_count}
+            self.store.set_design(jid, name, detail={"acquisition": acq})
+            exact = [r for r in F.post_synth_verdict(fspec, sizing["cells"], macro_count)["reasons"]
+                     if r["verdict"] != F.PASS]
+            if exact:
+                self._filtered_out(jid, name, "size", exact, acq, fspec)
+                return
         cores = self._flow_cores(sizing["cells"])
         # flow
         self._stage(jid, name, "flow")

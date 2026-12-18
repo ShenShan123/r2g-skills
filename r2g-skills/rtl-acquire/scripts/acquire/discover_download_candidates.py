@@ -27,6 +27,8 @@ from skill_env import (
     workspace_path,
 )
 from common.rtl_risk import ram_macro_risk_tokens
+from common import acquire_filters as filters
+from skill_env import resolve_str_env
 
 DEFAULT_DOWNLOADS = default_downloads_root()
 DEFAULT_OUT = workspace_path("candidates/downloads_discovered_candidates.csv")
@@ -873,6 +875,30 @@ def rank_candidate(info: dict) -> tuple[int, int, int, int, str]:
     return (-topness, -control_hits, -line_count, -len(info["bundle_paths"]), str(info["rel"]))
 
 
+# Measured once per candidate at discovery and carried on its row (schema:
+# references/candidate_csv_schema.md "Acquisition-filter columns").
+METRIC_COLUMNS = ["rtl_loc", "has_testbench", "testbench_files", "macro_refs",
+                  "closure_complete", "filter_static", "filter_reason", "filter_fit"]
+
+
+def _calibration_pairs() -> list[tuple[int, int]]:
+    """(rtl_loc, cells) of designs this corpus already synthesized: the cells
+    predictor narrows on the corpus's own measurements, never on a guess."""
+    pairs: list[tuple[int, int]] = []
+    if EXT_INDEX.exists():
+        try:
+            with EXT_INDEX.open(newline="", encoding="utf-8") as fh:
+                for row in csv.DictReader(fh):
+                    if row.get("status") == "success" and row.get("rtl_loc") and row.get("cells"):
+                        try:
+                            pairs.append((int(row["rtl_loc"]), int(row["cells"])))
+                        except ValueError:
+                            continue
+        except OSError:
+            pass
+    return pairs
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Discover likely suitable nangate45 graph-expansion candidates from local downloads.")
     parser.add_argument("--downloads-root", type=Path, default=DEFAULT_DOWNLOADS)
@@ -889,7 +915,23 @@ def main() -> None:
                              "permanently block a retry after a fix)")
     parser.add_argument("--max-candidates-per-repo", type=int, default=8)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--filtered-out-csv", type=Path, default=None,
+                        help="where candidates the filters rule out before synthesis are listed "
+                             "with the reason (default: <out-csv stem>_filtered.csv)")
+    filters.add_cli_args(parser)
     args = parser.parse_args()
+    try:
+        spec = filters.FilterSpec.from_args(args)
+    except ValueError as exc:
+        raise SystemExit(f"bad filter: {exc}")
+    # A repository scanned under one filter set must be re-scanned under another:
+    # the candidates the first one ruled out were never emitted, and an
+    # "unchanged, skip" would lose them for good.
+    filter_signature = json.dumps(spec.to_dict(drop_defaults=True), sort_keys=True)
+    macro_catalog = filters.load_macro_catalog(
+        resolve_str_env("R2G_ACQUIRE_PLATFORM", "nangate45"), resolve_str_env("ORFS_ROOT", ""))
+    predictor = filters.CellPredictor.calibrate(_calibration_pairs())
+    filtered_rows: list[dict[str, str]] = []
 
     existing, existing_paths, excluded_paths = load_existing_names_and_paths()
     if args.retry_excluded:
@@ -981,6 +1023,7 @@ def main() -> None:
             and state.get("rtl_inventory_signature") == inventory_signature
             and state.get("discovery_schema_version") == DISCOVERY_SCHEMA_VERSION
             and state.get("status") == "scanned"
+            and state.get("filter_signature", "{}") == filter_signature
         ):
             skipped_repo_count += 1
             skipped_repo_dirs.add(repo_name)
@@ -994,6 +1037,7 @@ def main() -> None:
             continue
 
         state["signature"] = signature
+        state["filter_signature"] = filter_signature
         state["status"] = "scanning"
         state["rtl_file_count"] = len(rtl_file_hashes)
         state["rtl_inventory_signature"] = inventory_signature
@@ -1094,6 +1138,7 @@ def main() -> None:
         candidates.sort(key=rank_candidate)
         kept_for_repo = 0
         repo_index: dict[str, list[Path]] | None = None
+        tb_index: filters.TestbenchIndex | None = None
         for info in candidates:
             if args.max_candidates_per_repo > 0 and kept_for_repo >= args.max_candidates_per_repo:
                 break
@@ -1106,9 +1151,52 @@ def main() -> None:
             design_norm = norm_name(design)
             if design_norm in existing or design_norm in seen_designs:
                 continue
+            bundle_paths = info["bundle_paths"]
+            expected_top = infer_expected_top(path, info["rtl_text"])
+            # Stage 2 of the acquisition filters: everything the SOURCE can tell,
+            # measured once here and carried on the candidate row, so no later
+            # step re-derives it and a candidate that cannot pass never reaches
+            # synthesis (see common/acquire_filters.py).
+            external = sorted({
+                name for p in bundle_paths
+                for name in file_infos.get(p, {}).get("instantiated", ())
+                if name not in module_to_path})
+            tb_index = tb_index or filters.TestbenchIndex(repo_dir)     # one pass per repository
+            tb = tb_index.for_top(expected_top, bundle_paths)
+            metrics = {
+                "rtl_loc": filters.bundle_rtl_loc(bundle_paths),
+                "has_testbench": tb["has_testbench"],
+                "macro_refs": filters.macro_refs(external, (), macro_catalog) if macro_catalog else None,
+                "closure_complete": not external and not info.get("bundle_unresolved")
+                and not _closure_macros(info, file_infos),
+            }
+            static = filters.static_verdict(spec, metrics, predictor)
+            decision = filters.presynth_decision(
+                spec, metrics, predictor, verify_predicted=args.filter_verify_predicted)
+            metric_cols = {
+                "rtl_loc": str(metrics["rtl_loc"]),
+                "has_testbench": {True: "yes", False: "no", None: "unknown"}[metrics["has_testbench"]],
+                "testbench_files": ";".join(tb["files"][:5]),
+                "macro_refs": "unknown" if metrics["macro_refs"] is None
+                else ("+".join(metrics["macro_refs"]) or "none"),
+                "closure_complete": "yes" if metrics["closure_complete"] else "no",
+                "filter_static": static["verdict"] if spec.active else "",
+                "filter_reason": filters.reason_text(static) if spec.active else "",
+                "filter_fit": f"{filters.fit_rank(spec, metrics, predictor):.3f}" if spec.active else "",
+            }
+            if decision["action"] == "skip":
+                # Ruled out before synthesis: listed with the reason, not kept,
+                # and NOT counted against this repository's candidate cap -- the
+                # cap is for candidates worth running.
+                filtered_rows.append({
+                    "design": design, "expected_top": expected_top, "source_path": str(path),
+                    "basis": decision["basis"], **metric_cols,
+                    "filter_static": filters.REJECT,
+                    "filter_reason": filters.reason_text({"reasons": decision["reasons"]}),
+                })
+                continue
             seen_designs.add(design_norm)
             seen_paths.add(path_key)
-            bundle_paths = info["bundle_paths"]
             if repo_index is None:
                 repo_index = repo_file_index(repo_dir)
             include_dirs = sorted({str(p.parent.resolve()) for p in bundle_paths}
@@ -1128,8 +1216,9 @@ def main() -> None:
                     "source": "downloads",
                     "design": design,
                     "priority": priority,
-                    "expected_top": infer_expected_top(path, info["rtl_text"]),
+                    "expected_top": expected_top,
                     "source_path": str(path),
+                    **metric_cols,
                     "rtl_files": ";".join(str(p) for p in bundle_paths),
                     "include_dirs": ";".join(include_dirs),
                     "notes": (
@@ -1174,11 +1263,27 @@ def main() -> None:
     with args.out_csv.open("w", newline="") as f:
         writer = csv.DictWriter(
             f,
-            fieldnames=["source", "design", "priority", "expected_top", "source_path", "rtl_files", "include_dirs", "notes"],
+            fieldnames=["source", "design", "priority", "expected_top", "source_path", "rtl_files",
+                        "include_dirs", "notes", *METRIC_COLUMNS],
         )
         writer.writeheader()
         writer.writerows(rows)
     write_scan_state(args.scan_state_json, scan_state)
+    if spec.active:
+        filtered_csv = args.filtered_out_csv or args.out_csv.with_name(
+            args.out_csv.stem + "_filtered.csv")
+        with filtered_csv.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=["design", "expected_top", "source_path", "basis",
+                                                   *METRIC_COLUMNS])
+            writer.writeheader()
+            writer.writerows(filtered_rows)
+        by_criterion = Counter(r["filter_reason"].split(":", 1)[0] for r in filtered_rows)
+        print(f"filters {spec.describe()}")
+        print(f"cells_predictor {predictor.source} samples={predictor.samples} "
+              f"cells_per_line={predictor.low:.3g}..{predictor.high:.3g}")
+        print(f"filtered_before_synthesis {len(filtered_rows)} "
+              + " ".join(f"{k}={v}" for k, v in sorted(by_criterion.items())))
+        print(f"wrote {filtered_csv}")
 
     print(f"wrote {args.out_csv}")
     print(f"candidate_count {len(rows)}")

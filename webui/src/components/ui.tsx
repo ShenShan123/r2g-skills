@@ -1,4 +1,4 @@
-import { CheckCircle2, CircleDashed, Loader2, XCircle, Ban, Minus } from "lucide-react";
+import { CheckCircle2, CircleDashed, Loader2, XCircle, Ban, Minus, Filter } from "lucide-react";
 import { useId } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -13,7 +13,11 @@ export const STATUS: Record<string, { label: string; cls: string; Icon: any }> =
   finalizing: { label: "打包中", cls: "bg-run/15 text-run", Icon: Loader2 },
   pending: { label: "排队中", cls: "bg-faint/15 text-muted", Icon: CircleDashed },
   cancelled: { label: "已取消", cls: "bg-warn/15 text-warn", Icon: Ban },
+  // not a job status: a design the acquisition filters set aside (stored as failed + detail.filtered)
+  filtered: { label: "已筛除", cls: "bg-faint/15 text-muted", Icon: Filter },
 };
+/** A design's status as the pages show it: one the filters set aside is "filtered", not a failure. */
+export const viewStatus = (d: { status: string; detail?: any }) => (d.status === "failed" && d.detail?.filtered ? "filtered" : d.status);
 export const isActive = (s: string) => ["running", "pending", "finalizing", "cancelling"].includes(s);
 
 export function StatusBadge({ status }: { status: string }) {
@@ -60,9 +64,16 @@ export const STEPS = [
   { label: "校验", stages: ["verify", "preview"] },
 ];
 
-type StepState = "done" | "now" | "fail" | "todo" | "skip";
+type StepState = "done" | "now" | "fail" | "todo" | "skip" | "stop";
 
-export function stepStates(stage: string, status: string, repaired: boolean): StepState[] {
+/** `filteredAt`: the design was set aside by the acquisition filters at this pipeline stage. That is
+ *  a stop, not a failure: before synthesis ("prepare") the first step is where it stopped; after
+ *  synthesis ("size") synthesis is done and it stopped at the door of place & route. */
+export function stepStates(stage: string, status: string, repaired: boolean, filteredAt?: string): StepState[] {
+  if (filteredAt) {
+    const at = filteredAt === "prepare" ? 0 : 1;
+    return STEPS.map((_, i) => (i < at ? "done" : i === at ? "stop" : "todo"));
+  }
   if (status === "pending" && (!stage || stage === "prepare")) return STEPS.map(() => "todo");
   const cur = stage === "done" ? STEPS.length : Math.max(0, STEPS.findIndex((s) => s.stages.includes(stage)));
   return STEPS.map((s, i) => {
@@ -73,12 +84,13 @@ export function stepStates(stage: string, status: string, repaired: boolean): St
 }
 
 /** A labelled step track: what has happened, what is happening, what is next. */
-export function StepTrack({ stage, status, repaired, selected, onSelect }: { stage: string; status: string; repaired: boolean;
-  selected?: string; onSelect?: (index: number) => void }) {
-  const st = stepStates(stage, status, repaired);
+export function StepTrack({ stage, status, repaired, selected, onSelect, filteredAt }: { stage: string; status: string; repaired: boolean;
+  selected?: string; onSelect?: (index: number) => void; filteredAt?: string }) {
+  const st = stepStates(stage, status, repaired, filteredAt);
   const dot: Record<StepState, string> = {
     done: "bg-ok text-onaccent", now: "bg-run text-onaccent animate-pulse2", fail: "bg-bad text-onaccent",
     todo: "bg-panel2 text-faint border border-line", skip: "bg-panel2 text-faint border border-line",
+    stop: "bg-panel2 text-muted border border-muted/60",
   };
   return (
     <ol className="flex items-start" aria-label={t("整体流程进度")}>
@@ -89,12 +101,12 @@ export function StepTrack({ stage, status, repaired, selected, onSelect }: { sta
             <button type="button" disabled={!onSelect} onClick={() => onSelect?.(i)} aria-label={t("查看{step}阶段图", { step: t(s.label) })}
               className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${dot[st[i]]} ${selected && s.stages.includes(selected) ? "ring-2 ring-accent ring-offset-2 ring-offset-panel" : ""}`}>
               {st[i] === "done" ? <CheckCircle2 size={14} /> : st[i] === "fail" ? <XCircle size={14} /> :
-               st[i] === "skip" ? <Minus size={12} /> : i + 1}
+               st[i] === "skip" ? <Minus size={12} /> : st[i] === "stop" ? <Filter size={12} /> : i + 1}
             </button>
             <div className={`h-0.5 flex-1 ${i === STEPS.length - 1 ? "invisible" : st[i + 1] === "todo" ? "bg-line" : "bg-ok/60"}`} />
           </div>
           <span className={`mt-1.5 truncate text-[11px] ${st[i] === "now" ? "font-medium text-run" : st[i] === "fail" ? "font-medium text-bad" : "text-muted"}`}>
-            {t(s.label)}{st[i] === "skip" ? t("（无需）") : ""}
+            {t(s.label)}{st[i] === "skip" ? t("（无需）") : st[i] === "stop" ? t("（已筛除）") : ""}
           </span>
         </li>))}
     </ol>

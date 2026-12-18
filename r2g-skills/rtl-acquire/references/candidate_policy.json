@@ -11,5 +11,8 @@
     "skip_testbench_paths": true,
     "prefer_generated_rtl_when_build_markers_exist": true,
     "prefer_medium_large_designs": true
+  },
+  "filters": {
+    "_comment": "Standing acquisition filters for run_expansion_round.py; command-line flags override them. Keys starting with _ are ignored. Fields: min_rtl_loc, max_rtl_loc, min_cells, max_cells, macros (any|none|required), min_macros, max_macros, testbench (any|required|absent). Example: \"min_cells\": 1000, \"macros\": \"none\". Empty = no filtering."
   }
 }

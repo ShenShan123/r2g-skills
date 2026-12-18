@@ -71,6 +71,7 @@ from common.frontend_capability import (  # noqa: E402
     frontend_available,
     select_frontend,
 )
+from common import acquire_filters as filters  # noqa: E402
 from common.rtl_readiness import (  # noqa: E402
     assess as assess_rtl_readiness,
     find_status_root,
@@ -149,6 +150,12 @@ INDEX_FIELDS = [
     "graph_format",
     "duplicate_reason",
     "notes",
+    # Acquisition metrics (common/acquire_filters.py). Blank on rows written
+    # before 2026-12-18 and on rows that never reached the measuring stage:
+    # blank means NOT MEASURED, never 0.
+    "rtl_loc",
+    "macro_count",
+    "has_testbench",
 ]
 
 # Corpus knowledge from the source skill: designs whose RTL infers memories
@@ -293,8 +300,135 @@ def restore_rows_from_output_root(out_root: Path) -> dict[str, dict]:
             "graph_format": str(meta.get("graph_schema_version") or GRAPH_FORMAT),
             "duplicate_reason": str(meta.get("duplicate_reason", "")),
             "notes": str(meta.get("notes", "")),
+            **_metric_columns(meta.get("acquisition_metrics") or {}),
         }
     return rows
+
+
+def _metric_columns(metrics: dict) -> dict[str, str]:
+    """Index columns for the acquisition metrics; a value that was not measured
+    stays blank (blank is "unknown", never 0 / "no")."""
+    tb = metrics.get("has_testbench")
+    return {
+        "rtl_loc": "" if metrics.get("rtl_loc") is None else str(metrics["rtl_loc"]),
+        "macro_count": "" if metrics.get("macro_count") is None else str(metrics["macro_count"]),
+        "has_testbench": {True: "yes", False: "no"}.get(tb, ""),
+    }
+
+
+# --- acquisition filters (common/acquire_filters.py) -------------------------
+#
+# A filtered-out design is NOT a failure and must never look like one: half the
+# repair/report scripts treat every non-success index row as a failure to
+# diagnose, score against its repository, or retry. So filtered designs never
+# enter index.csv and never leave a per-design directory behind (the index
+# rebuilder would read a bare directory as synth_failed). They go to a ledger of
+# their own, <out_root>/_filtered/filtered.csv, with the stage, the basis and
+# the numbers; the rebuilder skips `_`-prefixed directories.
+FILTER_LEDGER_FIELDS = ["design", "top", "stage", "basis", "criterion", "reason", "rtl_loc",
+                        "cells", "macro_count", "has_testbench", "source_path", "filters", "at"]
+# design -> {macro name: {lef, lib}} bound for its synthesis (see write_project)
+_BOUND_MACROS: dict[str, dict[str, dict]] = {}
+
+
+def filtered_dir(out_root: Path) -> Path:
+    return out_root / "_filtered"
+
+
+def load_filter_ledger(out_root: Path) -> dict[str, dict]:
+    path = filtered_dir(out_root) / "filtered.csv"
+    if not path.exists():
+        return {}
+    with path.open("r", newline="", encoding="utf-8") as fh:
+        return {row["design"]: row for row in csv.DictReader(fh)}
+
+
+def write_filter_ledger(out_root: Path, ledger: dict[str, dict]) -> None:
+    path = filtered_dir(out_root) / "filtered.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".csv.tmp")
+    with tmp.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=FILTER_LEDGER_FIELDS, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(ledger[d] for d in sorted(ledger))
+    tmp.replace(path)
+
+
+def _int_or_none(value) -> int | None:
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _instantiated_macros(source_paths: list[Path], catalog: dict) -> list[str]:
+    """Platform macros the bundle instantiates and does not define itself."""
+    if not catalog:
+        return []
+    found: set[str] = set()
+    defined: set[str] = set()
+    for path in source_paths:
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        hits = [name for name in catalog if name in text]
+        if not hits:
+            continue
+        body = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
+        for name in hits:
+            if re.search(r"\bmodule\s+%s\b" % re.escape(name), body):
+                defined.add(name)
+            elif filters._instantiates(body, name):
+                found.add(name)
+    return sorted(found - defined)
+
+
+def _testbench_scan_root(source_path: Path) -> Path | None:
+    """Where to look for a testbench: the cloned repository; for a local tree
+    the enclosing git checkout, else the directory above the source's own (the
+    usual rtl/ + tb/ layout). Never the filesystem root or $HOME."""
+    repo = _upstream_repo_dir(source_path)
+    if repo is not None:
+        return repo
+    source_path = source_path.resolve()
+    for anc in source_path.parents:
+        if (anc / ".git").exists():
+            return anc
+    parent = source_path.parent.parent
+    if parent in (Path(parent.anchor), Path.home()) or len(parent.parts) < 3:
+        return source_path.parent
+    return parent
+
+
+def candidate_metrics(candidate: dict, source_paths: list[Path], top: str, catalog: dict,
+                      tb_cache: dict, *, need_testbench: bool) -> dict:
+    """The pre-synthesis metrics of one candidate: taken from its CSV row when
+    discovery measured them, measured here otherwise (a hand-written CSV)."""
+    rtl_loc = _int_or_none(candidate.get("rtl_loc"))
+    if rtl_loc is None:
+        rtl_loc = filters.bundle_rtl_loc(source_paths)
+    has_tb = {"yes": True, "no": False}.get((candidate.get("has_testbench") or "").strip().lower())
+    if has_tb is None and need_testbench:
+        repo = _testbench_scan_root(source_paths[0])
+        if repo is not None:
+            index = tb_cache.get(repo)
+            if index is None:
+                index = tb_cache[repo] = filters.TestbenchIndex(repo)
+            has_tb = index.for_top(top, source_paths)["has_testbench"]
+    refs = _instantiated_macros(source_paths, catalog) if catalog else None
+    closure = {"yes": True, "no": False}.get((candidate.get("closure_complete") or "").strip().lower())
+    return {"rtl_loc": rtl_loc, "has_testbench": has_tb, "macro_refs": refs,
+            "closure_complete": closure}
+
+
+def _calibration_pairs(rows_by_design: dict, ledger: dict) -> list[tuple[int, int]]:
+    pairs = []
+    for row in list(rows_by_design.values()) + list(ledger.values()):
+        loc, cells = _int_or_none(row.get("rtl_loc")), _int_or_none(row.get("cells"))
+        if loc and cells and row.get("status", "success") == "success":
+            pairs.append((loc, cells))
+    return pairs
 
 
 # --- RTL front-end (ported intact from the source skill) --------------------
@@ -736,6 +870,14 @@ def write_project(
         | {str(p.resolve()) for p in extra_include_dirs}
     )
     lines.append("export VERILOG_INCLUDE_DIRS = " + " ".join(include_dirs))
+    # Platform hard macros the RTL instantiates (fakeram45_*, sky130_sram_*):
+    # bound as liberty blackboxes so the design synthesizes with its macros in
+    # place instead of failing on an undefined module. Their instances are what
+    # the hard-macro filter counts.
+    bound = _BOUND_MACROS.get(design) or {}
+    if bound:
+        lines.append("export ADDITIONAL_LEFS = " + " ".join(bound[m]["lef"] for m in sorted(bound)))
+        lines.append("export ADDITIONAL_LIBS = " + " ".join(bound[m]["lib"] for m in sorted(bound)))
     (constraints / "config.mk").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return project
 
@@ -1434,7 +1576,22 @@ def main() -> int:
                              "that pushes risk-flagged / resource_tier=high "
                              "candidates to the tail of the round; run in CSV "
                              "order instead. Ignored when --candidate-names is given.")
+    parser.add_argument("--target-accepted", type=int, default=0,
+                        help="stop the round once this many designs were synthesized AND "
+                             "accepted by the filters. Candidates run best-fit first, so the "
+                             "target is reached with the fewest synthesis runs; the rest stay "
+                             "untouched for a later round. 0 = run everything.")
+    parser.add_argument("--no-bind-platform-macros", action="store_true",
+                        help="do not bind platform hard macros the RTL instantiates (such a "
+                             "design then fails synthesis on the undefined module, as before "
+                             "2026-12-18)")
+    filters.add_cli_args(parser)
     args = parser.parse_args()
+    try:
+        spec = filters.FilterSpec.from_args(args)
+    except ValueError as exc:
+        print(f"bad filter: {exc}", file=sys.stderr)
+        return 2
 
     # A configured graph interpreter that cannot start would fail every design's
     # graph stage; stop the round here instead (unset still SKIPs per design).
@@ -1485,8 +1642,107 @@ def main() -> int:
                          key=lambda d: (candidate_order.get(d, 10**9), d))
         write_index(index_path, [rows_by_design[d] for d in ordered])
 
+    # ---- plan: decide, before anything runs, what is worth synthesizing ------
+    # Every check here is a file read. A candidate the filters rule out costs no
+    # synthesis and leaves no design directory; the survivors are ordered so the
+    # likeliest to pass run first.
+    macro_catalog = ({} if args.no_bind_platform_macros
+                     else filters.load_macro_catalog(acquire_platform(),
+                                                     resolve_str_env("ORFS_ROOT", "")))
+    ledger = load_filter_ledger(out_root)
+    predictor = filters.CellPredictor.calibrate(_calibration_pairs(rows_by_design, ledger))
+    csv_base_dirs = [args.candidate_csv.resolve().parent, REPO_ROOT]
+    plan_metrics: dict[str, dict] = {}
+    counts = {"candidates": len(candidates), "skipped_exact": 0, "skipped_predicted": 0,
+              "skipped_unverified": 0, "skipped_cached": 0, "synthesized": 0, "accepted": 0, "rejected_after_synthesis": 0,
+              "unverified_after_synthesis": 0, "not_run_target_reached": 0}
+    filter_text = json.dumps(spec.to_dict(drop_defaults=True), sort_keys=True)
+
+    def ledger_row(design: str, top: str, stage: str, basis: str, reasons: list[dict],
+                   metrics: dict, source_path: str, cells=None, macro_count=None) -> None:
+        ledger[design] = {
+            "design": design, "top": top, "stage": stage, "basis": basis,
+            "criterion": "+".join(sorted({r["criterion"] for r in reasons})),
+            "reason": filters.reason_text({"reasons": reasons}, (filters.REJECT, filters.UNKNOWN)),
+            "cells": "" if cells is None else str(cells),
+            "source_path": source_path, "filters": filter_text, "at": now_iso(),
+            **_metric_columns({**metrics, "macro_count": macro_count}),
+        }
+        write_filter_ledger(out_root, ledger)
+
+    tb_cache: dict = {}
+    planned: list[dict] = []
     for candidate in candidates:
         design = candidate["design"]
+        try:
+            paths = parse_candidate_source_paths(candidate, csv_base_dirs)
+        except Exception:  # noqa: BLE001 - the main loop reports a bad row properly
+            paths = []
+        if not paths or any(not p.exists() for p in paths):
+            planned.append(candidate)          # the main loop records missing sources
+            continue
+        top_guess = choose_top_name(paths, candidate.get("expected_top", ""))
+        metrics = candidate_metrics(candidate, paths, top_guess, macro_catalog, tb_cache,
+                                    need_testbench=spec.testbench_active)
+        plan_metrics[design] = metrics
+        if metrics["macro_refs"]:
+            _BOUND_MACROS[design] = {m: macro_catalog[m] for m in metrics["macro_refs"]}
+        if not spec.active:
+            planned.append(candidate)
+            continue
+        if (rows_by_design.get(design) or {}).get("status") == "success" and not args.force:
+            planned.append(candidate)          # already in the corpus; the loop skips it
+            continue
+        # An earlier round already synthesized and measured this design: its
+        # exact numbers decide now, with no second synthesis.
+        prior = ledger.get(design) or {}
+        if prior.get("stage") == "post_synth" and prior.get("source_path") == str(paths[0]):
+            exact = filters.post_synth_verdict(spec, _int_or_none(prior.get("cells")),
+                                               _int_or_none(prior.get("macro_count")))
+            if exact["verdict"] == filters.REJECT:
+                counts["skipped_cached"] += 1
+                ledger_row(design, top_guess, "post_synth", "cached",
+                           [r for r in exact["reasons"] if r["verdict"] == filters.REJECT],
+                           metrics, str(paths[0]), _int_or_none(prior.get("cells")),
+                           _int_or_none(prior.get("macro_count")))
+                print(f"[rtl-acquire] design={design} stage=filter status=skipped basis=cached "
+                      f"reason={ledger[design]['reason']}", flush=True)
+                continue
+        decision = filters.presynth_decision(spec, metrics, predictor,
+                                             verify_predicted=args.filter_verify_predicted)
+        if decision["action"] == "skip":
+            counts["skipped_" + decision["basis"]] += 1
+            ledger_row(design, top_guess, "pre_synth", decision["basis"], decision["reasons"],
+                       metrics, str(paths[0]))
+            print(f"[rtl-acquire] design={design} stage=filter status=skipped "
+                  f"basis={decision['basis']} reason={ledger[design]['reason']}", flush=True)
+            continue
+        ledger.pop(design, None)
+        planned.append(candidate)
+    if spec.active:
+        write_filter_ledger(out_root, ledger)
+        if not args.candidate_names:
+            # stable: fit first, the risk deferral and CSV order are kept within a tie
+            planned.sort(key=lambda row: filters.fit_rank(
+                spec, plan_metrics.get(row["design"], {}), predictor))
+        print(f"[rtl-acquire] filters: {spec.describe()} | cells predictor {predictor.source} "
+              f"(n={predictor.samples}, {predictor.low:.3g}..{predictor.high:.3g} cells/line) | "
+              f"{len(candidates)} candidate(s): {len(planned)} to run, "
+              f"{counts['skipped_exact']} skipped (exact), "
+              f"{counts['skipped_predicted']} skipped (predicted), "
+              f"{counts['skipped_unverified']} skipped (could not be measured), "
+              f"{counts['skipped_cached']} skipped (measured earlier)", flush=True)
+    candidates = planned
+
+    for position, candidate in enumerate(candidates):
+        design = candidate["design"]
+        if args.target_accepted and counts["accepted"] >= args.target_accepted:
+            counts["not_run_target_reached"] = len(candidates) - position
+            print(f"[rtl-acquire] target of {args.target_accepted} accepted design(s) reached; "
+                  f"{counts['not_run_target_reached']} candidate(s) left for a later round",
+                  flush=True)
+            break
+        relocate_filtered = False
         print(f"[rtl-acquire] design={design} stage=queued", flush=True)
         write_design_status(out_root, design, stage="queued", state="running",
                             details={"graph_format": GRAPH_FORMAT})
@@ -1806,6 +2062,43 @@ def main() -> int:
             append_design_stage(out_root, design, stage="synthesize", state="completed")
 
             shutil.copyfile(netlist, mapped_netlist)
+            counts["synthesized"] += 1
+            # Stage 3 of the acquisition filters: the EXACT numbers, read off the
+            # netlist. Checked before dedup and graph conversion so a design the
+            # filters reject costs nothing further.
+            acq_metrics = dict(plan_metrics.get(design) or {})
+            try:
+                census = filters.netlist_census(mapped_netlist, top, _BOUND_MACROS.get(design) or {})
+            except (OSError, ValueError) as exc:
+                census = {"cells": None, "macro_count": None, "macros": {}, "error": str(exc)}
+            acq_metrics.update({"cells_netlist": census["cells"], "macro_count": census["macro_count"],
+                                "macros": census["macros"]})
+            meta["acquisition_metrics"] = acq_metrics
+            meta["platform_macros"] = sorted(_BOUND_MACROS.get(design) or {})
+            if spec.active:
+                exact = filters.post_synth_verdict(spec, census["cells"], census["macro_count"])
+                if exact["verdict"] != filters.PASS:
+                    rejected = exact["verdict"] == filters.REJECT
+                    counts["rejected_after_synthesis" if rejected
+                           else "unverified_after_synthesis"] += 1
+                    reasons = [r for r in exact["reasons"] if r["verdict"] != filters.PASS]
+                    ledger_row(design, top, "post_synth", "exact" if rejected else "unverified",
+                               reasons, acq_metrics, str(source_path), census["cells"],
+                               census["macro_count"])
+                    print(f"[rtl-acquire] design={design} stage=filter status="
+                          f"{'rejected' if rejected else 'unverified'} "
+                          f"reason={ledger[design]['reason']}", flush=True)
+                    append_design_stage(out_root, design, stage="filter", state="rejected",
+                                        details={"reason": ledger[design]["reason"],
+                                                 "cells": census["cells"],
+                                                 "macro_count": census["macro_count"]})
+                    meta.update({"status": "filtered", "filter": ledger[design]})
+                    (design_out / "filter_meta.json").write_text(json.dumps(meta, indent=2),
+                                                                 encoding="utf-8")
+                    rows_by_design.pop(design, None)
+                    flush_index()
+                    relocate_filtered = True
+                    continue
             net_sig = sha256_text(
                 normalize_netlist_text(mapped_netlist.read_text(encoding="utf-8", errors="ignore")))
             meta["mapped_netlist_signature"] = net_sig
@@ -1881,7 +2174,9 @@ def main() -> int:
 
             for key in ("cells", "comb_cells", "seq_cells", "nets"):
                 row[key] = str(stats.get(key, ""))
+            row.update(_metric_columns(meta.get("acquisition_metrics") or {}))
             row["status"] = "success"
+            counts["accepted"] += 1
             _src_manifest = _source_manifest(source_files)
             _transform_manifest = _transformation_manifest(
                 original_source_files, source_files, fallback_used, include_dirs, top,
@@ -1965,7 +2260,31 @@ def main() -> int:
                     print(f"[rtl-acquire] design={design} stage=knowledge_ingest "
                           f"WARNING: {ingest_state}", flush=True)
             cleanup_orfs_design_artifacts(design, top)
+            if relocate_filtered:
+                # out of the corpus tree: a directory left here would be rebuilt
+                # into the index as a failure (see the note at FILTER_LEDGER_FIELDS)
+                dest = filtered_dir(out_root) / design
+                shutil.rmtree(dest, ignore_errors=True)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                if (out_root / design).is_dir():
+                    shutil.move(str(out_root / design), str(dest))
 
+    if spec.active or args.target_accepted:
+        summary = {"filters": spec.to_dict(drop_defaults=True), "at": now_iso(),
+                   "cells_predictor": {"source": predictor.source, "samples": predictor.samples,
+                                       "cells_per_line": [predictor.low, predictor.typical,
+                                                          predictor.high]},
+                   **counts}
+        summary["synthesis_runs_avoided"] = (counts["skipped_exact"] + counts["skipped_predicted"]
+                                             + counts["skipped_unverified"]
+                                             + counts["skipped_cached"]
+                                             + counts["not_run_target_reached"])
+        filtered_dir(out_root).mkdir(parents=True, exist_ok=True)
+        (filtered_dir(out_root) / "filter_summary.json").write_text(
+            json.dumps(summary, indent=2), encoding="utf-8")
+        print("[rtl-acquire] filter summary: "
+              + " ".join(f"{k}={v}" for k, v in counts.items())
+              + f" synthesis_runs_avoided={summary['synthesis_runs_avoided']}", flush=True)
     print(index_path)
     return 0
 

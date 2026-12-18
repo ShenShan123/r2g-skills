@@ -33,6 +33,24 @@ export type JobEvent = {
   kind: string; message: string; data: Record<string, any>;
 };
 
+/** One repository from the RTL search. `screen` is the verdict of the no-download screening on its
+ *  file listing: reject = no design in it can match the filters (`skip`), unknown = may match,
+ *  not_checked = not screened (budget / other host), null = no filters were given. */
+export type RepoHit = { repo: string; url: string; description: string; stars: number; last_push: string;
+  size_kb: number | null; license: string | null; est_rtl_loc: number | null; hdl_files: number | null;
+  testbench_files: number | null; macro_hints: string[]; screen: "pass" | "reject" | "unknown" | "not_checked" | null;
+  screen_reason: string | null; fit: number | null; skip: boolean };
+export type FilterReason = { criterion: "rtl_loc" | "cells" | "macros" | "testbench" | string; verdict: "pass" | "reject" | "unknown"; detail: string; basis?: string };
+/** One design of a fetched repository, with the measured values the filters read. */
+export type FoundDesign = { path: string; rel: string; files: number; lines: number; rtl_loc: number;
+  has_testbench: boolean | null; testbench_files: string[]; platform_macros: string[];
+  predicted_cells: number; predicted_cells_range: [number, number];
+  top_candidates: string[]; missing_modules: string[]; self_contained: boolean;
+  filter: "pass" | "reject" | "unknown" | null; filter_reasons: FilterReason[] };
+export type Fetched = { repo: string; local_path: string; license: string; designs: FoundDesign[];
+  filters: Record<string, any>; matching: number };
+export type RtlSearch = { repos: RepoHit[]; filters: Record<string, any>; skipped_without_download: number; screened: number };
+
 /** An API error: the server's message (FastAPI `detail`, a string or a validation list) plus the status. */
 export class ApiError extends Error {
   constructor(message: string, public status: number) { super(message); }
@@ -94,8 +112,16 @@ export const api = {
   scan: (path: string) => post("/api/batch/scan", { path }).then(j<Scan>),
   inspect: (path: string) => post("/api/inspect", { path }).then(j<Inspect>),
   packageNow: (id: string) => post(`/api/jobs/${encodeURIComponent(id)}/package`).then(j<{ url: string; designs: number }>),
-  createJob: (designs: any[], title = "", output: Output = "graph", params?: Record<string, any>, platform: Platform = "nangate45") =>
-    post("/api/jobs", { designs, platform, output, title, params }).then(j<{ job_id: string }>),
+  createJob: (designs: any[], title = "", output: Output = "graph", params?: Record<string, any>, platform: Platform = "nangate45",
+    filters?: Record<string, any>) =>
+    post("/api/jobs", { designs, platform, output, title, params, filters }).then(j<{ job_id: string }>),
+  /** Search public repositories; with filters they are screened on their file listing, nothing downloaded. */
+  rtlSearch: (keyword: string, filters?: Record<string, any>, count = 12, signal?: AbortSignal) =>
+    fetch("/api/rtl/search", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ keyword, filters, count }), signal }).then(j<RtlSearch>),
+  /** Download one repository and list its designs with RTL lines, testbench, macros and a verdict per filter. */
+  rtlFetch: (url: string, filters?: Record<string, any>, platform: Platform = "nangate45") =>
+    post("/api/rtl/fetch", { url, filters, platform }).then(j<Fetched>),
   retry: (id: string, designs?: string[]) =>
     post(`/api/jobs/${encodeURIComponent(id)}/retry`, designs ? { designs } : {}).then(j<{ job_id: string; designs: string[] }>),
   images: (id: string, d: string) => fetch(`/api/jobs/${encodeURIComponent(id)}/designs/${encodeURIComponent(d)}/images`).then(j<any>),

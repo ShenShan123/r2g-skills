@@ -17,8 +17,10 @@ from pathlib import Path
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
 from . import __version__, agent_loop, batch, config, frontend, housekeeping, knowledge, tools, platforms
+from . import rtl_search
 from . import project as rtl_project
 from .jobs import JobStore
 from .llm import make_adapter
@@ -267,11 +269,12 @@ async def create_job(req: Request):
     for k in ("platform", "output", "title"):
         if body.get(k) is not None and not isinstance(body[k], str):
             raise HTTPException(400, "%s must be a string" % k)
-    if body.get("params") is not None and not isinstance(body["params"], dict):
-        raise HTTPException(400, "params must be an object")
+    for k in ("params", "filters"):
+        if body.get(k) is not None and not isinstance(body[k], dict):
+            raise HTTPException(400, "%s must be an object" % k)
     r = tools.start_job(body.get("designs") or [], platform=body.get("platform") or "nangate45",
                         output=body.get("output") or "graph", title=(body.get("title") or "")[:200],
-                        params=body.get("params") or None)
+                        params=body.get("params") or None, filters=body.get("filters") or None)
     if "error" in r:
         raise HTTPException(400, r["error"])
     return r
@@ -321,6 +324,62 @@ def params(platform: str = "nangate45"):
         return tools.flow_params(platform)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
+
+
+def _filters_of(body: dict) -> dict | None:
+    """The request's `filters` object, validated: a bad field is a 400 naming it."""
+    raw = body.get("filters")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise HTTPException(400, "filters must be an object")
+    try:
+        return rtl_search.filter_spec(raw).to_dict(drop_defaults=True) or None
+    except ValueError as e:
+        raise HTTPException(400, "筛选条件无效：%s" % e)
+
+
+@app.post("/api/rtl/search")
+async def rtl_find(req: Request):
+    """Search public repositories for RTL. With `filters`, repositories are screened on
+    their file listing (nothing is downloaded) and the ones that cannot hold a matching
+    design come back with skip=true and the reason."""
+    body = await _body(req)
+    keyword = body.get("keyword")
+    if not isinstance(keyword, str) or not keyword.strip():
+        raise HTTPException(400, "请填写搜索关键词")
+    count = body.get("count", 12)
+    if isinstance(count, bool) or not isinstance(count, int):
+        raise HTTPException(400, "count must be an integer")
+    filters = _filters_of(body)
+    try:
+        repos = await run_in_threadpool(rtl_search.search, keyword.strip()[:120],
+                                        max(1, min(count, 30)), 5, filters)
+    except Exception as e:                                      # noqa: BLE001
+        raise HTTPException(502, str(e)[:600])
+    return {"repos": repos, "filters": filters or {},
+            "skipped_without_download": sum(1 for r in repos if r["skip"]),
+            "screened": sum(1 for r in repos if r["screen"] in ("pass", "reject", "unknown"))}
+
+
+@app.post("/api/rtl/fetch")
+async def rtl_fetch(req: Request):
+    """Download one repository (shallow) and list its designs with the measured values the
+    filters read: RTL lines, testbench, platform hard macros, predicted cells, and a verdict."""
+    body = await _body(req)
+    url = body.get("url")
+    if not isinstance(url, str) or not url.strip():
+        raise HTTPException(400, "请给出仓库地址")
+    platform = body.get("platform") or "nangate45"
+    if platform not in platforms.PLATFORMS:
+        raise HTTPException(400, "unknown platform: %s" % platform)
+    filters = _filters_of(body)
+    try:
+        return await run_in_threadpool(rtl_search.fetch, url.strip(), filters, platform)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:                                      # noqa: BLE001
+        raise HTTPException(502, str(e)[:600])
 
 
 @app.post("/api/batch/scan")

@@ -280,7 +280,14 @@ def main() -> None:
     skipped = 0
     failed = 0
     for row in rows:
-        source_type, dest_name, status, detail = clone_repo(args.downloads_root, row, args.clone_timeout_seconds)
+        if (row.get("clone_decision") or "").strip() == "skip_filter":
+            # The file listing already showed no design here can satisfy the
+            # acquisition filters (discover_repo_manifest_candidates.py stage 1):
+            # do not spend a download on it. Recorded, never silent.
+            source_type, dest_name = row_source_type(row), (row.get("dest_name") or "")
+            status, detail = "skipped_filter", (row.get("prescreen_reason") or "filtered before download")
+        else:
+            source_type, dest_name, status, detail = clone_repo(args.downloads_root, row, args.clone_timeout_seconds)
         commit = license_status = license_evidence = ""
         if status in ("cloned", "skipped_existing") and dest_name:
             dd = args.downloads_root / dest_name
@@ -305,7 +312,7 @@ def main() -> None:
         )
         if status == "cloned":
             cloned += 1
-        elif status == "skipped_existing":
+        elif status in ("skipped_existing", "skipped_filter"):
             skipped += 1
         else:
             failed += 1

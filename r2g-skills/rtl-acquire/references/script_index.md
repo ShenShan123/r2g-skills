@@ -22,6 +22,11 @@ Use this file when you want the exhaustive index.
 - `scripts/run_until_empty.py`
 - `scripts/search_and_expand_until_target.py`
 
+## Shared rules
+
+- `scripts/common/acquire_filters.py` — the acquisition filters (spec, flags,
+  measurement, staged verdicts); see `acquisition_filters.md`
+
 ## Acquire
 
 - `scripts/acquire/discover_download_candidates.py`

@@ -1,0 +1,310 @@
+// Find RTL: a targeted search, not a list to wade through. The filters act as early as each can --
+// in the query, on a repository's file listing (nothing downloaded), on the source after download,
+// and on the netlist after synthesis -- and the page shows at which of those each answer was given.
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { Search, Loader2, Star, Download, ChevronDown, ChevronRight, Ban, CheckCircle2, CircleHelp, ExternalLink, Play, SlidersHorizontal, Scale } from "lucide-react";
+import { api, Fetched, FilterReason, FoundDesign, Output, OUTPUT_LABEL, Platform, PlatformInfo, PLATFORM_LABEL, RepoHit, RtlSearch } from "../lib/api";
+import FilterPanel, { cleanFilters, filterChips, filterError, Filters, fmtInt, NO_FILTERS, rangeText } from "../components/FilterPanel";
+import { t, tb, useLang } from "../lib/i18n";
+
+const IDEAS = ["uart", "risc-v", "fifo", "aes", "spi", "i2c", "fft", "ethernet mac"];
+type FetchState = { loading: boolean; data?: Fetched; error?: string; open: boolean };
+type Pick = { repo: string; design: FoundDesign; top: string };
+
+/** Why the file listing ruled a repository out, in the user's language (the raw reason is the tooltip). */
+function skipReason(r: RepoHit): string {
+  const raw = r.screen_reason ?? "";
+  const parts: string[] = [];
+  if (/(^|; )rtl:/.test(raw)) parts.push(t("仓库里没有 HDL 设计文件"));
+  if (/(^|; )rtl_loc:/.test(raw)) {
+    parts.push(/smallest/.test(raw) ? t("最小的 HDL 文件也超过了行数上限")
+      : t("全部 HDL 合计约 {n} 行，达不到要求的规模", { n: fmtInt(r.est_rtl_loc ?? 0) }));
+  }
+  if (/(^|; )testbench:/.test(raw)) parts.push(t("仓库里没有任何测试平台文件"));
+  return parts.join(t("；")) || raw;
+}
+
+const TONE: Record<string, string> = { pass: "bg-ok/12 text-ok", reject: "bg-bad/12 text-bad", unknown: "bg-panel2 text-muted" };
+
+/** One measured value of a design, coloured by what the matching filter said about it. */
+function Metric({ text, verdict, title }: { text: string; verdict?: string; title?: string }) {
+  return <span title={title} className={`chip ${TONE[verdict ?? "unknown"] ?? TONE.unknown}`}>{text}</span>;
+}
+
+function DesignRow({ d, repo, picked, onPick, onTop }: { d: FoundDesign; repo: string; picked?: Pick;
+  onPick: (on: boolean) => void; onTop: (top: string) => void }) {
+  const why = (c: string) => d.filter_reasons.find((r: FilterReason) => r.criterion === c);
+  const usable = d.self_contained && d.top_candidates.length > 0;
+  const rejected = d.filter === "reject";
+  const can = usable && !rejected;
+  const cells = why("cells");
+  return (
+    <li className={`flex gap-3 px-4 py-3 ${can ? "" : "opacity-70"}`}>
+      <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-[rgb(var(--accent))]" disabled={!can} checked={!!picked}
+        aria-label={t("选择设计 {name}", { name: d.rel })} onChange={(e) => onPick(e.target.checked)} />
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="truncate font-mono text-sm font-medium">{d.rel}</span>
+          {d.filter === "pass" && <span className="chip bg-ok/15 text-ok"><CheckCircle2 size={12} />{t("符合条件")}</span>}
+          {d.filter === "unknown" && <span className="chip bg-warn/15 text-warn" title={t("源码能确定的条件都符合；单元数、硬宏数量要综合后才精确")}><CircleHelp size={12} />{t("综合后确定")}</span>}
+          {rejected && <span className="chip bg-bad/15 text-bad"><Ban size={12} />{t("不符合条件")}</span>}
+        </div>
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          <Metric text={t("RTL {n} 行", { n: fmtInt(d.rtl_loc) })} verdict={why("rtl_loc")?.verdict} title={t("{n} 个源文件", { n: d.files })} />
+          <Metric verdict={why("testbench")?.verdict} title={d.testbench_files.join("\n") || undefined}
+            text={d.has_testbench === true ? t("有测试平台") : d.has_testbench === false ? t("无测试平台") : t("测试平台未知")} />
+          <Metric verdict={why("macros")?.verdict} title={t("硬宏数量以综合后网表为准")}
+            text={d.platform_macros.length ? t("例化硬宏 {names}", { names: d.platform_macros.join(", ") }) : t("未例化硬宏")} />
+          <Metric verdict={cells?.verdict === "reject" ? "reject" : undefined}
+            title={t("按 RTL 行数预估，范围 {lo}–{hi}；综合后才精确", { lo: fmtInt(d.predicted_cells_range[0]), hi: fmtInt(d.predicted_cells_range[1]) })}
+            text={t("预计约 {n} 个单元", { n: fmtInt(d.predicted_cells) })} />
+        </div>
+        {!d.self_contained && (
+          <p className="mt-1.5 text-xs text-warn">{t("缺少模块定义，不能直接提交：")}<span className="font-mono">{d.missing_modules.join(", ")}</span></p>)}
+        {usable && d.top_candidates.length > 1 && (
+          <label className="mt-2 flex items-center gap-2 text-xs text-muted">
+            {t("顶层模块")}
+            <select className="input w-auto py-1 font-mono text-xs" value={picked?.top ?? d.top_candidates[0]} disabled={!can}
+              onChange={(e) => onTop(e.target.value)}>
+              {d.top_candidates.map((m) => <option key={m} value={m}>{m}</option>)}
+            </select>
+          </label>)}
+        {usable && d.top_candidates.length === 1 && (
+          <p className="mt-1.5 text-xs text-muted">{t("顶层模块")} <span className="font-mono">{d.top_candidates[0]}</span></p>)}
+      </div>
+    </li>);
+}
+
+function RepoCard({ r, state, picks, onFetch, onToggle, onPick, onTop }: { r: RepoHit; state?: FetchState; picks: Map<string, Pick>;
+  onFetch: () => void; onToggle: () => void; onPick: (d: FoundDesign, on: boolean) => void; onTop: (d: FoundDesign, top: string) => void }) {
+  const lang = useLang();
+  const pushed = r.last_push ? new Date(r.last_push).toLocaleDateString(lang === "en" ? "en-US" : "zh-CN", { year: "numeric", month: "short" }) : "";
+  const data = state?.data;
+  return (
+    <div className={`card overflow-hidden ${r.skip ? "opacity-65" : ""}`}>
+      <div className="flex flex-wrap items-start gap-3 p-4">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <a href={r.url} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 font-semibold hover:text-accent">
+              <span className="truncate">{r.repo}</span><ExternalLink size={13} className="shrink-0 text-faint" /></a>
+            <span className="inline-flex items-center gap-1 text-xs text-muted"><Star size={12} />{fmtInt(r.stars)}</span>
+            {r.license && r.license !== "NOASSERTION" && <span className="inline-flex items-center gap-1 text-xs text-muted"><Scale size={12} />{r.license}</span>}
+            {pushed && <span className="text-xs text-faint">{t("更新于 {d}", { d: pushed })}</span>}
+          </div>
+          {r.description && <p className="mt-1 line-clamp-2 text-sm text-muted">{r.description}</p>}
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {r.est_rtl_loc != null && r.hdl_files != null && (
+              <span className="chip bg-panel2 text-muted" title={t("按文件大小估算，未下载")}>{t("约 {n} 行 RTL · {f} 个文件", { n: fmtInt(r.est_rtl_loc), f: r.hdl_files })}</span>)}
+            {r.testbench_files != null && (
+              <span className="chip bg-panel2 text-muted">{r.testbench_files ? t("{n} 个测试文件", { n: r.testbench_files }) : t("没有测试文件")}</span>)}
+            {r.macro_hints.length > 0 && <span className="chip bg-panel2 text-muted" title={r.macro_hints.join(", ")}>{t("含宏相关文件")}</span>}
+            {r.screen === "not_checked" && <span className="chip bg-panel2 text-faint" title={r.screen_reason ?? undefined}>{t("未预筛")}</span>}
+          </div>
+          {r.skip && (
+            <p className="mt-2 flex items-start gap-1.5 text-sm text-muted" title={r.screen_reason ?? undefined}>
+              <Ban size={14} className="mt-0.5 shrink-0" /><span>{t("没有下载，已排除：")}{skipReason(r)}</span></p>)}
+        </div>
+        {!data ? (
+          <button className={r.skip ? "btn-ghost" : "btn-primary"} disabled={state?.loading} onClick={onFetch}>
+            {state?.loading ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}
+            {state?.loading ? t("下载并分析中…") : r.skip ? t("仍要查看") : t("查看设计")}
+          </button>
+        ) : (
+          <button className="btn-ghost" onClick={onToggle} aria-expanded={state?.open}>
+            {state?.open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+            {t("{m}/{n} 个设计可用", { m: data.designs.filter((d) => d.self_contained && d.filter !== "reject").length, n: data.designs.length })}
+          </button>)}
+      </div>
+      {state?.error && <p role="alert" className="border-t border-line px-4 py-3 text-sm text-bad">{tb(state.error)}</p>}
+      {data && state?.open && (
+        <div className="border-t border-line bg-panel2/40">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-xs text-muted">
+            <span>{t("许可证：{l}", { l: tb(data.license) })}</span>
+            <span>{t("使用前请自行确认许可证是否适用")}</span>
+          </div>
+          {data.designs.length === 0 ? <p className="px-4 pb-4 text-sm text-muted">{t("这个仓库里没有找到可综合的设计")}</p> : (
+            <ul className="divide-y divide-line border-t border-line bg-panel">
+              {data.designs.map((d) => (
+                <DesignRow key={d.path} d={d} repo={r.repo} picked={picks.get(d.path)}
+                  onPick={(on) => onPick(d, on)} onTop={(top) => onTop(d, top)} />))}
+            </ul>)}
+        </div>)}
+    </div>);
+}
+
+export default function Find() {
+  const nav = useNavigate();
+  useLang();
+  const [keyword, setKeyword] = useState("");
+  const [filters, setFilters] = useState<Filters>(NO_FILTERS);
+  const [showFilters, setShowFilters] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [result, setResult] = useState<(RtlSearch & { keyword: string; sent: string }) | null>(null);
+  const [fetched, setFetched] = useState<Record<string, FetchState>>({});
+  const [picks, setPicks] = useState<Map<string, Pick>>(new Map());
+  const [platforms, setPlatforms] = useState<PlatformInfo[]>(
+    Object.entries(PLATFORM_LABEL).filter(([id]) => id !== "asap7").map(([id, label]) => ({ id, label })));
+  const [platform, setPlatform] = useState<Platform>("nangate45");
+  const [output, setOutput] = useState<Output>("graph");
+  const [starting, setStarting] = useState(false);
+  const [startErr, setStartErr] = useState("");
+  const abort = useRef<AbortController | null>(null);
+
+  useEffect(() => { api.platforms().then((r) => r.platforms.length && setPlatforms(r.platforms)).catch(() => {}); }, []);
+  useEffect(() => () => abort.current?.abort(), []);
+
+  const ferr = filterError(filters);
+  const clean = ferr ? undefined : cleanFilters(filters);
+  const sent = JSON.stringify(clean ?? {});
+  const stale = !!result && (result.sent !== sent);
+  const chips = filterChips(clean);
+
+  async function search(kw = keyword) {
+    const q = kw.trim();
+    if (!q || ferr) return;
+    abort.current?.abort();
+    const ac = new AbortController(); abort.current = ac;
+    setBusy(true); setErr(""); setKeyword(q);
+    try {
+      const r = await api.rtlSearch(q, clean, 12, ac.signal);
+      setResult({ ...r, keyword: q, sent }); setFetched({}); setPicks(new Map());
+    } catch (e: any) {
+      if (e?.name !== "AbortError") setErr(tb(e.message));
+    } finally { if (abort.current === ac) setBusy(false); }
+  }
+
+  async function fetchRepo(r: RepoHit) {
+    setFetched((m) => ({ ...m, [r.url]: { loading: true, open: true } }));
+    try {
+      const data = await api.rtlFetch(r.url, clean, platform);
+      setFetched((m) => ({ ...m, [r.url]: { loading: false, data, open: true } }));
+    } catch (e: any) {
+      setFetched((m) => ({ ...m, [r.url]: { loading: false, error: e.message, open: false } }));
+    }
+  }
+
+  const setPick = (repo: string, d: FoundDesign, on: boolean, top?: string) => setPicks((old) => {
+    const m = new Map(old);
+    if (on) m.set(d.path, { repo, design: d, top: top ?? m.get(d.path)?.top ?? d.top_candidates[0] });
+    else m.delete(d.path);
+    return m;
+  });
+
+  async function start() {
+    setStarting(true); setStartErr("");
+    try {
+      const seen = new Set<string>();
+      const designs = [...picks.values()].map(({ repo, design, top }) => {
+        const base = `${repo.split("/").pop()}_${design.rel === "." ? top : design.rel.split("/").pop()}`.replace(/[^A-Za-z0-9_]+/g, "_");
+        let name = base; for (let i = 2; seen.has(name); i++) name = `${base}_${i}`;
+        seen.add(name);
+        return { path: design.path, top, name };
+      });
+      const r = await api.createJob(designs, `找设计 · ${result?.keyword ?? ""} · ${designs.length} 个设计`, output, undefined, platform, clean);
+      nav(`/jobs/${r.job_id}`);
+    } catch (e: any) { setStartErr(tb(e.message)); } finally { setStarting(false); }
+  }
+
+  const repos = result?.repos ?? [];
+  const kept = useMemo(() => repos.filter((r) => !r.skip), [repos]);
+  const skipped = useMemo(() => repos.filter((r) => r.skip), [repos]);
+  const [showSkipped, setShowSkipped] = useState(false);
+  const exactLater = !!clean && (clean.min_cells !== undefined || clean.max_cells !== undefined || clean.macros !== undefined);
+  const usablePlatforms = platforms.filter((p) => p.available !== false);
+
+  const card = (r: RepoHit) => (
+    <RepoCard key={r.url} r={r} state={fetched[r.url]} picks={picks} onFetch={() => fetchRepo(r)}
+      onToggle={() => setFetched((m) => ({ ...m, [r.url]: { ...m[r.url], open: !m[r.url].open } }))}
+      onPick={(d, on) => setPick(r.repo, d, on)} onTop={(d, top) => setPick(r.repo, d, true, top)} />);
+
+  return (
+    <div className="mx-auto max-w-5xl px-4 py-6 md:px-8 md:py-10">
+      <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{t("按条件找开源 RTL 设计")}</h1>
+      <p className="mt-2 text-[15px] text-muted">
+        {t("先说要什么样的设计，再搜索：不符合的仓库不下载，不符合的设计不综合，省下的都是时间和算力。")}
+      </p>
+
+      <div className="card mt-6">
+        <form className="flex flex-col gap-2 p-4 sm:flex-row md:p-5" onSubmit={(e) => { e.preventDefault(); search(); }}>
+          <div className="relative min-w-0 flex-1">
+            <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
+            <input className="input py-2.5 pl-9 text-[15px]" value={keyword} onChange={(e) => setKeyword(e.target.value)} autoFocus
+              placeholder={t("搜索关键词，例如 uart、risc-v core、fft")} aria-label={t("搜索关键词")} maxLength={120} />
+          </div>
+          <button type="submit" className="btn-primary justify-center px-6 py-2.5" disabled={busy || !keyword.trim() || !!ferr}>
+            {busy ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />}{busy ? t("搜索并预筛中…") : t("搜索")}
+          </button>
+        </form>
+        {!result && !busy && (
+          <div className="-mt-1 flex flex-wrap items-center gap-1.5 px-4 pb-4 text-xs text-muted md:px-5">
+            {t("试试：")}{IDEAS.map((k) => (
+              <button key={k} type="button" className="chip border border-line hover:border-accent hover:text-accent" onClick={() => search(k)}>{k}</button>))}
+          </div>)}
+        <div className="border-t border-line">
+          <button type="button" className="flex w-full items-center gap-2 px-4 py-3 text-left text-sm font-medium md:px-5" aria-expanded={showFilters}
+            onClick={() => setShowFilters(!showFilters)}>
+            <SlidersHorizontal size={16} className="text-accent" />{t("筛选条件")}
+            <span className="font-normal text-muted">{chips.length ? "" : t("（可选，不设就是全部）")}</span>
+            <span className="flex min-w-0 flex-1 flex-wrap justify-end gap-1.5">
+              {!showFilters && chips.map((c) => <span key={c} className="chip bg-accent/10 text-accent">{c}</span>)}
+            </span>
+            {showFilters ? <ChevronDown size={16} className="shrink-0 text-faint" /> : <ChevronRight size={16} className="shrink-0 text-faint" />}
+          </button>
+          {showFilters && <div className="px-4 pb-4 md:px-5 md:pb-5"><FilterPanel value={filters} onChange={setFilters} mode="find" /></div>}
+        </div>
+      </div>
+
+      {err && <p role="alert" className="mt-4 rounded-xl bg-bad/10 px-4 py-3 text-sm text-bad">{err}</p>}
+
+      {busy && (
+        <div className="mt-6 flex items-center gap-3 text-sm text-muted"><Loader2 size={16} className="animate-spin text-accent" />
+          {clean ? t("正在搜索，并按文件清单预筛仓库（不下载）…") : t("正在搜索…")}</div>)}
+
+      {result && !busy && (
+        <section className="mt-6" aria-live="polite">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
+            <span className="font-medium">{t("“{k}”：{n} 个仓库", { k: result.keyword, n: repos.length })}</span>
+            {result.screened > 0 && (
+              <span className="text-muted">{t("预筛了 {s} 个，其中 {x} 个不用下载就排除了", { s: result.screened, x: result.skipped_without_download })}</span>)}
+            {stale && <button className="text-accent hover:underline" onClick={() => search(result.keyword)}>{t("条件已修改，重新搜索")}</button>}
+          </div>
+          {repos.length === 0 && <p className="mt-6 text-sm text-muted">{t("没有找到仓库，换个关键词，或放宽筛选条件。")}</p>}
+          <div className="mt-3 space-y-3">{kept.map(card)}</div>
+          {skipped.length > 0 && (
+            <div className="mt-4">
+              <button type="button" className="flex items-center gap-1.5 text-sm text-muted hover:text-fg" aria-expanded={showSkipped} onClick={() => setShowSkipped(!showSkipped)}>
+                {showSkipped ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                {t("{n} 个仓库已排除，没有下载（点开看原因）", { n: skipped.length })}</button>
+              {showSkipped && <div className="mt-3 space-y-3">{skipped.map(card)}</div>}
+            </div>)}
+        </section>)}
+
+      {picks.size > 0 && (
+        <div className="sticky bottom-16 z-20 mt-6 md:bottom-4">
+          <div className="card flex flex-wrap items-center gap-3 border-accent/50 p-3 shadow-lg md:p-4">
+            <div className="min-w-0 flex-1">
+              <div className="font-medium">{t("已选 {n} 个设计", { n: picks.size })}</div>
+              <div className="text-xs text-muted">
+                {exactLater ? t("单元数和硬宏数量在综合后核对：不符合的设计会在布局布线前停止。")
+                  : clean ? t("会带着这些筛选条件提交。") : t("提交后自动综合、布局布线、签核并生成数据集。")}</div>
+              {startErr && <div role="alert" className="mt-1 text-sm text-bad">{startErr}</div>}
+            </div>
+            <select className="input w-auto" value={platform} aria-label={t("工艺平台")} onChange={(e) => setPlatform(e.target.value as Platform)}>
+              {usablePlatforms.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+            </select>
+            <select className="input w-auto" value={output} aria-label={t("数据集类型")} onChange={(e) => setOutput(e.target.value as Output)}>
+              {(["graph", "image"] as const).map((o) => <option key={o} value={o}>{t(OUTPUT_LABEL[o])}</option>)}
+            </select>
+            <button className="btn-primary px-5 py-2.5" disabled={starting} onClick={start}>
+              {starting ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{starting ? t("提交中…") : t("开始处理")}
+            </button>
+          </div>
+        </div>)}
+    </div>
+  );
+}
+
+// (kept for the tooltip of the "wanted range" column in future tables)
+export const wanted = (c: Record<string, any> | undefined, lo: string, hi: string) => (c ? rangeText(c[lo], c[hi]) : "");

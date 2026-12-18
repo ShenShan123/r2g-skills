@@ -15,6 +15,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+from common import acquire_filters
 from skill_env import default_downloads_root, default_out_root, default_python_bin, default_workspace_root
 PYTHON_BIN = default_python_bin()
 DISCOVER_REPOS = SCRIPT_DIR / "acquire" / "discover_repo_manifest_candidates.py"
@@ -102,8 +103,18 @@ def choose_manifest_rows(
     clone_timeouts = load_recent_clone_timeouts(candidates_csv.parent)
     bucket_rank = {"recommended_now": 0, "review": 1, "conditional": 2}
     size_rank = {"large": 0, "medium": 1, "unknown": 2}
+    # Filter-aware order (discover_repo_manifest_candidates.py stage 1): what the
+    # file listing ruled out is never cloned; what fits best is cloned first.
+    rows = [row for row in rows if row.get("clone_decision") != "skip_filter"]
+
+    def _fit(row: dict[str, str]) -> float:
+        try:
+            return float(row.get("filter_fit") or "")
+        except ValueError:
+            return -1.0 if row.get("prescreen") == "not_checked" else 0.0
     rows.sort(
         key=lambda row: (
+            -_fit(row),
             bucket_rank.get(row.get("quality_bucket", ""), 9),
             size_rank.get(row.get("size_guess", ""), 9),
             -(int(row.get("score", "0") or 0)),
@@ -220,11 +231,24 @@ def main() -> None:
     parser.add_argument("--min-failures-before-reject", type=int, default=3)
     parser.add_argument("--max-fail-ratio", type=float, default=0.85)
     parser.add_argument("--reject-if-all-small", action="store_true")
+    parser.add_argument("--prescreen-limit", type=int, default=12,
+                        help="repositories screened on their file listing per round (no clone)")
+    parser.add_argument("--target-accepted", type=int, default=0,
+                        help="per round: stop synthesizing once this many designs passed the filters")
+    acquire_filters.add_cli_args(parser)
     args = parser.parse_args()
 
     allowed_buckets = {"recommended_now", "review"}
     if args.allow_conditional_only_rounds:
         allowed_buckets.add("conditional")
+    try:
+        filter_spec = acquire_filters.FilterSpec.from_args(args)
+    except ValueError as exc:
+        raise SystemExit(f"bad filter: {exc}")
+    filter_cli = filter_spec.to_cli()
+    round_filter_cli = filter_cli + (
+        ["--filter-verify-predicted"] if args.filter_verify_predicted else []) + (
+        ["--target-accepted", str(args.target_accepted)] if args.target_accepted else [])
     stalled_rounds = 0
     for round_idx in range(1, args.max_rounds + 1):
         success_count, medium_large_count = current_targets(args.index_csv)
@@ -259,6 +283,7 @@ def main() -> None:
             discover_cmd.extend(["--keyword", keyword])
         for preferred_size in args.preferred_size:
             discover_cmd.extend(["--preferred-size", preferred_size])
+        discover_cmd.extend(["--prescreen-limit", str(args.prescreen_limit), *filter_cli])
         run(discover_cmd)
 
         chosen_rows = choose_manifest_rows(
@@ -300,6 +325,7 @@ def main() -> None:
                 "high",
                 "medium",
                 "--run-retry",
+                *round_filter_cli,
             ]
         )
         run(

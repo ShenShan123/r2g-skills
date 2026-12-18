@@ -150,7 +150,7 @@ export default function StageViews({ jobId, d, defaultExpanded = false }: { jobI
   const active = available[activeIndex];
   const imageUrl = (v: View) => `/api/jobs/${encodeURIComponent(jobId)}/designs/${encodeURIComponent(d.name)}/stage-views/${v.stage}?version=final&v=${v.geometry_sha256 ?? v.source_sha256 ?? v.captured_at ?? d.updated}`;
   return <div aria-label={t("{name} 阶段版图", { name: d.name })}>
-    <StepTrack stage={d.stage} status={d.status} repaired={repaired} />
+    <StepTrack stage={d.stage} status={d.status} repaired={repaired} filteredAt={d.status === "failed" ? d.detail?.filtered?.stage : undefined} />
     <button type="button" className="mt-3 inline-flex items-center gap-1.5 rounded-lg px-2 py-1.5 text-xs text-muted transition hover:bg-panel2 hover:text-fg"
       aria-expanded={expanded} aria-controls={timelineId} onClick={() => { setExpanded(!expanded); setSelected(null); }}>
       {expanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}

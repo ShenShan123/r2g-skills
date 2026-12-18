@@ -158,11 +158,27 @@ RAM/hard-macro keywords are **risk markers, never hard rejects** (2026-07-10;
 the old whole-text substring reject threw picorv32 away on its formal-only
 `RISCV_FORMAL_BLACKBOX_*` macro names): tokenized + comment-stripped matching
 lives in `scripts/common/rtl_risk.py`, the flags ride the candidate `notes`
-column (`risk_flags=…`), and the synth attempt is the real arbiter — a true
-hard-macro dependency fails with evidence and the repair-side classifier
-excludes it then. `--retry-excluded` re-emits candidates parked in
+column (`risk_flags=…`), and the synth attempt is the real arbiter — a
+macro the platform does not provide fails with evidence and the repair-side
+classifier excludes it then. A macro the platform DOES provide (nangate45
+`fakeram45_*`, …) is bound into the synth project (`ADDITIONAL_LEFS`/
+`ADDITIONAL_LIBS`) so the design synthesizes and its hard-macro instances are
+counted; `--no-bind-platform-macros` turns that off. `--retry-excluded` re-emits candidates parked in
 `failed_candidates_exclude.csv` (a past failure must not permanently block a
 retry after a fix).
+
+**Acquisition filters (optional, off by default)** — RTL lines, post-synthesis
+cell count, hard-macro instances, testbench presence. Every script takes the
+same flags (`--min-rtl-loc/--max-rtl-loc`, `--min-cells/--max-cells`,
+`--macros any|none|required` + `--min-macros/--max-macros`,
+`--testbench any|required|absent`), and each criterion is decided at the
+cheapest stage that can decide it: in the search query, on a repository's
+file listing (no clone), on the source (no synthesis), and only then on the
+netlist. Candidates are synthesized best-fit first and `--target-accepted N`
+stops the round once N designs passed. A filtered design is NOT a failure: it
+goes to `<out_root>/_filtered/filtered.csv`, never to `index.csv`. Rules,
+bases (`exact`/`sound`/`predicted`) and the ledger:
+`references/acquisition_filters.md`.
 
 ### 2. Expand (synth-only, converged)
 `scripts/execute/expand_candidates.py` per candidate: sanitize RTL (encoding,
@@ -221,6 +237,9 @@ kicks `run_orfs.sh` immediately. Hand the promoted project to signoff-loop.
 ### Running a full round
 ```bash
 python3 scripts/run_expansion_round.py --discover --run-retry
+# targeted: only mid-size macro-free designs with a testbench, stop at 50
+python3 scripts/run_expansion_round.py --discover --min-cells 1000 --max-cells 20000 \
+    --macros none --testbench required --target-accepted 50
 # loops: scripts/run_until_empty.py, scripts/search_and_expand_until_target.py
 ```
 Check `workspace/runs/run_manifest_latest.json` + `quality/publish_validation.json`;
@@ -265,6 +284,8 @@ completed as expected.
 - task → script lookup + command templates: `references/operation_matrix.md`
 - full script inventory: `references/script_index.md`
 - candidate CSV schema: `references/candidate_csv_schema.md`
+- acquisition filters (criteria, staged decisions, the `_filtered/` ledger):
+  `references/acquisition_filters.md`
 - failure KB + taxonomy: `references/failure_knowledge_base.md`,
   `references/failure_family_taxonomy.md`
 - policy files (candidate/repair/quality/publish/…): `references/*.json`

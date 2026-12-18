@@ -142,6 +142,33 @@ DesignInstance/Family IDs, and RepositoryRevisionKey. A malformed or stale
 bridge is an `expander_provenance_invalid` source-check failure; it must not
 fall back to ordinary local-tree provenance.
 
+## Acquisition-filter columns
+
+`discover_download_candidates.py` appends these to every candidate row (blank
+= not measured, never 0). They are measured once per candidate from the
+source, with or without filters, and `expand_candidates.py` re-measures when
+they are absent.
+
+| Column | Meaning |
+| --- | --- |
+| `rtl_loc` | non-empty, comment-stripped lines of the file bundle |
+| `has_testbench` | `yes` / `no` / blank: a testbench drives this top |
+| `testbench_files` | `\|`-joined paths of those testbenches |
+| `macro_refs` | `\|`-joined platform hard macros the bundle instantiates |
+| `closure_complete` | `yes` when every instantiated module is defined in the bundle |
+| `filter_static` | `pass` / `reject` / `unknown` under the active filters (blank without filters) |
+| `filter_reason` | the reject/unknown reasons, `criterion: detail`, `; `-joined |
+| `filter_fit` | 0–1 rank used to order synthesis |
+
+Candidates rejected before synthesis are written to `<out-csv stem>_filtered.csv`
+instead and do not count against `--max-candidates-per-repo`. The repository
+manifest (`discover_repo_manifest_candidates.py`) has its own screening
+columns: `repo_size_kb, license, est_rtl_loc, hdl_files, testbench_files,
+macro_hints, prescreen, prescreen_reason, filter_fit`, and
+`clone_decision=skip_filter` for a repository its file listing rules out.
+`index.csv` gains `rtl_loc, macro_count, has_testbench` for accepted designs.
+Rules: `references/acquisition_filters.md`.
+
 ## Anti-Patterns
 
 - duplicate `design` names pointing to different source bundles
