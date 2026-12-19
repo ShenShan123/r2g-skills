@@ -691,7 +691,7 @@ Some designs instantiate hard memory macros (fakeram45 on nangate45, SRAM on sky
 
 2. **ADDITIONAL_LEFS / ADDITIONAL_LIBS** — Point to the platform's LEF and LIB files for each macro type.
 
-3. **CDL_FILE for LVS** — The platform config.mk sets a default CDL_FILE that only includes standard cells. Macro designs need a combined CDL with both standard cells and fakeram subcircuit definitions. Use `override export CDL_FILE` (the `override` keyword is critical — without it, the platform config.mk, which is included after the design config, will silently overwrite your CDL_FILE).
+3. **CDL for LVS — automatic (2026-12-19).** The platform CDL lists standard cells only, so `write_cdl` used to stop with `ODB-0287` on the first macro. `run_lvs.sh` now appends one black-box `.SUBCKT` per macro master (pins from the LEF) to the platform CDL whenever `config.mk` names `ADDITIONAL_LEFS` (`scripts/flow/macro_support.py cdl` → `<project>/lvs/<platform>_with_macros.cdl`). An abstract macro (LEF + liberty, empty GDS cell) is a black box on both sides. Write your own `override export CDL_FILE` only for a macro that ships a real layout and netlist — the `override` keyword is critical, because the platform config.mk is included after the design config and silently overwrites a plain `export`.
 
 4. **MACRO_PLACEMENT_TCL** — Provide a Tcl script for macro placement. Use `find_macros` (not `all_macros`) to check for macros, and call `global_placement` before `macro_placement`:
    ```tcl
@@ -704,6 +704,8 @@ Some designs instantiate hard memory macros (fakeram45 on nangate45, SRAM on sky
 5. **GDS_ALLOW_EMPTY** — Set `export GDS_ALLOW_EMPTY = fakeram.*` so ORFS allows empty GDS cells for the macro stubs.
 
 6. **Safety flags** — Large macro designs need `SKIP_CTS_REPAIR_TIMING=1` and `SKIP_LAST_GASP=1` to avoid OpenROAD crashes.
+
+7. **GDS and DRC — automatic (2026-12-19).** The macro placer's halos are placement blockages in the DEF, and the stock KLayout tech writes them into the GDS on a free layer number — via7 on nangate45, so every macro design read `VIA7.3`/`VIA7.4`. `run_orfs.sh` hands make a tech copy with that output off for any design with `ADDITIONAL_LEFS` (`R2G_GDS_PLACEMENT_BLK=keep` to opt out). What remains is real: antenna violations on the nets a macro drives, which the nangate45 diode ladder clears. Detail: `references/failure-patterns.md` "Hard-macro designs: placement blockages in the GDS + macro masters missing from the LVS CDL".
 
 ### Behavioral SRAM Stubs (Alternative to Macro Mapping)
 
@@ -772,13 +774,15 @@ export CORE_UTILIZATION = 30
 export PLACE_DENSITY_LB_ADDON = 0.20
 ```
 
-For macro designs, add (note the `override` on CDL_FILE):
+For macro designs, add:
 ```makefile
 export ADDITIONAL_LEFS = $(PLATFORM_DIR)/lef/fakeram45_64x32.lef
 export ADDITIONAL_LIBS = $(PLATFORM_DIR)/lib/fakeram45_64x32.lib
 export GDS_ALLOW_EMPTY = fakeram.*
+# optional: the default rtl_macro_placer needs no script
 export MACRO_PLACEMENT_TCL = /absolute/path/to/macro_placement.tcl
-override export CDL_FILE = /absolute/path/to/combined_with_fakerams.cdl
+# only for a macro with a real layout + netlist (abstract macros get their CDL entries automatically):
+override export CDL_FILE = /absolute/path/to/combined_with_macros.cdl
 ```
 
 The `override` keyword on CDL_FILE is essential: ORFS includes the platform config.mk *after* the design config.mk, so a bare `export CDL_FILE` gets silently overwritten by the platform default (which only has standard cells).

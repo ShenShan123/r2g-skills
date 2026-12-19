@@ -346,6 +346,24 @@ def main():
                 report_io.write_json_atomic(out_path, skip_data)
                 print(out_path)
                 return
+            # Frozen-layout guard (RMD-P0-01). run_lvs.sh writes status=failed with
+            # one of these reasons when `make lvs` WOULD rebuild the layout (preflight,
+            # nothing ran) or DID (digests changed under the checker). Either way the
+            # lvsdb beside it does not describe the frozen backend layout -- it is the
+            # previous run's, or the rebuilt one's -- so it must not be read as a
+            # verdict. Until 2026-12-19 only `skipped` was honored here and a layout
+            # rebuilt under LVS was reported `clean` from that lvsdb.
+            if skip_data.get('status') == 'failed' and skip_data.get('reason') in (
+                    'physical_rebuild_required', 'layout_changed_under_signoff'):
+                out = {'status': 'error', 'mismatch_count': None, 'lvsdb': {},
+                       'reason': skip_data['reason'],
+                       'log_info': {'errors': [skip_data.get('note') or
+                                               'the layout under LVS was not the frozen backend layout']}}
+                report_io.stamp_run_provenance(out, project_root, run_dir)
+                out_path.parent.mkdir(parents=True, exist_ok=True)
+                report_io.write_json_atomic(out_path, out)
+                print(out_path)
+                return
         except Exception:
             pass
 

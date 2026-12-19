@@ -342,6 +342,36 @@ fi
 ORFS_TIMEOUT="${ORFS_TIMEOUT:-7200}"
 MAKE_CMD="make DESIGN_CONFIG=\"$ORFS_DESIGN_DIR/config.mk\" FLOW_VARIANT=\"$FLOW_VARIANT\""
 
+# Hard-macro designs: keep the DEF's placement blockages out of the GDS.
+# The platform KLayout tech asks the DEF reader to PRODUCE placement blockages on
+# a layer (PLACEMENT_BLK) its layer map does not carry, so KLayout gives it a free
+# layer number — on nangate45 that is 24/0 = via7, and every macro halo lands in
+# 6_final.gds as a giant via7 polygon (VIA7.3/VIA7.4 on every macro design).
+# A placement blockage is not mask geometry: hand make a copy of the tech with
+# that output off. Only macro designs carry such blockages, so only they are
+# touched; a KLAYOUT_TECH_FILE in the project config.mk wins, and
+# R2G_GDS_PLACEMENT_BLK=keep restores the stock behaviour.
+# See references/failure-patterns.md "Hard-macro designs: placement blockages in
+# the GDS + macro masters missing from the LVS CDL".
+if [[ "${R2G_GDS_PLACEMENT_BLK:-drop}" != "keep" ]] \
+   && ! grep -qE '^[[:space:]]*(override[[:space:]]+)?export[[:space:]]+KLAYOUT_TECH_FILE' "$CONFIG_MK"; then
+  _PLAT_DIR="$FLOW_DIR/platforms/$PLATFORM"
+  _PLAT_LYT=$(grep -E '^[[:space:]]*export[[:space:]]+KLAYOUT_TECH_FILE' "$_PLAT_DIR/config.mk" 2>/dev/null \
+    | head -1 | sed 's/.*=[[:space:]]*//' \
+    | sed -e "s|\$(PLATFORM_DIR)|$_PLAT_DIR|g" -e "s|\$(PLATFORM)|$PLATFORM|g" | tr -d ' ' || true)
+  if [[ -n "$_PLAT_LYT" && -f "$_PLAT_LYT" ]]; then
+    _R2G_LYT="$PROJECT_DIR/constraints/r2g_klayout_tech.lyt"
+    _LYT_RES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/macro_support.py" lyt \
+      --config "$CONFIG_MK" --platform-dir "$_PLAT_DIR" --platform "$PLATFORM" \
+      --template "$_PLAT_LYT" --out "$_R2G_LYT" 2>/dev/null || true)
+    if [[ "$_LYT_RES" == *'"changed": true'* && -s "$_R2G_LYT" ]]; then
+      MAKE_CMD="$MAKE_CMD KLAYOUT_TECH_FILE=\"$_R2G_LYT\""
+      echo "macro design: placement blockages kept out of the GDS (KLAYOUT_TECH_FILE=$_R2G_LYT)"
+    fi
+  fi
+  unset _PLAT_DIR _PLAT_LYT _LYT_RES 2>/dev/null || true
+fi
+
 # Allow config.mk to opt into PLACE_FAST / ROUTE_FAST without requiring the
 # caller to set the env var. A line like `export ROUTE_FAST = 1` in
 # config.mk gets respected here. Env var still wins if already set.

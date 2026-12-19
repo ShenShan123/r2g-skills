@@ -83,6 +83,9 @@ class Config:
     # logs and RTL stay
     min_free_gb: int = 50
     keep_intermediate: bool = False
+    # network proxy for searching and downloading public repositories ("" = direct);
+    # many hosts that run EDA jobs cannot reach the code-hosting sites themselves
+    proxy: str = ""
     host: str = "127.0.0.1"
     port: int = 8770
 
@@ -151,6 +154,14 @@ def apply_update(cfg: Config, body: dict) -> Config:
             setattr(new, k, _int_in(body, k, lo, hi, label))
     if "keep_intermediate" in body:
         new.keep_intermediate = bool(body["keep_intermediate"])
+    if "proxy" in body:
+        v = body["proxy"] if body["proxy"] is not None else ""
+        if not isinstance(v, str) or len(v) > 300:
+            raise ValueError("网络代理必须是字符串")
+        v = v.strip()
+        if v and not re.fullmatch(r"(https?|socks5h?)://[^\s/@]+(:\d+)?/?", v):
+            raise ValueError("网络代理地址应形如 http://127.0.0.1:7890（支持 http、https、socks5）：%s" % v)
+        new.proxy = v
     return new
 
 

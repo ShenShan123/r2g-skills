@@ -257,9 +257,13 @@ class JobStore:
                 j = _row(r)
                 dl = c.execute("SELECT status FROM deletions WHERE kind='job' AND target=?", (r["id"],)).fetchone()
                 j["deletion"] = dl["status"] if dl else None
-                counts = c.execute("SELECT status, COUNT(*) n FROM designs WHERE job_id=? GROUP BY status",
-                                   (r["id"],)).fetchall()
-                j["counts"] = {x["status"]: x["n"] for x in counts}
+                # a design the acquisition filters set aside is stored as failed +
+                # detail.filtered; it is counted on its own, never as a failure
+                counts = c.execute(
+                    "SELECT CASE WHEN status='failed' AND json_extract(detail,'$.filtered') IS NOT NULL "
+                    "THEN 'filtered' ELSE status END s, COUNT(*) n FROM designs WHERE job_id=? GROUP BY s",
+                    (r["id"],)).fetchall()
+                j["counts"] = {x["s"]: x["n"] for x in counts}
                 j["dual_clean"] = c.execute(
                     "SELECT COUNT(*) FROM designs WHERE job_id=? AND json_extract(detail,'$.signoff.dual_clean')=1",
                     (r["id"],)).fetchone()[0]

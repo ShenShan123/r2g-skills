@@ -19,6 +19,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 import extract_lvs as e
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "extract" / "extract_lvs.py"
@@ -663,3 +665,41 @@ def test_netgen_fallback_decides_a_partial_lvsdb_crash(tmp_path):
     r = _run_script(proj, tmp_path / "lvs.json")
     assert r["status"] == "clean" and r["lvs_by"] == "netgen_fallback", r
     assert r["klayout_status"] == "crash"
+
+
+# ---------------------------------------------------------------------------
+# Frozen-layout marker (RMD-P0-01). run_lvs.sh writes lvs_result.json=failed when
+# `make lvs` would rebuild / did rebuild the layout. Until 2026-12-19 the
+# extractor honored only `skipped` there, so a design whose layout was rebuilt
+# under LVS -- found on a hard-macro design whose SDC was newer than the restage
+# back-dating -- read `clean` from the lvsdb of the REBUILT layout.
+# ---------------------------------------------------------------------------
+@pytest.mark.parametrize("reason", ["layout_changed_under_signoff", "physical_rebuild_required"])
+def test_a_rebuilt_layout_is_not_a_clean_lvs(tmp_path, reason):
+    proj = _make_project(tmp_path, log_6_lvs="CONGRATULATIONS! Netlists match.\n")
+    lvs_dir = proj / "lvs"
+    (lvs_dir / "lvs_result.json").write_text(
+        json.dumps({"status": "failed", "reason": reason, "note": "layout not frozen"}), encoding="utf-8")
+    os.utime(lvs_dir / "6_lvs.log", (1_000_000, 1_000_000))
+    os.utime(lvs_dir / "lvs_result.json", (1_000_000, 1_000_000))    # same run: written last, never older
+    result = _run_script(proj, tmp_path / "lvs.json")
+    assert result["status"] == "error" and result["reason"] == reason, result
+    assert result["mismatch_count"] is None
+
+
+def test_a_later_real_run_supersedes_the_frozen_layout_marker(tmp_path):
+    proj = _make_project(tmp_path, log_6_lvs="CONGRATULATIONS! Netlists match.\n")
+    lvs_dir = proj / "lvs"
+    (lvs_dir / "lvs_result.json").write_text(
+        json.dumps({"status": "failed", "reason": "layout_changed_under_signoff"}), encoding="utf-8")
+    os.utime(lvs_dir / "lvs_result.json", (1_000_000, 1_000_000))    # an earlier run's marker
+    os.utime(lvs_dir / "6_lvs.log", (2_000_000, 2_000_000))          # a later, clean run
+    result = _run_script(proj, tmp_path / "lvs.json")
+    assert result["status"] != "error" and result.get("reason") != "layout_changed_under_signoff", result
+
+
+def test_run_lvs_writes_the_frozen_layout_marker_after_the_artifacts_it_disowns():
+    text = (Path(__file__).resolve().parents[1] / "scripts" / "flow" / "run_lvs.sh").read_text()
+    marker = text.index('"reason": "layout_changed_under_signoff"')
+    assert marker > text.index('cp "$RESULTS_DIR/6_lvs.lvsdb" "$LVS_DIR/"')
+    assert marker > text.index('cp "$LOGS_DIR/6_lvs.log" "$LVS_DIR/"')

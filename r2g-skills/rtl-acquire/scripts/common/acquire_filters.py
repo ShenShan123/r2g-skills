@@ -38,6 +38,7 @@ from __future__ import annotations
 import math
 import os
 import re
+from functools import lru_cache
 from dataclasses import dataclass, asdict
 from pathlib import Path
 
@@ -376,6 +377,33 @@ class TestbenchIndex:
         return out
 
 
+def enclosing_checkout(path) -> Path | None:
+    """The git checkout that holds `path`, or None.
+
+    An ancestor counts only when its `.git` is a real one (a directory with a
+    HEAD, or the gitfile of a worktree/submodule) and the ancestor is not a
+    shared place: the filesystem root, $HOME, or a sticky world-writable
+    directory such as /tmp. A bare `.git` entry proves nothing -- an empty
+    `/tmp/.git` left by another user (seen 2026-12-19) made the whole of /tmp
+    "the repository", so every design under it was scanned against thousands
+    of unrelated files and read as having a testbench.
+    """
+    start = Path(path).resolve()
+    for anc in [start, *start.parents]:
+        git = anc / ".git"
+        try:
+            real = (git / "HEAD").is_file() if git.is_dir() else (
+                git.is_file() and git.read_text(errors="ignore").lstrip().startswith("gitdir:"))
+            if not real:
+                continue
+            mode = anc.stat().st_mode
+        except OSError:
+            continue
+        shared = anc in (Path(anc.anchor), Path.home()) or bool(mode & 0o1000 and mode & 0o002)
+        return None if shared else anc
+    return None
+
+
 def find_testbenches(repo_dir, top: str, bundle_paths=()) -> dict:
     """One-off form of TestbenchIndex(repo_dir).for_top(top, bundle_paths)."""
     return TestbenchIndex(repo_dir).for_top(top, bundle_paths)
@@ -417,8 +445,126 @@ def load_macro_catalog(platform: str, orfs_root=None) -> dict[str, dict]:
                 continue
             for m in _LEF_MACRO.finditer(text):
                 if re.search(r"CLASS\s+BLOCK", m.group(2)):
-                    catalog[m.group(1)] = {"lef": str(lef), "lib": str(libs[0])}
+                    entry = {"lef": str(lef), "lib": str(libs[0])}
+                    # a real layout when the platform ships one (sky130ram); a
+                    # macro without it is an abstract (nangate45 fakeram)
+                    for gds in (lef.with_suffix(".gds"), lef.parent.parent / "gds" / (lef.stem + ".gds")):
+                        if gds.is_file():
+                            entry["gds"] = str(gds)
+                            break
+                    catalog[m.group(1)] = entry
     return catalog
+
+
+_LEF_SIZE = re.compile(r"\bSIZE\s+([\d.]+)\s+BY\s+([\d.]+)")
+_LEF_PIN = re.compile(r"(?m)^\s*PIN\s+(\S+)\s*$(.*?)^\s*END\s+\1\s*$", re.S)
+
+
+def lef_macro_info(lef, name: str) -> dict | None:
+    """Footprint and pins of one LEF macro: {"width", "height" (um), "pins":
+    [{"name", "direction", "use"}]} in LEF order; None when it is not there."""
+    try:
+        text = Path(lef).read_text(errors="ignore")
+    except OSError:
+        return None
+    for m in _LEF_MACRO.finditer(text):
+        if m.group(1) != name:
+            continue
+        body = m.group(2)
+        size = _LEF_SIZE.search(body)
+        pins = []
+        for pin in _LEF_PIN.finditer(body):
+            direction = re.search(r"\bDIRECTION\s+(\w+)", pin.group(2))
+            use = re.search(r"\bUSE\s+(\w+)", pin.group(2))
+            pins.append({"name": pin.group(1), "direction": (direction.group(1) if direction else "INOUT").upper(),
+                         "use": (use.group(1) if use else "SIGNAL").upper()})
+        return {"width": float(size.group(1)) if size else 0.0,
+                "height": float(size.group(2)) if size else 0.0, "pins": pins}
+    return None
+
+
+def macro_family(name: str) -> str:
+    """The search word of a macro master: fakeram45_64x32 -> fakeram45,
+    sky130_sram_1rw1r_64x256_8 -> sky130_sram."""
+    return re.split(r"_(?=\d)", name, maxsplit=1)[0]
+
+
+def macro_families(catalog: dict) -> list[str]:
+    return sorted({macro_family(n) for n in catalog})
+
+
+# What a repository that uses a platform's hard macros says in its README, for
+# hosts where the ORFS checkout (the catalog) is not at hand.
+DEFAULT_MACRO_FAMILIES = {"nangate45": ["fakeram45"], "sky130hd": ["sky130_sram"],
+                          "sky130hs": ["sky130_sram"], "asap7": ["fakeram7"]}
+
+
+def macro_search_queries(keyword: str, families, qualifiers=()) -> list[tuple[str, str]]:
+    """Stage-0 queries for `macros=required`: [(query, evidence)].
+
+    A repository that instantiates a platform macro almost always NAMES the
+    macro family in its README or description, and almost never in the few
+    words a keyword search matches. So the search asks for the family name
+    itself -- first together with the keyword, then alone -- instead of
+    cloning keyword hits and finding, one synthesis at a time, that none of
+    them contains a macro. No language qualifier: such repositories are often
+    classified Tcl or Python by their flow scripts; the file listing settles
+    whether there is HDL."""
+    tail = " ".join(["in:name,description,readme", *qualifiers])
+    out = []
+    for family in families:
+        if keyword.strip() and keyword.strip().lower() != family.lower():
+            out.append(("%s %s %s" % (keyword.strip(), family, tail), family))
+        out.append(("%s %s" % (family, tail), family))
+    return out
+
+
+@lru_cache(maxsize=512)
+def _signal_pin_names(lef: str, name: str) -> tuple[str, ...]:
+    info = lef_macro_info(lef, name)
+    if not info:
+        return ()
+    return tuple(sorted({re.sub(r"\[\d+\]$", "", p["name"]) for p in info["pins"]
+                         if p["use"] not in ("POWER", "GROUND")}))
+
+
+def models_macro(definition: str, entry: dict, name: str) -> bool:
+    """Is a module the bundle defines under a macro's NAME a model (or an empty
+    stub) of that macro? It is when it has every signal pin of the LEF macro:
+    such a file is there for simulation, and the design means the hard macro.
+    A module that merely shares the name keeps the design macro-free."""
+    pins = _signal_pin_names(entry.get("lef", ""), name)
+    return bool(pins) and all(re.search(r"(?<![\w$])%s(?![\w$])" % re.escape(p), definition) for p in pins)
+
+
+def bundle_macro_refs(paths, catalog: dict) -> list[str]:
+    """Hard macros a file bundle instantiates: catalog masters it instantiates
+    and either does not define, or defines only as a model/stub of the macro
+    (see models_macro). This is the ONE rule both the synthesis binder and the
+    "no macro referenced => exactly 0 hard macros" filter rule read, so they
+    cannot disagree."""
+    if not catalog:
+        return []
+    found: set[str] = set()
+    own: set[str] = set()
+    for path in paths:
+        try:
+            text = Path(path).read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            continue
+        hits = [name for name in catalog if name in text]
+        if not hits:
+            continue
+        body = _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub("", text))
+        for name in hits:
+            esc = re.escape(name)
+            definition = re.search(r"(?s)\bmodule\s+%s(?![\w$])(.*?)\bendmodule\b" % esc, body)
+            if definition and not models_macro(definition.group(1), catalog[name], name):
+                own.add(name)
+            rest = re.sub(r"\bmodule\s+%s(?![\w$])" % esc, "module r2g_definition_", body)
+            if _instantiates(rest, name):
+                found.add(name)
+    return sorted(found - own)
 
 
 def macro_refs(instantiated, defined, catalog: dict) -> list[str]:
@@ -492,13 +638,30 @@ def netlist_census(netlist, top: str | None, macro_names) -> dict:
 
 # ---------------------------------------------------------------- cells from RTL lines
 
-# cells per RTL line: [low, typical, high]. The spread is real -- an 8-line
-# registered 32x32 multiplier maps to ~3100 nangate45 cells (389 per line), and
-# a generate loop or inferred register file goes higher -- so the prior is
-# deliberately wide: on its own it only rules out the absurd, and it narrows
-# solely on this corpus's OWN measured designs (calibrate()). What the typical
-# value buys is ORDER: candidates nearest the wanted range are synthesized first.
-PRIOR_CELLS_PER_LOC = (0.05, 4.0, 1000.0)
+# cells per RTL line: [low, typical, high], MEASURED on 92 real designs that went
+# through nangate45 synthesis (2026-12-19; references/acquisition_filters.md
+# "How good is the cell estimate"). The spread is real and no static reading of
+# the source narrows it much: an 8-line registered 32x32 multiplier maps to ~3100
+# cells (389 per line), an inferred register file goes higher, a file of
+# parameters and wrappers maps to almost nothing. Measured ratios: median 13.5,
+# middle half 3..42, 1%..99% 0.06..346; a log-log fit on lines is off by x4.2 at
+# the median and x16 at the 90th percentile, and adding declared bits, memory
+# bits, operator and always/case/instance counts only brings that to x3.5.
+#
+# So the number plays three separate roles, each with the width it can carry:
+#   low/high   rule a design OUT before synthesis. low is half the measured 1st
+#              percentile. high is NOT taken from the sample: a generate loop
+#              replicates logic without adding lines, and the first real macro
+#              design run after the measurement (a 168-element accelerator
+#              array, 1336 lines -> 1.41 M cells) sat at 1058 per line, above
+#              every one of the 92. So "too small to reach the minimum" is only
+#              claimed below 1/5000 of it;
+#   likely     the middle half, the range worth showing a person;
+#   typical    the median, used only for ORDER: nearest the wanted range first.
+# The exact count comes from the netlist, one synthesis in, before any
+# place-and-route.
+PRIOR_CELLS_PER_LOC = (0.03, 13.5, 5000.0)
+PRIOR_LIKELY_PER_LOC = (3.0, 42.0)
 MIN_CALIBRATION_ROWS = 30
 
 
@@ -509,13 +672,17 @@ class CellPredictor:
     high: float = PRIOR_CELLS_PER_LOC[2]
     samples: int = 0
     source: str = "prior"
+    likely_low: float = PRIOR_LIKELY_PER_LOC[0]
+    likely_high: float = PRIOR_LIKELY_PER_LOC[1]
 
     @classmethod
     def calibrate(cls, pairs) -> "CellPredictor":
         """pairs: iterable of (rtl_loc, cells) from already-synthesized designs.
 
-        With enough of them the band becomes the observed 1%..99% ratio range,
-        widened 2x each side and never narrower than a decade around the median.
+        With enough of them the median and the likely range (the middle half)
+        become the corpus's own, and the low bound half its 1st percentile. The
+        HIGH bound only ever widens: replicated structure puts no ceiling on
+        cells per line, and a sample of dozens cannot show the tail.
         """
         ratios = sorted(c / l for l, c in pairs if l and c and l > 0 and c > 0)
         if len(ratios) < MIN_CALIBRATION_ROWS:
@@ -525,12 +692,17 @@ class CellPredictor:
             return ratios[min(len(ratios) - 1, max(0, int(round(f * (len(ratios) - 1)))))]
         med = q(0.5)
         low = min(q(0.01) / 2.0, med / math.sqrt(10))
-        high = max(q(0.99) * 2.0, med * math.sqrt(10))
-        return cls(low=low, typical=med, high=high, samples=len(ratios), source="calibrated")
+        high = max(q(0.99) * 2.0, med * math.sqrt(10), PRIOR_CELLS_PER_LOC[2])
+        return cls(low=low, typical=med, high=high, samples=len(ratios), source="calibrated",
+                   likely_low=q(0.25), likely_high=q(0.75))
 
     def band(self, rtl_loc: int) -> tuple[int, int, int]:
         return (int(rtl_loc * self.low), int(round(rtl_loc * self.typical)),
                 int(math.ceil(rtl_loc * self.high)))
+
+    def likely(self, rtl_loc: int) -> tuple[int, int]:
+        """The middle half of measured designs with this many RTL lines."""
+        return (int(rtl_loc * self.likely_low), int(math.ceil(rtl_loc * self.likely_high)))
 
 
 def rtl_loc_bounds_for_cells(spec: FilterSpec, predictor: CellPredictor) -> tuple[int | None, int | None]:
@@ -603,9 +775,12 @@ def static_verdict(spec: FilterSpec, metrics: dict, predictor: CellPredictor | N
                                        _range_text(spec.min_cells, spec.max_cells)),
                                     basis="predicted", predicted_cells=[low, typical, high]))
             else:
-                reasons.append(_one("cells", UNKNOWN, "about %d cells predicted (%d..%d); exact after "
-                                    "synthesis" % (typical, low, high), basis="predicted",
-                                    predicted_cells=[low, typical, high]))
+                likely = pred.likely(loc)
+                reasons.append(_one("cells", UNKNOWN, "about %d cells predicted (half of measured "
+                                    "designs fall in %d..%d); exact after synthesis"
+                                    % (typical, likely[0], likely[1]), basis="predicted",
+                                    predicted_cells=[low, typical, high],
+                                    likely_cells=list(likely)))
     return combine(reasons)
 
 
@@ -688,10 +863,11 @@ def post_synth_verdict(spec: FilterSpec, cells: int | None, macro_count: int | N
 
 # ---------------------------------------------------------------- stage 0: query
 
-# Conservative bytes-per-line bounds. On disk, RTL runs ~25-40 bytes per
-# non-empty line; these bounds are 2.5x either side of that so a decision made
-# from a byte count is never wrong about the line count.
-BYTES_PER_LOC = (12.0, 33.0, 80.0)
+# Conservative bytes-per-line bounds. Measured on the same 92 designs: 23 / 44 /
+# 79 bytes per RTL line at the 5th / 50th / 95th percentile. The outer bounds are
+# about 2x beyond the measured tails so a decision made from a byte count is
+# never wrong about the line count; the middle value is the measured median.
+BYTES_PER_LOC = (12.0, 44.0, 160.0)
 # A git repository stores its files compressed: at least this many bytes of
 # pack per RTL line (RTL compresses ~4-6x), so min_rtl_loc lines cannot fit in
 # a repository smaller than min_rtl_loc * this.
@@ -768,7 +944,7 @@ def summarize_tree(entries, *, truncated: bool = False) -> dict:
         if any(x in _SKIP_DIR_PARTS for x in low_parts[:-1]):
             continue
         suffix = p.suffix.lower()
-        if suffix in (".lef", ".lib", ".gds") or re.search(r"(sram|fakeram|_ram_macro)", p.name.lower()):
+        if suffix in (".lef", ".lib", ".gds") or re.search(r"(sram|fakeram|_ram_macro|^macros?\.s?v$)", p.name.lower()):
             macro_hints.append(path)
         if suffix not in HDL_SUFFIXES + (".py", ".cpp", ".cc"):
             continue

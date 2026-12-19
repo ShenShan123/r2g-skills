@@ -1795,6 +1795,69 @@ The ORFS Makefile includes the design config.mk (line ~98) before the platform c
 - Create a combined CDL that concatenates the standard cell CDL with CDL stubs for all fakeram types used.
 - CDL stubs can be generated from LEF pin lists: `.SUBCKT fakeram45_NxM <pin1> <pin2> ... VDD VSS` / `.ENDS`
 
+#### Hard-macro designs: placement blockages in the GDS + macro masters missing from the LVS CDL (2026-12-19) — both now automatic
+
+Found by taking real GitHub designs that instantiate `fakeram45_*` through the flow (three
+repositories, 6 / 12 / 195 macro instances). Place-and-route finished; signoff then failed the
+same two ways on every one, and neither was the design's fault.
+
+**1. The macro CDL entries are now written for you.** `run_lvs.sh` no longer needs the manual
+`override export CDL_FILE` above. When the project `config.mk` names `ADDITIONAL_LEFS` and sets
+no `CDL_FILE` of its own, `scripts/flow/macro_support.py cdl` appends one empty `.SUBCKT` per
+macro master (pins in LEF order, one card per line) to the platform CDL — the slash-fixed copy
+on sky130 — as `<project>/lvs/<platform>_with_macros.cdl`, and that file is what `make lvs`, the
+frozen-layout path and the Netgen fallback all read. An abstract macro (LEF + liberty, an empty
+GDS cell under `GDS_ALLOW_EMPTY`) is a black box on BOTH sides: the deck's `netlist.purge` /
+`schematic.purge` drop the device-less circuit, and what is compared is everything around it.
+A macro that ships a real layout needs its own transistor-level netlist through an explicit
+`override export CDL_FILE` — a stub against a populated cell is a mismatch, as it should be.
+
+A related false verdict went with it: `write_cdl` stopping on `ODB-0287` leaves a TRUNCATED
+`6_final.cdl`, and the nangate45 Netgen fallback then compared the layout against that half
+schematic and reported `netgen_fallback_mismatch`. The fallback now stands down when the log
+carries `ODB-0287`: a schematic that was never written is a missing-master error, not a
+comparer verdict.
+
+**2. `VIA7.3` / `VIA7.4` on every macro design = the macro halos, drawn on via7.**
+
+- **Symptom:** `VIA7.3 : via7 must be inside metal7` and `VIA7.4 : via7 must be inside metal8`
+  with a few dozen markers whose polygons are tens of microns wide — the gaps between power
+  straps inside one rectangle per macro. On gcd + 6 macros: 78 of the 152 violations.
+- **Root cause:** the macro placer writes its halos into the DEF as
+  `BLOCKAGES … PLACEMENT + SOFT + COMPONENT <inst> RECT …`. The platform KLayout tech
+  (`FreePDK45.lyt`, and the `.lyt` of sky130hd/hs, ihp-sg13g2 and gt2n alike) has
+  `<produce-placement-blockages>true` with `<placement-blockage-layer>PLACEMENT_BLK`, a name its
+  `layer-map` does not carry; with `read-all-layers` KLayout gives the unmapped name a free layer
+  number, and on nangate45 that number is **24/0 — via7**, unused by the design because routing
+  stops at metal7. Each halo becomes one giant via7 polygon in `6_final.gds`. A design without
+  macros has no placement blockage, which is why the corpus never showed it.
+- **Fix:** `run_orfs.sh` passes make `KLAYOUT_TECH_FILE=<project>/constraints/r2g_klayout_tech.lyt`,
+  a copy of the platform tech with that output switched off (`macro_support.py lyt`). Only
+  designs whose `config.mk` names `ADDITIONAL_LEFS` are touched, a `KLAYOUT_TECH_FILE` in the
+  project config wins, and `R2G_GDS_PLACEMENT_BLK=keep` restores the stock behaviour. A
+  placement blockage is not mask geometry; nothing a deck checks is removed.
+- **A GDS built before the fix still carries the polygons.** Re-run from `finish` (or any earlier
+  stage) to regenerate it; re-running DRC alone grades the same file.
+
+**3. What is left is real, and the existing ladder clears it.** The remaining violations on a
+macro design are `METALn_ANTENNA` on the nets a macro DRIVES (`rd_out[*]`): the empty macro
+cell contributes no diffusion, so a long route from a macro output to standard-cell gates has
+gates and metal and nothing to discharge through. `deck_driven_antenna_diode` puts a diode on
+each flagged net (gcd + 6 macros: 84 → 6 → 0 in two rounds, LVS still matching).
+
+**4. Found on the way: a layout REBUILT under LVS was reported clean.** `run_lvs.sh` detects
+that `make lvs` changed the physical artifacts and writes `lvs_result.json` = `failed /
+layout_changed_under_signoff` — but it wrote that marker a few milliseconds BEFORE copying the
+lvsdb and log beside it, and `extract_lvs.py` (freshest file wins) honored only `skipped`
+markers anyway. Result: `reports/lvs.json` said `clean`, read from the lvsdb of the rebuilt
+layout. Trigger seen: a project whose SDC was written less than two minutes before signoff, so
+the restage's back-dated `clock_period.txt` was older than its own prerequisite and make redid
+synthesis→route inside the LVS call (possible on any very small design, macros or not). Fixed
+at the verdict: the marker is written after the copies, and the extractor turns either
+frozen-layout reason (`layout_changed_under_signoff`, `physical_rebuild_required`) into
+`status: error` with that reason, never a verdict (`test_extract_lvs.py`). The rebuild trigger
+itself is unchanged — it now fails loudly instead of passing quietly.
+
 #### Same mode, second instance: `DONT_USE_CELLS` — and the fix is now automatic (2026-10-15)
 
 `CDL_FILE` is not special. **Every** variable the platform config assigns with a plain `=` has

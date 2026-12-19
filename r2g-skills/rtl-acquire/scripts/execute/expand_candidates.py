@@ -362,26 +362,9 @@ def _int_or_none(value) -> int | None:
 
 
 def _instantiated_macros(source_paths: list[Path], catalog: dict) -> list[str]:
-    """Platform macros the bundle instantiates and does not define itself."""
-    if not catalog:
-        return []
-    found: set[str] = set()
-    defined: set[str] = set()
-    for path in source_paths:
-        try:
-            text = path.read_text(encoding="utf-8", errors="ignore")
-        except OSError:
-            continue
-        hits = [name for name in catalog if name in text]
-        if not hits:
-            continue
-        body = re.sub(r"//[^\n]*", "", re.sub(r"/\*.*?\*/", "", text, flags=re.S))
-        for name in hits:
-            if re.search(r"\bmodule\s+%s\b" % re.escape(name), body):
-                defined.add(name)
-            elif filters._instantiates(body, name):
-                found.add(name)
-    return sorted(found - defined)
+    """Platform macros the bundle instantiates (acquire_filters.bundle_macro_refs:
+    the one rule the binder and the filters share)."""
+    return filters.bundle_macro_refs(source_paths, catalog)
 
 
 def _testbench_scan_root(source_path: Path) -> Path | None:
@@ -392,9 +375,9 @@ def _testbench_scan_root(source_path: Path) -> Path | None:
     if repo is not None:
         return repo
     source_path = source_path.resolve()
-    for anc in source_path.parents:
-        if (anc / ".git").exists():
-            return anc
+    checkout = filters.enclosing_checkout(source_path.parent)
+    if checkout is not None:
+        return checkout
     parent = source_path.parent.parent
     if parent in (Path(parent.anchor), Path.home()) or len(parent.parts) < 3:
         return source_path.parent

@@ -74,6 +74,7 @@ export default function Jobs() {
                   {j.dual_clean !== undefined && <span className="text-ok">{t("{n} 双清 · ", { n: j.dual_clean })}</span>}
                   <span className="text-ok">{t(j.spec?.output === "signoff" ? "{n} 通过" : "{n} 数据集通过", { n: c.passed ?? 0 })}</span>
                   {(c.failed ?? 0) > 0 && <span className="text-bad">{t(" · {n} 失败", { n: c.failed })}</span>}
+                  {(c.filtered ?? 0) > 0 && <span>{t(" · {n} 已筛除", { n: c.filtered })}</span>}
                   {(c.running ?? 0) > 0 && <span>{t(" · {n} 运行", { n: c.running })}</span>}
                   {(c.pending ?? 0) > 0 && <span>{t(" · {n} 排队", { n: c.pending })}</span>}
                   {(c.cancelled ?? 0) > 0 && <span>{t(" · {n} 已取消", { n: c.cancelled })}</span>}

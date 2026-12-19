@@ -389,6 +389,20 @@ export const EN: Record<string, string> = {
     "Cannot reach the r2g service right now; showing the last state read. Retrying (jobs resume when the service restarts).",
 
   // ---- acquisition filters / Find RTL page
+  "无匹配": "No match",
+  " · {n} 已筛除": " · {n} filtered out",
+  "网络代理": "Network proxy",
+  "代理地址": "Proxy address",
+  "「找设计」搜索和下载公开仓库时使用。本机能直接访问 GitHub 就留空；不能访问时填写代理地址。": "Used by Find RTL to search and download public repositories. Leave empty if this machine reaches GitHub directly; otherwise enter a proxy address.",
+  "{n} 个硬宏": "{n:hard macro}",
+  "（由硬宏决定）": " (set by the hard macros)",
+  "README 或简介里提到了这个平台的硬宏，最可能含有硬宏设计": "Its README or description names this platform's hard macros, so it most likely holds a design with macros",
+  "提到 {m}": "Mentions {m}",
+  "硬宏按所选平台识别": "Hard macros are recognised for the selected platform",
+  "搜索关键词（如 uart、risc-v core），或直接粘贴仓库地址": "Search keywords (e.g. uart, risc-v core), or paste a repository address",
+  "正在搜索提到该平台硬宏的仓库，并按文件清单预筛（不下载）…": "Searching for repositories that name this platform's hard macros, and screening them on their file listings (no download)…",
+  "在搜索框旁边更换平台": "Change the platform next to the search box",
+  "网络代理必须是字符串": "The network proxy must be a string",
   "找设计": "Find RTL", "（已筛除）": " (filtered out)",
   "已筛除": "Filtered out",
   "必须有": "Required",
@@ -450,6 +464,8 @@ export const EN: Record<string, string> = {
   "未例化硬宏": "No hard macros instantiated",
   "按 RTL 行数预估，范围 {lo}–{hi}；综合后才精确": "Estimated from RTL lines, range {lo}–{hi}; exact only after synthesis",
   "预计约 {n} 个单元": "About {n} cells (estimate)",
+  "粗估 {lo}–{hi} 个单元": "Roughly {lo}–{hi} cells",
+  "只按 RTL 行数估算，误差常达数倍：实测设计中有一半落在 {lo}–{hi} 个单元。综合后才有精确值。": "Estimated from RTL lines alone, and often off by several times: half of measured designs fall in {lo}–{hi} cells. The exact count exists only after synthesis.",
   "缺少模块定义，不能直接提交：": "Missing module definitions, cannot be submitted as is: ",
   "更新于 {d}": "Updated {d}",
   "按文件大小估算，未下载": "Estimated from file sizes; nothing downloaded",
@@ -514,6 +530,14 @@ const lower = (s: string) => (/^[A-Z][a-z]/.test(s) ? s[0].toLowerCase() + s.sli
 const semi = (s: string) => s.replace(/；/g, "; ").replace(/……$/, "…");
 
 export const PATTERNS: [RegExp, (m: RegExpMatchArray, tr: Tr) => string][] = [
+  [/^任务结束：(\d+)\/(\d+) 个设计通过并产出数据集，(\d+) 个不符合筛选条件$/, (m) => `Job finished: ${m[1]}/${m[2]} designs passed and produced a dataset; ${m[3]} did not match the filters`],
+  [/^绑定平台硬宏：(.+)（LEF \+ liberty）$/, (m) => `Bound platform hard macros: ${m[1].split("、").join(", ")} (LEF + liberty)`],
+  [/^含 (\d+) 个硬宏：(.+)$/, (m) => `${pl(m[1], "hard macro")}: ${m[2].split("、").join(", ")}`],
+  [/^源码引用了硬宏 (.+)，但综合后的网表里没有它的实例$/, (m) => `The source names the hard macro ${m[1].split("、").join(", ")}, but the synthesized netlist has no instance of it`],
+  [/^网络代理地址应形如 .*：(.*)$/, (m) => `A proxy address looks like http://127.0.0.1:7890 (http, https and socks5 are supported): ${m[1]}`],
+  [/^([\s\S]*)；本机可能无法直接访问该站点，可在「设置 → 网络代理」里填写代理地址后重试$/, (m, tr) => `${tr(m[1])}. This machine may not reach that site directly: set a proxy under Settings → Network proxy and try again`],
+  [/^搜索失败：GitHub 搜索被限流.*$/, () => "Search failed: GitHub rate-limited the search (10 a minute per address without a login, and a proxy address is often shared). Try again shortly; setting GITHUB_TOKEN for the service mostly avoids it"],
+  [/^搜索失败：无法连接代码托管站点$/, () => "Search failed: could not reach the code-hosting site"],
   // acquisition filters (pipeline.py filter_reason_text / _filtered_out, server.py, rtl_search.py)
   [/^不符合筛选条件，已在(综合前|布局布线前)停止：(.+)$/, (m, tr) => `Does not match the filters; stopped before ${m[1] === "综合前" ? "synthesis" : "place & route"}: ${m[2].split("；").map(tr).join("; ")}`],
   [/^无法确认是否符合筛选条件，已在(综合前|布局布线前)停止：(.+)$/, (m, tr) => `Could not confirm that it matches the filters; stopped before ${m[1] === "综合前" ? "synthesis" : "place & route"}: ${m[2].split("；").map(tr).join("; ")}`],

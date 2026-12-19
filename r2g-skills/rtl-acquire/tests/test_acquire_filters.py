@@ -212,12 +212,14 @@ def test_predictor_narrows_only_on_enough_measured_designs():
     cal = F.CellPredictor.calibrate(pairs)
     assert cal.source == "calibrated" and cal.samples == 40
     assert cal.low < 4.0 < cal.high and cal.high / cal.low >= 9.9     # never tighter than a decade
-    assert cal.high < F.PRIOR_CELLS_PER_LOC[2]
+    assert cal.low > F.PRIOR_CELLS_PER_LOC[0] and cal.typical == pytest.approx(4.0, abs=0.1)
+    # the upper rule-out bound is never learned from a sample: replication has no ceiling
+    assert cal.high == F.PRIOR_CELLS_PER_LOC[2]
 
 
 def test_fit_rank_puts_likely_passes_first():
     spec = SPEC({"min_cells": 4000, "max_cells": 8000})
-    near, far = {"rtl_loc": 1500}, {"rtl_loc": 20}
+    near, far = {"rtl_loc": 450}, {"rtl_loc": 20}       # 450 lines x the measured median 13.5 = 6075
     assert F.fit_rank(spec, near) == 0.0 < F.fit_rank(spec, far)
 
 
@@ -546,8 +548,9 @@ def test_verify_predicted_lets_the_netlist_decide(corpus):
 
 
 def test_fit_order_runs_the_likeliest_candidate_first(corpus):
-    # ~4 cells/line: big (32 lines) is the nearest to 100..200 cells, so it goes first
-    r = corpus("--min-cells", "100", "--max-cells", "200")
+    # ~13.5 cells/line (the measured median): big (32 lines, ~430 predicted) is the
+    # only one inside 300..600 cells, so it goes first
+    r = corpus("--min-cells", "300", "--max-cells", "600")
     assert r["runs"][0] == "d_big"
 
 
@@ -557,3 +560,162 @@ def test_bad_filter_stops_the_round_before_any_work(corpus, monkeypatch, tmp_pat
                                       str(tmp_path / "cands.csv"), "--out-root", str(tmp_path / "o2"),
                                       "--min-cells", "9", "--max-cells", "3"])
     assert E.main() == 2 and "bad filter" in capsys.readouterr().err
+
+
+# ----------------------------------------------------------------- hard macros: one rule, a targeted search
+
+def _macro_orfs(root: Path) -> Path:
+    """An ORFS tree whose one macro has real pins, a footprint and no GDS."""
+    plat = root / "flow" / "platforms" / "nangate45"
+    (plat / "lef").mkdir(parents=True)
+    (plat / "lib").mkdir(parents=True)
+    pins = "".join("  PIN %s\n    DIRECTION %s ;\n    USE %s ;\n  END %s\n" % (n, d, u, n) for n, d, u in [
+        ("rd_out[0]", "OUTPUT", "SIGNAL"), ("rd_out[1]", "OUTPUT", "SIGNAL"), ("addr_in[0]", "INPUT", "SIGNAL"),
+        ("we_in", "INPUT", "SIGNAL"), ("clk", "INPUT", "SIGNAL"), ("VSS", "INOUT", "GROUND"),
+        ("VDD", "INOUT", "POWER")])
+    (plat / "lef" / "fakeram45_64x32.lef").write_text(
+        "VERSION 5.7 ;\nMACRO fakeram45_64x32\n  CLASS BLOCK ;\n  SIZE 57.57 BY 49.0 ;\n%sEND fakeram45_64x32\n" % pins)
+    (plat / "lib" / "fakeram45_64x32.lib").write_text("library(x){ cell(fakeram45_64x32){} }\n")
+    return root
+
+
+def test_lef_footprint_and_pins_are_read_in_order(tmp_path):
+    catalog = F.load_macro_catalog("nangate45", _macro_orfs(tmp_path))
+    entry = catalog["fakeram45_64x32"]
+    assert "gds" not in entry                                   # an abstract macro: LEF + liberty only
+    info = F.lef_macro_info(entry["lef"], "fakeram45_64x32")
+    assert (info["width"], info["height"]) == (57.57, 49.0)
+    assert [p["name"] for p in info["pins"]][:3] == ["rd_out[0]", "rd_out[1]", "addr_in[0]"]
+    assert {p["name"]: p["use"] for p in info["pins"]}["VDD"] == "POWER"
+    assert F.lef_macro_info(entry["lef"], "nope") is None
+
+
+def test_a_bundled_model_of_the_macro_still_means_the_hard_macro(tmp_path):
+    """Repositories ship a behavioural model under the macro's own name so the
+    design simulates. Same name + every signal pin => the design means the macro;
+    a module that merely shares the name keeps the design macro-free."""
+    catalog = F.load_macro_catalog("nangate45", _macro_orfs(tmp_path))
+    top = tmp_path / "top.v"
+    top.write_text("module top(input clk); wire [1:0] q;\n"
+                   " fakeram45_64x32 u_mem (.clk(clk), .rd_out(q), .addr_in(1'b0), .we_in(1'b0));\nendmodule\n")
+    assert F.bundle_macro_refs([top], catalog) == ["fakeram45_64x32"]          # undefined: bound
+
+    model = tmp_path / "sram_model.v"
+    model.write_text("module fakeram45_64x32(output reg [1:0] rd_out, input [0:0] addr_in,\n"
+                     "  input we_in, input clk);\n  always @(posedge clk) rd_out <= 0;\nendmodule\n")
+    assert F.bundle_macro_refs([top, model], catalog) == ["fakeram45_64x32"]   # a model: still the macro
+
+    model.write_text("module fakeram45_64x32(input a, output b); assign b = a; endmodule\n")
+    assert F.bundle_macro_refs([top, model], catalog) == []                    # a namesake: its own logic
+
+    model.write_text("// uses fakeram45_64x32 in the real chip\nmodule other(input a); endmodule\n")
+    top.write_text("module top(input clk); other o(.a(clk)); endmodule\n")
+    assert F.bundle_macro_refs([top, model], catalog) == []                    # named in a comment only
+    assert F.bundle_macro_refs([top], {}) == []
+
+
+def test_the_macro_search_asks_for_the_family_name_itself():
+    assert F.macro_family("fakeram45_64x32") == "fakeram45"
+    assert F.macro_family("sky130_sram_1rw1r_64x256_8") == "sky130_sram"
+    assert F.macro_families({"fakeram45_64x32": {}, "fakeram45_256x16": {}}) == ["fakeram45"]
+    queries = F.macro_search_queries("risc-v", ["fakeram45"], ["size:<=512000"])
+    assert queries == [("risc-v fakeram45 in:name,description,readme size:<=512000", "fakeram45"),
+                       ("fakeram45 in:name,description,readme size:<=512000", "fakeram45")]
+    assert all("language:" not in q for q, _ in queries)        # such repos are often filed as Tcl
+    assert len(F.macro_search_queries("fakeram45", ["fakeram45"])) == 1       # no doubled word
+    assert len(F.macro_search_queries("", ["fakeram45"])) == 1
+
+
+def test_a_repository_that_names_the_macro_family_is_cloned_first():
+    from acquire import discover_repo_manifest_candidates as D
+    row = lambda name, ev, pre, fit, score: {"full_name": name, "macro_evidence": ev, "prescreen": pre,
+                                             "filter_fit": fit, "score": score, "stars": 1}
+    rows = [row("popular", "", "pass", 0.9, 99), row("names_macro", "fakeram45", "unknown", 0.2, 10),
+            row("rejected", "fakeram45", "reject", 0.0, 50)]
+    assert [r["full_name"] for r in sorted(rows, key=D.filter_order_key)] == ["names_macro", "popular", "rejected"]
+
+
+def test_macro_hint_is_a_memory_file_not_any_file_called_macros():
+    hinted = F.summarize_tree([("rtl/top.v", 4000), ("rtl/sram_macros.v", 900), ("sw/test_macros.h", 300)])
+    assert hinted["macro_hints"] == ["rtl/sram_macros.v"]
+    assert F.summarize_tree([("rtl/top.v", 4000), ("sw/test_macros.h", 300)])["macro_hints"] == []
+
+
+def test_the_cell_estimate_is_the_measured_one_and_says_how_wide_it_is():
+    low, typical, high = F.PRIOR_CELLS_PER_LOC
+    assert (low, typical, high) == (0.03, 13.5, 5000.0)         # 92 measured designs, see the module
+    pred = F.CellPredictor()
+    assert pred.band(1000) == (30, 13500, 5000000)              # rule-out bounds: wide on purpose
+    assert pred.likely(1000) == (3000, 42000)                   # what a person is shown
+    verdict = F.static_verdict(SPEC({"min_cells": 2000, "max_cells": 50000}), {"rtl_loc": 1000})
+    cells = [r for r in verdict["reasons"] if r["criterion"] == "cells"][0]
+    assert cells["verdict"] == F.UNKNOWN and cells["likely_cells"] == [3000, 42000]
+    # 100 lines cannot reach a million cells even at 5000 per line: skipped unsynthesized
+    assert F.static_verdict(SPEC({"min_cells": 1_000_000}), {"rtl_loc": 100})["verdict"] == F.REJECT
+    # ...but 1336 lines can (a real 168-element array did: 1.41 M cells), so that is not claimed
+    assert F.static_verdict(SPEC({"min_cells": 1_000_000}), {"rtl_loc": 1336})["verdict"] == F.UNKNOWN
+    pairs = [(100, 100 * r) for r in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10) * 4]
+    cal = F.CellPredictor.calibrate(pairs)
+    assert cal.source == "calibrated" and cal.likely_low <= cal.typical <= cal.likely_high
+
+
+def test_a_repeated_search_costs_no_api_call_and_a_refusal_is_retried(tmp_path, monkeypatch):
+    import urllib.error
+    from acquire import discover_repo_manifest_candidates as D
+    calls = []
+
+    def flaky(url, headers=None):
+        calls.append(url)
+        if len(calls) < 3:
+            raise urllib.error.HTTPError(url, 403, "rate limit exceeded", {}, None)
+        return {"items": [{"full_name": "o/r"}]}
+
+    monkeypatch.setattr(D, "json_get", flaky)
+    monkeypatch.setattr(D.time, "sleep", lambda s: None)
+    monkeypatch.setattr(D, "SEARCH_CACHE_DIR", tmp_path / "search")
+    assert D.github_search("fakeram45", per_page=5, page=1) == [{"full_name": "o/r"}]
+    assert len(calls) == 3                                      # two refusals, then an answer
+    assert D.github_search("fakeram45", per_page=5, page=1) == [{"full_name": "o/r"}]
+    assert len(calls) == 3                                      # the repeat came from the cache
+    D.github_search("other", per_page=5, page=1)
+    assert len(calls) == 4                                      # a different query is a real call
+
+    def refused(url, headers=None):
+        raise urllib.error.HTTPError(url, 429, "slow down", {}, None)
+
+    monkeypatch.setattr(D, "json_get", refused)
+    with pytest.raises(D.RateLimited):
+        D.github_search("third", per_page=5, page=1)
+
+    def broken(url, headers=None):
+        raise urllib.error.HTTPError(url, 500, "server error", {}, None)
+
+    monkeypatch.setattr(D, "json_get", broken)
+    with pytest.raises(urllib.error.HTTPError):                 # not a rate limit: not swallowed
+        D.github_search("fourth", per_page=5, page=1)
+
+
+def test_only_a_real_private_checkout_is_a_testbench_scan_root(tmp_path):
+    """An empty `.git` entry in a shared directory (another user left one in
+    /tmp on 2026-12-19) must not make that directory "the repository"."""
+    repo = tmp_path / "shared" / "repo"
+    src = repo / "rtl" / "a.v"
+    src.parent.mkdir(parents=True)
+    src.write_text("module a; endmodule\n")
+    assert F.enclosing_checkout(src) is None
+    (tmp_path / "shared" / ".git").mkdir()                      # a bare entry: not a checkout
+    assert F.enclosing_checkout(src) is None
+    (repo / ".git").mkdir()
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    assert F.enclosing_checkout(src) == repo.resolve()
+    # a worktree / submodule keeps a gitfile instead of a directory
+    sub = repo / "sub"
+    sub.mkdir()
+    (sub / ".git").write_text("gitdir: ../.git/modules/sub\n")
+    assert F.enclosing_checkout(sub / "x.v") == sub.resolve()
+    # a real .git in a sticky world-writable directory is still not ours to scan
+    pub = tmp_path / "pub"
+    (pub / ".git").mkdir(parents=True)
+    (pub / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    pub.chmod(0o1777)
+    assert F.enclosing_checkout(pub / "d" / "x.v") is None

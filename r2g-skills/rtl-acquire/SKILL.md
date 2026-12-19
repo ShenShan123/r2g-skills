@@ -176,8 +176,13 @@ cheapest stage that can decide it: in the search query, on a repository's
 file listing (no clone), on the source (no synthesis), and only then on the
 netlist. Candidates are synthesized best-fit first and `--target-accepted N`
 stops the round once N designs passed. A filtered design is NOT a failure: it
-goes to `<out_root>/_filtered/filtered.csv`, never to `index.csv`. Rules,
-bases (`exact`/`sound`/`predicted`) and the ledger:
+goes to `<out_root>/_filtered/filtered.csv`, never to `index.csv`.
+`--macros required` changes the SEARCH, not just the screening: the repository
+query asks for the platform's macro family by name (`fakeram45`, `sky130_sram`;
+`--platform`, `--macro-term`), and those hits are listed and cloned first. The
+cell estimate from RTL lines is measured, wide, and used only for ordering and
+for ruling out the impossible — the netlist decides. Rules, bases
+(`exact`/`sound`/`predicted`), the measured estimate error and the ledger:
 `references/acquisition_filters.md`.
 
 ### 2. Expand (synth-only, converged)

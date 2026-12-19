@@ -362,8 +362,19 @@ class Pipeline:
         if not self.store.claim_job(jid):
             return True
         n_ok = sts.count(PASSED)
-        status = CANCELLED if self.store.cancel_requested(jid) else ("done" if n_ok else FAILED)
-        result = {"passed": n_ok, "total": len(sts)}
+        # A design the acquisition filters set aside did not fail. A job in which
+        # nothing failed is done even when nothing matched: the filters did what
+        # they were asked to (result.no_match says so); FAILED is for jobs in
+        # which a design really failed and none passed.
+        n_filtered = sum(1 for d in j["designs"]
+                         if d["status"] == FAILED and (d.get("detail") or {}).get("filtered"))
+        n_failed = sts.count(FAILED) - n_filtered
+        clean_no_match = bool(not n_ok and n_filtered and not n_failed and not sts.count(CANCELLED))
+        status = CANCELLED if self.store.cancel_requested(jid) else (
+            "done" if n_ok or clean_no_match else FAILED)
+        result = {"passed": n_ok, "total": len(sts), "failed": n_failed, "filtered": n_filtered}
+        if clean_no_match:
+            result["no_match"] = True
         # a signoff-only job builds no dataset: packaging it failed on the missing
         # dataset/ folder and every such job read "package_error"
         if n_ok and (j.get("spec") or {}).get("output") != "signoff" and not self.store.deletion('job', jid):
@@ -377,7 +388,8 @@ class Pipeline:
             status = CANCELLED
         self.store.set_job(jid, status, result)
         self.store.event(jid, None, "job", "done",
-                         "任务结束：%d/%d 个设计通过并产出数据集" % (n_ok, len(sts)), result)
+                         "任务结束：%d/%d 个设计通过并产出数据集" % (n_ok, len(sts))
+                         + ("，%d 个不符合筛选条件" % n_filtered if n_filtered else ""), result)
         return True
 
     def recover(self, resume: bool = False) -> list[str]:
@@ -681,7 +693,11 @@ class Pipeline:
                  % (meta["top"], meta.get("top_source") or "指定", len(meta["files"])),
                  {"top": meta["top"], "top_source": meta.get("top_source")})
         self.store.set_design(jid, name, detail={"top": meta["top"], "top_source": meta.get("top_source"),
-                                                 "frontend_fixes": meta["frontend_fixes"]})
+                                                 "frontend_fixes": meta["frontend_fixes"],
+                                                 "macros": sorted(meta.get("macros") or {})})
+        if meta.get("macros"):
+            self._ok(jid, name, "prepare", "绑定平台硬宏：%s（LEF + liberty）" % "、".join(sorted(meta["macros"])),
+                     {"macros": sorted(meta["macros"])})
         for fx in meta["frontend_fixes"]:
             self._ok(jid, name, "prepare", "前端修复：%s（%s）" % (fx["detail"], fx["file"]), fx)
         for m in meta["missing_data_files"]:
@@ -772,10 +788,18 @@ class Pipeline:
         self.store.set_design(jid, name, detail={"sizing": sizing})
         self._ok(jid, name, "size", "%d 个单元，die %g µm（%s），时钟 %g ns（%s）"
                  % (sizing["cells"], sizing["die_side_um"],
-                    {"area": "由面积决定", "pins": "由引脚数决定", "pdn_floor": "电源网格下限",
+                    {"area": "由面积决定", "pins": "由引脚数决定", "pdn_floor": "电源网格下限", "macros": "由硬宏决定",
                      "fixed": "自定义固定值", "pins_ppl": "按引脚数修正"}[sizing["binding"]],
                     sizing["period_ns"], "按单元数分档" if sizing["period_source"] == "tiers" else "自定义固定值"),
                  sizing)
+        if sizing.get("macros"):
+            mc = sizing["macros"]
+            self._ok(jid, name, "size", "含 %d 个硬宏：%s" % (mc["count"], "、".join(
+                "%s ×%d" % kv for kv in sorted(mc["masters"].items()))), mc)
+        elif meta.get("macros"):
+            # the RTL names a macro but none survived synthesis (unused, or optimised away)
+            self._ok(jid, name, "size", "源码引用了硬宏 %s，但综合后的网表里没有它的实例"
+                     % "、".join(sorted(meta["macros"])))
         if sizing["binding"] == "fixed" and sizing["rule_die_side_um"] > sizing["die_side_um"]:
             self._fail_soft(jid, name, "size", "固定 die %g µm 小于规则算出的 %g µm，可能放不下或拥塞"
                             % (sizing["die_side_um"], sizing["rule_die_side_um"]))

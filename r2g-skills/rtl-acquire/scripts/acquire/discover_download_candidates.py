@@ -1163,10 +1163,13 @@ def main() -> None:
                 if name not in module_to_path})
             tb_index = tb_index or filters.TestbenchIndex(repo_dir)     # one pass per repository
             tb = tb_index.for_top(expected_top, bundle_paths)
+            bound = filters.bundle_macro_refs(bundle_paths, macro_catalog) if macro_catalog else None
+            # a platform hard macro is bound at synthesis: it is not a missing module
+            external = [name for name in external if name not in (bound or ())]
             metrics = {
                 "rtl_loc": filters.bundle_rtl_loc(bundle_paths),
                 "has_testbench": tb["has_testbench"],
-                "macro_refs": filters.macro_refs(external, (), macro_catalog) if macro_catalog else None,
+                "macro_refs": bound,
                 "closure_complete": not external and not info.get("bundle_unresolved")
                 and not _closure_macros(info, file_infos),
             }

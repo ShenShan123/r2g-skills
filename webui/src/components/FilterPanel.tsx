@@ -49,6 +49,12 @@ export function cleanFilters(f: Filters): Record<string, any> | undefined {
 }
 
 export const fmtInt = (n: number) => n.toLocaleString("en-US");
+/** Two significant digits: an estimate should not look more exact than it is. */
+export const fmtCompact = (n: number) => {
+  if (!isFinite(n) || n <= 0) return "0";
+  const mag = Math.pow(10, Math.max(0, Math.floor(Math.log10(n)) - 1));
+  return fmtInt(Math.round(n / mag) * mag);
+};
 /** "≥1,000" / "≤50" / "1,000–20,000" */
 export function rangeText(lo?: number, hi?: number): string {
   if (lo !== undefined && hi !== undefined) return `${fmtInt(lo)}–${fmtInt(hi)}`;

@@ -272,6 +272,7 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
     inc_dirs = sorted({str(p.parent) for p in copied} | ({str(rtl)} if path_map else set()) |
                       {str(rtl / _flow_path(Path(d))) for d in manifest.get("include_dirs") or []
                        if (rtl / _flow_path(Path(d))).is_dir()})
+    macros = bind_macros(sources, platform)
     meta = {
         "design_name": name or top,
         "top": top,
@@ -284,6 +285,7 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
         "defines": manifest.get("defines") or [],
         "frontend_fixes": fixes,
         "missing_data_files": missing,
+        "macros": macros,
         "synth_hooks": [],
         "flow_profile": prof,
         "profile_changed": changed,
@@ -292,6 +294,40 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
     _write_config(project, meta, sizing=None)
     (project / "metadata.json").write_text(json.dumps(meta, indent=2))
     return meta
+
+
+def bind_macros(sources, platform: str) -> dict:
+    """Hard macros of this platform the design instantiates, with what the flow
+    needs to place and sign them off: {master: {lef, lib, gds?, width, height}}.
+
+    The rule for "instantiates a macro" is rtl-acquire's (acquire_filters.
+    bundle_macro_refs), so the acquisition filters, the corpus synthesis and this
+    flow agree on which designs contain macros."""
+    from . import rtl_search
+    catalog = rtl_search.macro_catalog(platform)
+    if not catalog:
+        return {}
+    F = rtl_search.filters_mod()
+    out = {}
+    for name in F.bundle_macro_refs([Path(p) for p in sources], catalog):
+        info = F.lef_macro_info(catalog[name]["lef"], name) or {}
+        out[name] = {**catalog[name], "width": info.get("width", 0.0), "height": info.get("height", 0.0)}
+    return out
+
+
+def macro_halo(platform: str) -> tuple[float, float]:
+    """MACRO_PLACE_HALO of the platform config (um, x y): the keep-out the macro
+    placer leaves around every macro, which the die has to have room for."""
+    from .housekeeping import orfs_flow_dir
+    flow = orfs_flow_dir()
+    try:
+        text = (flow / "platforms" / platform / "config.mk").read_text(errors="replace")
+        m = re.search(r"^\s*export\s+MACRO_PLACE_HALO\s*\??=\s*([\d.]+)\s+([\d.]+)", text, re.M)
+        if m:
+            return float(m.group(1)), float(m.group(2))
+    except (OSError, AttributeError):
+        pass
+    return 10.0, 10.0
 
 
 def _write_config(project: Path, meta: dict, sizing: dict | None) -> None:
@@ -321,6 +357,18 @@ def _write_config(project: Path, meta: dict, sizing: dict | None) -> None:
             lines.append("export %s = %s" % (knob, dest))
         meta["platform_apparatus"] = provenance
     prof = meta.get("flow_profile") or flow_profile.defaults(meta["platform"])
+    macros = meta.get("macros") or {}
+    if macros:
+        # ORFS black-boxes every ADDITIONAL_LIBS cell at synthesis, places the
+        # macros (rtl_macro_placer) and gives them the platform's macro PDN grid.
+        uniq = lambda key: " ".join(dict.fromkeys(m[key] for m in macros.values() if m.get(key)))
+        lines += ["export ADDITIONAL_LEFS = %s" % uniq("lef"), "export ADDITIONAL_LIBS = %s" % uniq("lib")]
+        if uniq("gds"):
+            lines.append("export ADDITIONAL_GDS = %s" % uniq("gds"))
+        abstract = [n for n, m in macros.items() if not m.get("gds")]
+        if abstract:
+            # an abstract macro (LEF + liberty, no layout) is an empty cell in the final GDS
+            lines.append("export GDS_ALLOW_EMPTY = %s" % "|".join(re.escape(n) for n in abstract))
     if meta.get("defines"):
         lines.append("export VERILOG_DEFINES = %s" % " ".join("-D" + d for d in meta["defines"]))
     # not set by the frozen baseline the defaults come from; only on request
@@ -467,20 +515,47 @@ def activate_slang(project: Path, attempt: dict) -> dict:
     return meta
 
 
+def macro_demand(meta: dict, netlist: Path) -> dict | None:
+    """What the hard macros of the synthesized netlist ask of the die: how many
+    instances of which master, their own area (which yosys' chip area already
+    contains) and their footprint including the placement halo."""
+    macros = meta.get("macros") or {}
+    if not macros:
+        return None
+    from . import rtl_search
+    try:
+        census = rtl_search.filters_mod().netlist_census(netlist, meta["top"], set(macros))
+    except (OSError, ValueError):
+        return None
+    counts = {n: c for n, c in (census.get("macros") or {}).items() if c}
+    if not counts:
+        return None
+    hx, hy = macro_halo(meta["platform"])
+    own = sum(c * macros[n]["width"] * macros[n]["height"] for n, c in counts.items())
+    halo = sum(c * (macros[n]["width"] + 2 * hx) * (macros[n]["height"] + 2 * hy) for n, c in counts.items())
+    return {"count": sum(counts.values()), "masters": counts, "area_um2": round(own, 3),
+            "halo_area_um2": round(halo, 3), "halo_um": [hx, hy],
+            "max_side_um": round(max(max(macros[n]["width"] + 2 * hx, macros[n]["height"] + 2 * hy)
+                                     for n in counts), 3)}
+
+
 def apply_sizing(project: Path, synth_stat: Path, netlist: Path) -> dict:
     meta = json.loads((project / "metadata.json").read_text())
     prof = meta.get("flow_profile") or flow_profile.defaults(meta["platform"])
     p = flow_profile.platform_view(meta["platform"], prof)
     cells, area = synth_size(synth_stat, meta["top"])
     pins = count_io_bits(netlist, meta["top"])
+    macro = macro_demand(meta, netlist)
     if prof.get("die_side_um"):
         die = float(prof["die_side_um"])
         sizing = {"core_side_um": die - 2 * p.core_inset_um, "die_side_um": die,
                   "core_inset_um": p.core_inset_um, "binding": "fixed",
                   # what the rules would have chosen, so a too-small fixed die is visible
-                  "rule_die_side_um": platforms.die_for(p, area, pins)["die_side_um"]}
+                  "rule_die_side_um": platforms.die_for(p, area, pins, macro)["die_side_um"]}
     else:
-        sizing = platforms.die_for(p, area, pins)
+        sizing = platforms.die_for(p, area, pins, macro)
+    if macro:
+        sizing["macros"] = macro
     sizing.update(cells=cells, area_um2=area, pins=pins, period_ns=flow_profile.period(prof, cells),
                   period_source="fixed" if prof.get("period_ns") else "tiers")
     _write_config(project, meta, sizing)

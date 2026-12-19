@@ -429,9 +429,11 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
 def _batch_summary(j: dict) -> dict:
     counts, reasons, running = {}, {}, []
     for d in j["designs"]:
-        counts[d["status"]] = counts.get(d["status"], 0) + 1
         det = d.get("detail") or {}
-        if d["status"] == "failed":
+        # set aside by the acquisition filters: not a failure, and not a failure reason
+        view = "filtered" if d["status"] == "failed" and det.get("filtered") else d["status"]
+        counts[view] = counts.get(view, 0) + 1
+        if view == "failed":
             # file names and numbers out, so one yosys error across 2000 files is one group
             msg = re.sub(r"^[^：]*失败：", "", det.get("reason") or "")
             msg = re.sub(r"^[^\s：]+\.s?vh?[^：]*：", "", msg)
@@ -550,13 +552,17 @@ def knowledge_lookup(query: str) -> dict:
       "screen_reason -- do not fetch those. Use only when the user asks you to find designs; then "
       "fetch_rtl one of the others with the same filters.",
       _obj({"keyword": {"type": "string"}, "count": {"type": "integer", "description": "1-30, default 10"},
-            "filters": _FILTERS_SCHEMA},
+            "filters": _FILTERS_SCHEMA,
+            "platform": {"type": "string", "description": "platform the designs are for (default nangate45); "
+                         "with filters.macros='required' the search looks for repositories that name "
+                         "this platform's hard-macro family and returns them first (macro_evidence)"}},
            ["keyword"]))
-def search_rtl(keyword: str, count: int = 10, filters: dict | None = None) -> dict:
+def search_rtl(keyword: str, count: int = 10, filters: dict | None = None, platform: str = "nangate45") -> dict:
     from . import rtl_search
     try:
         spec = rtl_search.filter_spec(filters)
-        repos = rtl_search.search(keyword, max(1, min(int(count), 30)), filters=filters)
+        platforms.get(platform)
+        repos = rtl_search.search(keyword, max(1, min(int(count), 30)), filters=filters, platform=platform)
         return {"repos": repos, "filters": spec.to_dict(drop_defaults=True),
                 "skipped_without_download": sum(1 for r in repos if r["skip"])}
     except Exception as e:                                      # noqa: BLE001
@@ -565,7 +571,9 @@ def search_rtl(keyword: str, count: int = 10, filters: dict | None = None) -> di
 
 @tool("Shallow-clone one repository found by search_rtl (or given by the user) and list the designs in "
       "it: one per directory, with top-module candidates and any modules it uses but does not define. "
-      "Each design carries rtl_loc, has_testbench, platform_macros, predicted_cells and, when "
+      "Each design carries rtl_loc, has_testbench, platform_macros, predicted_cells (a rough guess "
+      "from RTL lines, often off by several times; predicted_cells_likely is the range half of "
+      "measured designs fall in) and, when "
       "`filters` is given, `filter` (pass/reject/unknown) with the reason per filter; cells and "
       "hard-macro counts are exact only after synthesis, so pass the same `filters` to start_job "
       "and non-matching designs stop before place-and-route. "

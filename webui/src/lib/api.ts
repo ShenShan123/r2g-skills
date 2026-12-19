@@ -24,6 +24,8 @@ export type Job = {
 export function jobStatus(job: Job): string {
   const c = job.counts ?? Object.fromEntries(["pending", "running"].map(
     s => [s, job.designs?.filter(d => d.status === s).length ?? 0]));
+  // nothing failed and nothing matched the acquisition filters: finished, but not "done" as a user reads it
+  if (job.status === "done" && job.result?.no_match) return "nomatch";
   return job.status === "running" && !c.running && c.pending ? "pending" : job.status;
 }
 export type ScanDesign = { name: string; path: string; files: number; top: string | null; top_source: string | null; problem: string | null };
@@ -39,12 +41,14 @@ export type JobEvent = {
 export type RepoHit = { repo: string; url: string; description: string; stars: number; last_push: string;
   size_kb: number | null; license: string | null; est_rtl_loc: number | null; hdl_files: number | null;
   testbench_files: number | null; macro_hints: string[]; screen: "pass" | "reject" | "unknown" | "not_checked" | null;
-  screen_reason: string | null; fit: number | null; skip: boolean };
+  screen_reason: string | null; fit: number | null; skip: boolean;
+  /** macros=required: the macro family this repository names in its README or description */
+  macro_evidence?: string | null };
 export type FilterReason = { criterion: "rtl_loc" | "cells" | "macros" | "testbench" | string; verdict: "pass" | "reject" | "unknown"; detail: string; basis?: string };
 /** One design of a fetched repository, with the measured values the filters read. */
 export type FoundDesign = { path: string; rel: string; files: number; lines: number; rtl_loc: number;
   has_testbench: boolean | null; testbench_files: string[]; platform_macros: string[];
-  predicted_cells: number; predicted_cells_range: [number, number];
+  predicted_cells: number; predicted_cells_range: [number, number]; predicted_cells_likely?: [number, number];
   top_candidates: string[]; missing_modules: string[]; self_contained: boolean;
   filter: "pass" | "reject" | "unknown" | null; filter_reasons: FilterReason[] };
 export type Fetched = { repo: string; local_path: string; license: string; designs: FoundDesign[];
@@ -116,9 +120,9 @@ export const api = {
     filters?: Record<string, any>) =>
     post("/api/jobs", { designs, platform, output, title, params, filters }).then(j<{ job_id: string }>),
   /** Search public repositories; with filters they are screened on their file listing, nothing downloaded. */
-  rtlSearch: (keyword: string, filters?: Record<string, any>, count = 12, signal?: AbortSignal) =>
+  rtlSearch: (keyword: string, filters?: Record<string, any>, count = 12, signal?: AbortSignal, platform: Platform = "nangate45") =>
     fetch("/api/rtl/search", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ keyword, filters, count }), signal }).then(j<RtlSearch>),
+      body: JSON.stringify({ keyword, filters, count, platform }), signal }).then(j<RtlSearch>),
   /** Download one repository and list its designs with RTL lines, testbench, macros and a verdict per filter. */
   rtlFetch: (url: string, filters?: Record<string, any>, platform: Platform = "nangate45") =>
     post("/api/rtl/fetch", { url, filters, platform }).then(j<Fetched>),

@@ -52,7 +52,9 @@ type Vars = Record<string, string | number | null | undefined>;
 /** `{k}` -> value; `{k:noun}` (English only) -> "1 noun" / "2 nouns". */
 function fill(s: string, vars?: Vars): string {
   if (!vars) return s;
-  return s.replace(/\{(\w+)(?::(\w+))?\}/g, (m, k: string, noun?: string) => {
+  // the noun may be two words ("test file", "hard macro"): a one-word pattern left
+  // those placeholders on screen verbatim
+  return s.replace(/\{(\w+)(?::([\w ]+))?\}/g, (m, k: string, noun?: string) => {
     if (!(k in vars)) return m;
     const v = vars[k];
     return noun ? `${v} ${noun}${Number(v) === 1 ? "" : "s"}` : String(v ?? "");

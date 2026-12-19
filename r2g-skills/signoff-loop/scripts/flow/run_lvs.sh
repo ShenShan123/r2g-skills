@@ -262,6 +262,42 @@ if [[ "$PLATFORM" == "sky130hd" || "$PLATFORM" == "sky130hs" ]]; then
   fi
 fi
 
+# Hard-macro designs: the platform CDL lists standard cells only, so write_cdl
+# stops with `[ERROR ODB-0287] Master <macro> was not in the masters CDL files`
+# and there is no schematic to compare. Append one black-box .SUBCKT per macro
+# master (pins in LEF order) to the masters CDL — the sky130-fixed copy when the
+# block above made one. An explicit CDL_FILE in the project config.mk still wins.
+# See references/failure-patterns.md "Hard-macro designs: placement blockages in
+# the GDS + macro masters missing from the LVS CDL".
+if ! grep -qE '^[[:space:]]*(override[[:space:]]+)?export[[:space:]]+CDL_FILE' "$CONFIG_MK"; then
+  _MACRO_BASE_CDL=""
+  for _a in "${_CDL_MAKE_ARGS[@]}"; do
+    [[ "$_a" == CDL_FILE=* ]] && _MACRO_BASE_CDL="${_a#CDL_FILE=}"
+  done
+  if [[ -z "$_MACRO_BASE_CDL" ]]; then
+    _MACRO_BASE_CDL=$(grep -E '^[[:space:]]*export[[:space:]]+CDL_FILE' "$FLOW_DIR/platforms/$PLATFORM/config.mk" 2>/dev/null \
+      | head -1 | sed 's/.*=[[:space:]]*//' \
+      | sed -e "s|\$(PLATFORM_DIR)|$FLOW_DIR/platforms/$PLATFORM|g" -e "s|\$(PLATFORM)|$PLATFORM|g" | tr -d ' ' || true)
+  fi
+  if [[ -n "$_MACRO_BASE_CDL" && -f "$_MACRO_BASE_CDL" ]]; then
+    mkdir -p "$PROJECT_DIR/lvs"
+    _MACRO_CDL="$PROJECT_DIR/lvs/${PLATFORM}_with_macros.cdl"
+    _MACRO_RES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/macro_support.py" cdl \
+      --config "$CONFIG_MK" --platform-dir "$FLOW_DIR/platforms/$PLATFORM" --platform "$PLATFORM" \
+      --base "$_MACRO_BASE_CDL" --out "$_MACRO_CDL" 2>/dev/null || true)
+    if [[ "$_MACRO_RES" == *'"out": "/'* && -s "$_MACRO_CDL" ]]; then
+      _NEW_ARGS=("CDL_FILE=$_MACRO_CDL")
+      for _a in "${_CDL_MAKE_ARGS[@]}"; do
+        [[ "$_a" == CDL_FILE=* ]] || _NEW_ARGS+=("$_a")
+      done
+      _CDL_MAKE_ARGS=("${_NEW_ARGS[@]}")
+      echo "macro LVS: black-box CDL entries for the design's hard macros -> $_MACRO_CDL"
+      echo "  $_MACRO_RES"
+    fi
+  fi
+  unset _a _NEW_ARGS _MACRO_RES 2>/dev/null || true
+fi
+
 # ── Frozen-layout preflight (RMD-P0-01, three-platform pilot 2026-07-22).
 # `make lvs` is a Make-based path: its dependency cascade reaches back through
 # finish→route→…→synthesis, so a stale-looking chain silently REBUILDS the
@@ -529,8 +565,6 @@ rm -f "$LVS_RUN_LOG"
 # have a real lvs_run.log/6_lvs.log the skip marker is no longer authoritative.
 rm -f "$LVS_DIR/lvs_result.json"
 if [[ "$LVS_IMPLICIT_REBUILD" == "1" ]]; then
-  printf '{"status": "failed", "reason": "layout_changed_under_signoff", "note": "physical artifacts changed while make lvs ran; verdict does not describe the frozen backend layout (RMD-P0-01)"}\n' \
-    > "$LVS_DIR/lvs_result.json"
   if [[ $LVS_STATUS -eq 0 ]]; then LVS_STATUS=1; fi
 fi
 
@@ -573,6 +607,14 @@ fi
 if [[ -f "$RESULTS_DIR/6_final.cdl" ]]; then
   cp "$RESULTS_DIR/6_final.cdl" "$LVS_DIR/" 2>/dev/null || true
 fi
+# The frozen-layout marker is written AFTER the copies above: extract_lvs.py
+# takes the freshest file in lvs/ as authoritative, and a marker written before
+# the lvsdb it disowns lost that comparison by milliseconds -- a layout rebuilt
+# under LVS was then reported clean from the rebuilt lvsdb (2026-12-19).
+if [[ "$LVS_IMPLICIT_REBUILD" == "1" ]]; then
+  printf '{"status": "failed", "reason": "layout_changed_under_signoff", "note": "physical artifacts changed while make lvs ran; verdict does not describe the frozen backend layout (RMD-P0-01)"}\n' \
+    > "$LVS_DIR/lvs_result.json"
+fi
 
 # nangate45 LVS FALLBACK (2026-10-23; the repair arm's lvs45 fallback, moved in).
 # When KLayout gave NO verdict -- its comparer still crashing after the retries
@@ -591,12 +633,20 @@ if [[ "$PLATFORM" == "nangate45" && "${R2G_LVS_FALLBACK:-1}" != "0" \
           "$LVS_DIR/6_lvs.log" "$LVS_DIR/lvs_run.log" 2>/dev/null; then
     _kl_verdict=1
   fi
+  # write_cdl stopping on a master it has no .SUBCKT for (ODB-0287) leaves a
+  # TRUNCATED 6_final.cdl; comparing against it reads "mismatch" for a schematic
+  # that was never written. That is a missing-master error, not a comparer defect.
+  if [[ "$_kl_verdict" == "0" ]] && grep -qa "ODB-0287" "$LVS_DIR/lvs_run.log" 2>/dev/null; then
+    echo "LVS: the schematic could not be written (ODB-0287, a master without a CDL entry) -- no Netgen fallback" >&2
+    _kl_verdict=1
+  fi
   if [[ "$_kl_verdict" == "0" ]]; then
     _fb_cdl="${ORFS_OBJECTS_DIR:-}/6_final_concat.cdl"
     if [[ ! -s "$_fb_cdl" && -s "$RESULTS_DIR/6_final.cdl" ]]; then
       _fb_cdl="$LVS_DIR/6_final_concat.cdl"
-      cat "$RESULTS_DIR/6_final.cdl" "$FLOW_DIR/platforms/nangate45/cdl/NangateOpenCellLibrary.cdl" \
-        > "$_fb_cdl" 2>/dev/null || true
+      _fb_masters="$FLOW_DIR/platforms/nangate45/cdl/NangateOpenCellLibrary.cdl"
+      [[ -n "${_LVS_CDL_MASTERS:-}" && -f "${_LVS_CDL_MASTERS:-}" ]] && _fb_masters="$_LVS_CDL_MASTERS"
+      cat "$RESULTS_DIR/6_final.cdl" "$_fb_masters" > "$_fb_cdl" 2>/dev/null || true
     fi
     echo "KLayout gave no LVS verdict -- running the Netgen comparison fallback" >&2
     bash "$(dirname "${BASH_SOURCE[0]}")/lvs_netgen_fallback.sh" "$GDS_FILE" "$_fb_cdl" "$DESIGN_NAME" \

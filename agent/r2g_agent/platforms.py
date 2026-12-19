@@ -173,16 +173,36 @@ def period_for(p: Platform, cells: int) -> float:
     raise AssertionError("last bin must have upper=None")
 
 
-def die_for(p: Platform, cell_area_um2: float, pins: int) -> dict:
-    """Square die from area, pins and the PDN floor; returns sides in um."""
+# Share of the macro region (macros + their halos) the macro placer can actually
+# fill: rectangles of different sizes never tile, and it also needs channels for
+# the pins on the macro edges.
+MACRO_PACKING = 0.60
+
+
+def die_for(p: Platform, cell_area_um2: float, pins: int, macro: dict | None = None) -> dict:
+    """Square die from area, pins and the PDN floor; returns sides in um.
+
+    `macro` (project.macro_demand) adds the hard macros: their own area leaves the
+    standard-cell term (yosys counts it in the chip area, and a macro is not
+    placed at 50 % utilization), their halo footprint is added at MACRO_PACKING,
+    and the core is never narrower than the largest macro with its halo plus a
+    routing margin on both sides."""
+    macro_core = macro_floor = 0.0
+    if macro:
+        cell_area_um2 = max(cell_area_um2 - macro["area_um2"], 0.0)
+        macro_core = macro["halo_area_um2"] / MACRO_PACKING
+        macro_floor = macro["max_side_um"] * 1.25
     eff = max(cell_area_um2 * p.area_allowance, cell_area_um2 + pins * p.port_buffer_um2)
-    derived = math.sqrt(eff / p.utilization) if eff > 0 else 0.0
+    derived = math.sqrt(eff / p.utilization + macro_core) if eff + macro_core > 0 else 0.0
     pin_need = pins / (p.io_pos_per_um * 4.0) if pins > 0 else 0.0
-    core = math.ceil(max(derived, pin_need, p.pdn_floor_um))
+    core = math.ceil(max(derived, pin_need, p.pdn_floor_um, macro_floor))
+    top = max(derived, pin_need, p.pdn_floor_um, macro_floor)
     return {
         "core_side_um": core,
         "die_side_um": core + 2 * p.core_inset_um,
         "core_inset_um": p.core_inset_um,
-        "binding": ("pins" if pin_need >= max(derived, p.pdn_floor_um)
-                    else "pdn_floor" if p.pdn_floor_um >= derived else "area"),
+        "binding": ("pins" if pin_need >= top
+                    else "pdn_floor" if p.pdn_floor_um >= top
+                    else "macros" if macro and (macro_floor >= top or macro_core > eff / p.utilization)
+                    else "area"),
     }

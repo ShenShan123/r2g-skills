@@ -32,6 +32,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -91,9 +92,41 @@ def _num(text, cast=int):
         return None
 
 
-def search(keyword: str, count: int = 10, min_stars: int = 5, filters: dict | None = None) -> list[dict]:
+def proxy() -> str:
+    """The proxy for reaching code-hosting sites: the saved setting, else none
+    (the process environment's own *_proxy variables still apply)."""
+    try:
+        from . import config
+        return (config.load().proxy or "").strip()
+    except Exception:                                           # noqa: BLE001
+        return ""
+
+
+def _net_env() -> dict:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    p = proxy()
+    if p:
+        env.update({"https_proxy": p, "http_proxy": p, "HTTPS_PROXY": p, "HTTP_PROXY": p})
+    flow = None
+    try:
+        from .housekeeping import orfs_flow_dir
+        flow = orfs_flow_dir()
+    except Exception:                                           # noqa: BLE001
+        pass
+    if flow and not env.get("ORFS_ROOT"):
+        env["ORFS_ROOT"] = str(flow.parent)                     # the macro catalog of --macros required
+    return env
+
+
+_NET_HINT = "；本机可能无法直接访问该站点，可在「设置 → 网络代理」里填写代理地址后重试"
+
+
+def search(keyword: str, count: int = 10, min_stars: int = 5, filters: dict | None = None,
+           platform: str = "nangate45") -> list[dict]:
     """Candidate repositories, best first. With filters: screened on their file
-    listing (no download), the ones that cannot match last and marked `skip`."""
+    listing (no download), the ones that cannot match last and marked `skip`.
+    With macros=required the search also asks for repositories that NAME the
+    platform's hard-macro family (`macro_evidence`), and lists those first."""
     spec = filter_spec(filters)
     out = r2g_home() / "search" / time.strftime("%m%d%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
@@ -104,10 +137,15 @@ def search(keyword: str, count: int = 10, min_stars: int = 5, filters: dict | No
                         "--prescreen-limit", str(max(1, min(count, 30))),
                         # one cache for every search: a repository is never listed twice
                         "--tree-cache-dir", str(r2g_home() / "search" / ".tree_cache"),
-                        *spec.to_cli()],
-                       capture_output=True, text=True, timeout=240)
+                        "--platform", platform, *spec.to_cli()],
+                       capture_output=True, text=True, timeout=300, env=_net_env())
     if r.returncode != 0 or not (out / "c.csv").is_file():
         raise RuntimeError("搜索失败：%s" % (r.stderr or r.stdout)[-400:])
+    if "backend query failed" in (r.stdout or "") and not list(csv.DictReader((out / "c.csv").open())):
+        if "RateLimited" in r.stdout:
+            raise RuntimeError("搜索失败：GitHub 搜索被限流（未登录时每个出口地址每分钟 10 次，代理出口常与他人共用）。"
+                               "请稍后重试；给服务设置环境变量 GITHUB_TOKEN 可基本避免")
+        raise RuntimeError("搜索失败：无法连接代码托管站点" + ("" if proxy() else _NET_HINT))
     rows = list(csv.DictReader((out / "c.csv").open()))
     if not spec.active:
         rows.sort(key=lambda x: -float(x.get("score") or 0))
@@ -121,6 +159,7 @@ def search(keyword: str, count: int = 10, min_stars: int = 5, filters: dict | No
              "macro_hints": [h for h in (x.get("macro_hints") or "").split("+") if h],
              "screen": x.get("prescreen") or None, "screen_reason": x.get("prescreen_reason") or None,
              "fit": _num(x.get("filter_fit"), float),
+             "macro_evidence": x.get("macro_evidence") or None,
              "skip": x.get("clone_decision") == "skip_filter"} for x in rows[:count]]
 
 
@@ -181,12 +220,10 @@ def _modules(files: list[Path]) -> tuple[list[str], set[str]]:
 
 def _scan_root(src: Path) -> Path:
     """Where a design's testbench may live: the repository it was cloned into
-    (the nearest ancestor with .git), else its own folder."""
+    (the nearest ancestor that is a real git checkout -- never a shared place
+    such as /tmp that merely holds a `.git` entry), else its own folder."""
     base = src if src.is_dir() else src.parent
-    for anc in [base, *base.parents]:
-        if (anc / ".git").exists():
-            return anc
-    return base
+    return filters_mod().enclosing_checkout(base) or base
 
 
 def source_metrics(src: Path, files: list, top: str, platform: str = "nangate45") -> dict:
@@ -207,10 +244,12 @@ def source_metrics(src: Path, files: list, top: str, platform: str = "nangate45"
     tb = F.TestbenchIndex(_scan_root(src)).for_top(top, design_files)
     defined, used = _modules([p for p in design_files if p.is_file()])
     catalog = macro_catalog(platform)
+    macros = F.bundle_macro_refs(design_files, catalog)
     return {"rtl_loc": F.bundle_rtl_loc(design_files), "has_testbench": tb["has_testbench"],
             "testbench_files": tb["files"][:5],
-            "macro_refs": sorted(m for m in used - set(defined) if m in catalog) if catalog else None,
-            "closure_complete": not (used - set(defined) - _PRIMS)}
+            "macro_refs": macros if catalog else None,
+            # a platform hard macro is bound by the flow: it is not a missing module
+            "closure_complete": not (used - set(defined) - _PRIMS - set(macros))}
 
 
 def designs_in(root: Path, limit: int = 40, filters: dict | None = None,
@@ -236,9 +275,13 @@ def designs_in(root: Path, limit: int = 40, filters: dict | None = None,
         defined, used = _modules(design_files)
         if not defined:
             continue
-        tops = [m for m in dict.fromkeys(defined) if m not in used]
-        missing = sorted(used - set(defined) - _PRIMS)
-        macros = [m for m in missing if m in catalog]
+        # Hard macros the platform provides are bound by the flow (LEF + liberty),
+        # so they are part of the design, not modules it is missing; a model of a
+        # macro that the folder ships for simulation is not a design top either.
+        macros = F.bundle_macro_refs(design_files, catalog)
+        # (nor is any module named like a platform macro: an unused model of one)
+        tops = [m for m in dict.fromkeys(defined) if m not in used and m not in catalog]
+        missing = sorted(used - set(defined) - _PRIMS - set(macros))
         rtl_loc = F.bundle_rtl_loc(design_files)
         if tb_index is None:
             tb_index = F.TestbenchIndex(root)           # one pass over the repository
@@ -254,12 +297,15 @@ def designs_in(root: Path, limit: int = 40, filters: dict | None = None,
                    "macro_refs": macros if catalog else None,
                    "closure_complete": not missing}
         verdict = F.static_verdict(spec, metrics) if spec.active else {"verdict": None, "reasons": []}
-        low, typical, high = F.CellPredictor().band(rtl_loc)
+        predictor = F.CellPredictor()
+        low, typical, high = predictor.band(rtl_loc)
+        likely = predictor.likely(rtl_loc)
         out.append({"path": str(d), "rel": str(d.relative_to(root)) or ".", "files": len(files),
                     "lines": sum(f.read_text(errors="replace").count("\n") for f in files),
                     "rtl_loc": rtl_loc, "has_testbench": has_tb, "testbench_files": tb_files[:5],
                     "platform_macros": macros, "predicted_cells": typical,
                     "predicted_cells_range": [low, high],
+                    "predicted_cells_likely": list(likely),
                     "top_candidates": tops[:8], "missing_modules": missing[:12],
                     "self_contained": not missing,
                     "filter": verdict["verdict"],
@@ -278,21 +324,54 @@ def fetch(url: str, filters: dict | None = None, platform: str = "nangate45") ->
         raise ValueError("只支持 github.com / gitlab.com / gitee.com 的仓库地址")
     filter_spec(filters)                   # a bad filter is refused before anything is downloaded
     dest = r2g_home() / "rtl_sources" / ("%s__%s" % (m.group(2), m.group(3)))
-    if not (dest / ".git").is_dir():
-        if dest.exists():
-            shutil.rmtree(dest)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run(["git", "clone", "--depth", "1", "--single-branch", "--no-tags", url, str(dest)],
-                           capture_output=True, text=True, timeout=600,
-                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-        if r.returncode != 0:
-            shutil.rmtree(dest, ignore_errors=True)
-            raise RuntimeError("克隆失败：%s" % r.stderr[-400:])
-        size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
-        if size > MAX_REPO_BYTES:
-            shutil.rmtree(dest, ignore_errors=True)
-            raise RuntimeError("仓库太大（%.0f MB > %d MB），已删除" % (size / 1e6, MAX_REPO_BYTES >> 20))
+    with _clone_lock(dest):
+        _clone(url, dest)
     designs = designs_in(dest, filters=filters, platform=platform)
+    return _fetched(m, dest, designs, filters)
+
+
+_clone_locks: dict[str, threading.Lock] = {}
+_clone_locks_guard = threading.Lock()
+
+
+def _clone_lock(dest: Path) -> threading.Lock:
+    with _clone_locks_guard:
+        return _clone_locks.setdefault(str(dest), threading.Lock())
+
+
+def _clone(url: str, dest: Path) -> None:
+    """Shallow-clone `url` into `dest`, or do nothing when it is already there.
+
+    The clone lands in a sibling directory and is renamed into place only when it
+    is complete and within the size limit: a second request for the same
+    repository (or one that arrives after the first was abandoned mid-download)
+    used to find a half-written checkout with a .git in it and list its designs
+    -- "0 designs" for a repository that has several."""
+    if (dest / ".git").is_dir() and (dest / ".r2g_clone_complete").is_file():
+        return
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    final, dest = dest, dest.with_name(dest.name + ".part-%d-%d" % (os.getpid(), threading.get_ident()))
+    shutil.rmtree(dest, ignore_errors=True)
+    # a stalled connection fails in 30 s, not after git's own multi-minute timeout
+    r = subprocess.run(["git", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
+                        "clone", "--depth", "1", "--single-branch", "--no-tags", url, str(dest)],
+                       capture_output=True, text=True, timeout=600, env=_net_env())
+    if r.returncode != 0:
+        shutil.rmtree(dest, ignore_errors=True)
+        net = re.search(r"unable to access|Could not resolve|timed out|Connection|TLS|SSL", r.stderr or "")
+        raise RuntimeError("克隆失败：%s%s" % (r.stderr[-400:].strip(),
+                                           _NET_HINT if net and not proxy() else ""))
+    size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
+    if size > MAX_REPO_BYTES:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise RuntimeError("仓库太大（%.0f MB > %d MB），已删除" % (size / 1e6, MAX_REPO_BYTES >> 20))
+    (dest / ".r2g_clone_complete").write_text(url + "\n")
+    os.replace(dest, final)
+
+
+def _fetched(m, dest: Path, designs: list[dict], filters: dict | None) -> dict:
     spec = filter_spec(filters)
     return {"repo": "%s/%s" % (m.group(2), m.group(3)), "local_path": str(dest),
             "license": _license(dest), "designs": designs,

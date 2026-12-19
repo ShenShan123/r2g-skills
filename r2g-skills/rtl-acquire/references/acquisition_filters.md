@@ -14,10 +14,21 @@ file), and every script takes the same flags.
 
 A hard macro is a LEF `MACRO` of `CLASS BLOCK` with a same-stem liberty in the
 ORFS platform (nangate45: the 22 `fakeram45_*`; sky130hd: `sky130ram/*`). A
-count range implies `--macros required`; `--max-macros 0` means `none`. A
+count range implies `--macros required`; `--max-macros 0` means `none`.
+Which designs *reference* a macro is one rule, `bundle_macro_refs`, read by the
+filters, the synthesis binder and the agent's full flow alike: a catalog master
+the bundle instantiates and either does not define, or defines only as a model
+of that macro (a module of the same name with every signal pin of the LEF
+macro — repositories ship such a model so the design simulates). A module that
+merely shares the name keeps the design macro-free. A
 testbench is a file outside the bundle that instantiates the top and is
 tb-named or has stimulus, or a cocotb/Makefile harness naming it `TOPLEVEL`;
-a tb-named file that never mentions the top does not count.
+a tb-named file that never mentions the top does not count. The
+search covers the repository the design came from: the nearest ancestor that
+is a real git checkout (`.git/HEAD`, or a worktree/submodule gitfile) and is
+not the filesystem root, `$HOME` or a sticky world-writable directory. A bare
+`.git` entry is not enough — an empty `/tmp/.git` left by another user once
+turned all of `/tmp` into "the repository" (`acquire_filters.enclosing_checkout`).
 
 Standing defaults: the `filters` block of `references/candidate_policy.json`
 (keys starting with `_` are ignored). Command-line flags override it.
@@ -26,7 +37,7 @@ Standing defaults: the `filters` block of `references/candidate_policy.json`
 
 | Stage | Cost | Script | What is decided there |
 | --- | --- | --- | --- |
-| 0 query | none (rides the search) | `discover_repo_manifest_candidates.py` | repository size qualifiers (`size:`), so oversized and, with `--min-rtl-loc`, undersized repositories are never returned |
+| 0 query | none (rides the search) | `discover_repo_manifest_candidates.py` | repository size qualifiers (`size:`), so oversized and, with `--min-rtl-loc`, undersized repositories are never returned; under `--macros required`, the search asks for the platform's macro family by name (below) |
 | 1 file listing | one API call, no clone | same (`--prescreen-limit`, default 12) | total HDL too small for `--min-rtl-loc`; smallest HDL file already above `--max-rtl-loc`; no testbench-like file under `--testbench required`; no HDL at all. Such rows get `clone_decision=skip_filter` and `clone_repo_manifest.py` does not clone them |
 | 2 source | a clone, no synthesis | `discover_download_candidates.py`, `expand_candidates.py` plan pass | exact RTL lines; exact testbench; `--macros required` on a bundle that instantiates no platform macro (exactly 0, so no synthesis is needed); a cell range the line count rules out |
 | 3 netlist | one synthesis | `expand_candidates.py` | exact cell count, exact hard-macro instance count |
@@ -54,14 +65,45 @@ cached (`--tree-cache-dir`, default `.tree_cache` beside the output CSV).
 ## Order: the most promising first, then stop
 
 Cells cannot be known before synthesis, so they are *ranked*, not guessed:
-`CellPredictor` maps RTL lines to a cell band. Its prior is deliberately wide
-(0.05–1000 cells per line: an 8-line registered 32×32 multiplier is 3110
-nangate45 cells) and it calibrates itself from the corpus index and the
-filter ledger once 30 (lines, cells) pairs exist. `expand_candidates.py`
-synthesizes candidates in descending fit, and `--target-accepted N` ends the
-round after N designs passed, so the number of synthesis runs tracks the
-number wanted, not the size of the queue. Repositories are cloned in the same
-spirit: rejects last, unscreened next, the rest by fit.
+`CellPredictor` maps RTL lines to cells, and each number it gives is used only
+for what it can carry (next section). `expand_candidates.py` synthesizes
+candidates in descending fit, and `--target-accepted N` ends the round after N
+designs passed, so the number of synthesis runs tracks the number wanted, not
+the size of the queue. Repositories are cloned in the same spirit: under
+`--macros required` those that name the macro family first, then rejects last,
+unscreened next, the rest by fit.
+
+## How good is the cell estimate
+
+Measured on 92 real designs taken through nangate45 synthesis (2026-12-19),
+cells per RTL line:
+
+| percentile | 1 % | 5 % | 25 % | 50 % | 75 % | 95 % | 99 % |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cells / line | 0.06 | 0.23 | 3.0 | 13.5 | 42 | 147 | 346 |
+
+A log-log fit on the line count is off by ×4.2 at the median and ×16 at the
+90th percentile. Adding what can be read from the source without elaborating
+it — declared bits, memory bits, operator counts, `always`/`case`/instance
+counts — brings the median error only to ×3.5: parameters, generate loops and
+replicated instances decide the size, and none of them is visible in the text.
+The first macro design run after the measurement made the point: 1,336 lines,
+a 168-element generate array, 1.41 M cells — 1,058 per line, above all 92.
+
+So the estimate is split into three numbers with three jobs:
+
+| number | value | used for |
+| --- | --- | --- |
+| `low` … `high` | 0.03 … 5000 cells/line | ruling a design OUT before synthesis. `low` is half the measured 1st percentile; `high` is deliberately not taken from a sample (replication has no ceiling), so "too small to ever reach `--min-cells`" is only claimed below 1/5000 of it |
+| `likely` | 3 … 42 cells/line | the middle half of measured designs — the range shown to a person (`likely_cells`; "Roughly 3,000–42,000 cells" in the web UI) |
+| `typical` | 13.5 cells/line | order only: candidates nearest the wanted range are synthesized first |
+
+With 30 (lines, cells) pairs in the corpus index and filter ledger the median,
+the likely range and `low` become the corpus's own; `high` only ever widens.
+The accurate number is the netlist's: it costs one synthesis and is checked
+before any place-and-route. Bytes per RTL line, used by the file-listing
+stage, were measured on the same designs (23 / 44 / 79 at the 5th / 50th /
+95th percentile; the bounds used are 12 and 160).
 
 ## A filtered design is not a failure
 
@@ -83,6 +125,30 @@ instead of synthesizing again. Accepted designs carry the measured values in
 `promote_candidates.py` checks when given the same flags (`filtered_out` /
 `filter_unverified`).
 
+## `--macros required` searches for the macro, not for the keyword
+
+A repository that uses a platform macro ships no LEF or liberty (it relies on
+the flow's), and a keyword search for "risc-v" returns hundreds of cores of
+which almost none instantiates one. Cloning and synthesizing them to find that
+out is the brute force this stage removes. Under `--macros required` the
+repository search runs, before the plain keyword query:
+
+1. `<keyword> <family> in:name,description,readme`
+2. `<family> in:name,description,readme`
+
+where the family is the platform's macro name stem (`fakeram45` for nangate45,
+`sky130_sram` for sky130hd/hs; from the ORFS macro catalog, `--platform`
+selects it, `--macro-term` adds more). No language qualifier and no star floor:
+such repositories are often filed as Tcl or Python and have few stars. A hit
+carries `macro_evidence=<family>`, scores +40, sorts before every keyword-only
+hit and takes the file-listing budget first. Live check (`risc-v`, nangate45):
+12 repositories returned, all 12 naming `fakeram45`.
+
+Two things keep this usable behind a shared network address: a search answer
+is cached for 30 minutes (a changed filter or a retry costs no API call), and
+a rate-limit refusal is retried four times with back-off before it is
+reported as such. Listing calls retry three times.
+
 ## Platform macros are bound for synthesis
 
 A design that instantiates a platform hard macro used to fail synthesis on an
@@ -91,7 +157,16 @@ undefined module. The synth project now adds that macro's LEF and liberty
 macro instances can be counted. On by default; `--no-bind-platform-macros`
 restores the old behaviour. Promotion re-resolves the macros on the promotion
 platform and blocks with `platform_macro_unavailable` when one is missing
-there.
+there. A bound macro is no longer counted as a missing module, so a macro
+design is `closure_complete`.
+
+The full flow carries the same binding through signoff: the agent writes
+`ADDITIONAL_LEFS` / `ADDITIONAL_LIBS` (and `ADDITIONAL_GDS`, or
+`GDS_ALLOW_EMPTY` for an abstract macro), sizes the die for the macros and
+their halos, and signoff-loop supplies the macro CDL entries for LVS and keeps
+the halo blockages out of the GDS (signoff-loop `SKILL.md`, "Macro / Hard
+Memory Designs"). Verified on real repositories with 6 and 12 `fakeram45`
+instances taken from search to DRC + LVS clean.
 
 ## Commands
 
@@ -111,5 +186,9 @@ In the agent the same filters are the `filters` object of `search_rtl`,
 `/api/rtl/fetch` and `/api/jobs`. A job checks RTL lines and testbench before
 synthesis and cells and macros before place-and-route; a design that does not
 match stops there with `detail.filtered` (shown as "filtered out", not
-ingested as a failure, not picked up by the default retry). The web UI's
+ingested as a failure, not picked up by the default retry). Job counts report
+such designs as `filtered`, apart from `failed`; a job in which nothing failed
+and nothing matched ends `done` with `result.no_match` ("No match"), not
+`failed`. `search_rtl` and `/api/rtl/search` take a `platform`, which selects
+the macro family searched for. The web UI's
 "Find RTL" page and the optional filter step on the start page set them.

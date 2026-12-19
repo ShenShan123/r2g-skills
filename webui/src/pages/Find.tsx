@@ -5,7 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Search, Loader2, Star, Download, ChevronDown, ChevronRight, Ban, CheckCircle2, CircleHelp, ExternalLink, Play, SlidersHorizontal, Scale } from "lucide-react";
 import { api, Fetched, FilterReason, FoundDesign, Output, OUTPUT_LABEL, Platform, PlatformInfo, PLATFORM_LABEL, RepoHit, RtlSearch } from "../lib/api";
-import FilterPanel, { cleanFilters, filterChips, filterError, Filters, fmtInt, NO_FILTERS, rangeText } from "../components/FilterPanel";
+import FilterPanel, { cleanFilters, filterChips, filterError, Filters, fmtCompact, fmtInt, NO_FILTERS, rangeText } from "../components/FilterPanel";
 import { t, tb, useLang } from "../lib/i18n";
 
 const IDEAS = ["uart", "risc-v", "fifo", "aes", "spi", "i2c", "fft", "ethernet mac"];
@@ -23,6 +23,13 @@ function skipReason(r: RepoHit): string {
   }
   if (/(^|; )testbench:/.test(raw)) parts.push(t("仓库里没有任何测试平台文件"));
   return parts.join(t("；")) || raw;
+}
+
+/** A pasted repository address ("https://github.com/o/r", "github.com/o/r", "o/r") instead of keywords. */
+function repoUrl(q: string): string | null {
+  const m = q.trim().match(/^(?:https?:\/\/)?(github\.com|gitlab\.com|gitee\.com)\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/)
+    ?? q.trim().match(/^()([\w.-]+)\/([\w.-]+)$/);
+  return m ? `https://${m[1] || "github.com"}/${m[2]}/${m[3]}` : null;
 }
 
 const TONE: Record<string, string> = { pass: "bg-ok/12 text-ok", reject: "bg-bad/12 text-bad", unknown: "bg-panel2 text-muted" };
@@ -57,8 +64,12 @@ function DesignRow({ d, repo, picked, onPick, onTop }: { d: FoundDesign; repo: s
           <Metric verdict={why("macros")?.verdict} title={t("硬宏数量以综合后网表为准")}
             text={d.platform_macros.length ? t("例化硬宏 {names}", { names: d.platform_macros.join(", ") }) : t("未例化硬宏")} />
           <Metric verdict={cells?.verdict === "reject" ? "reject" : undefined}
-            title={t("按 RTL 行数预估，范围 {lo}–{hi}；综合后才精确", { lo: fmtInt(d.predicted_cells_range[0]), hi: fmtInt(d.predicted_cells_range[1]) })}
-            text={t("预计约 {n} 个单元", { n: fmtInt(d.predicted_cells) })} />
+            title={t("只按 RTL 行数估算，误差常达数倍：实测设计中有一半落在 {lo}–{hi} 个单元。综合后才有精确值。", {
+              lo: fmtInt((d.predicted_cells_likely ?? d.predicted_cells_range)[0]),
+              hi: fmtInt((d.predicted_cells_likely ?? d.predicted_cells_range)[1]) })}
+            text={d.predicted_cells_likely
+              ? t("粗估 {lo}–{hi} 个单元", { lo: fmtCompact(d.predicted_cells_likely[0]), hi: fmtCompact(d.predicted_cells_likely[1]) })
+              : t("预计约 {n} 个单元", { n: fmtInt(d.predicted_cells) })} />
         </div>
         {!d.self_contained && (
           <p className="mt-1.5 text-xs text-warn">{t("缺少模块定义，不能直接提交：")}<span className="font-mono">{d.missing_modules.join(", ")}</span></p>)}
@@ -98,6 +109,7 @@ function RepoCard({ r, state, picks, onFetch, onToggle, onPick, onTop }: { r: Re
               <span className="chip bg-panel2 text-muted" title={t("按文件大小估算，未下载")}>{t("约 {n} 行 RTL · {f} 个文件", { n: fmtInt(r.est_rtl_loc), f: r.hdl_files })}</span>)}
             {r.testbench_files != null && (
               <span className="chip bg-panel2 text-muted">{r.testbench_files ? t("{n} 个测试文件", { n: r.testbench_files }) : t("没有测试文件")}</span>)}
+            {r.macro_evidence && <span className="chip bg-accent2/12 text-accent2" title={t("README 或简介里提到了这个平台的硬宏，最可能含有硬宏设计")}>{t("提到 {m}", { m: r.macro_evidence })}</span>}
             {r.macro_hints.length > 0 && <span className="chip bg-panel2 text-muted" title={r.macro_hints.join(", ")}>{t("含宏相关文件")}</span>}
             {r.screen === "not_checked" && <span className="chip bg-panel2 text-faint" title={r.screen_reason ?? undefined}>{t("未预筛")}</span>}
           </div>
@@ -157,7 +169,7 @@ export default function Find() {
 
   const ferr = filterError(filters);
   const clean = ferr ? undefined : cleanFilters(filters);
-  const sent = JSON.stringify(clean ?? {});
+  const sent = JSON.stringify({ ...(clean ?? {}), _platform: platform });
   const stale = !!result && (result.sent !== sent);
   const chips = filterChips(clean);
 
@@ -167,8 +179,19 @@ export default function Find() {
     abort.current?.abort();
     const ac = new AbortController(); abort.current = ac;
     setBusy(true); setErr(""); setKeyword(q);
+    const direct = repoUrl(q);
+    if (direct) {
+      // a repository address: no search, straight to its designs
+      const repo = direct.split("/").slice(-2).join("/");
+      const hit: RepoHit = { repo, url: direct, description: "", stars: 0, last_push: "", size_kb: null, license: null,
+        est_rtl_loc: null, hdl_files: null, testbench_files: null, macro_hints: [], screen: null, screen_reason: null, fit: null, skip: false };
+      setResult({ repos: [hit], filters: clean ?? {}, skipped_without_download: 0, screened: 0, keyword: q, sent });
+      setPicks(new Map()); setFetched({}); setBusy(false);
+      fetchRepo(hit);
+      return;
+    }
     try {
-      const r = await api.rtlSearch(q, clean, 12, ac.signal);
+      const r = await api.rtlSearch(q, clean, 12, ac.signal, platform);
       setResult({ ...r, keyword: q, sent }); setFetched({}); setPicks(new Map());
     } catch (e: any) {
       if (e?.name !== "AbortError") setErr(tb(e.message));
@@ -231,8 +254,12 @@ export default function Find() {
           <div className="relative min-w-0 flex-1">
             <Search size={17} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-faint" />
             <input className="input py-2.5 pl-9 text-[15px]" value={keyword} onChange={(e) => setKeyword(e.target.value)} autoFocus
-              placeholder={t("搜索关键词，例如 uart、risc-v core、fft")} aria-label={t("搜索关键词")} maxLength={120} />
+              placeholder={t("搜索关键词（如 uart、risc-v core），或直接粘贴仓库地址")} aria-label={t("搜索关键词")} maxLength={200} />
           </div>
+          <select className="input w-auto py-2.5" value={platform} aria-label={t("工艺平台")} title={t("硬宏按所选平台识别")}
+            onChange={(e) => setPlatform(e.target.value as Platform)}>
+            {usablePlatforms.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
+          </select>
           <button type="submit" className="btn-primary justify-center px-6 py-2.5" disabled={busy || !keyword.trim() || !!ferr}>
             {busy ? <Loader2 size={16} className="animate-spin" /> : <Search size={16} />}{busy ? t("搜索并预筛中…") : t("搜索")}
           </button>
@@ -260,7 +287,8 @@ export default function Find() {
 
       {busy && (
         <div className="mt-6 flex items-center gap-3 text-sm text-muted"><Loader2 size={16} className="animate-spin text-accent" />
-          {clean ? t("正在搜索，并按文件清单预筛仓库（不下载）…") : t("正在搜索…")}</div>)}
+          {clean?.macros === "required" ? t("正在搜索提到该平台硬宏的仓库，并按文件清单预筛（不下载）…")
+            : clean ? t("正在搜索，并按文件清单预筛仓库（不下载）…") : t("正在搜索…")}</div>)}
 
       {result && !busy && (
         <section className="mt-6" aria-live="polite">
@@ -291,9 +319,7 @@ export default function Find() {
                   : clean ? t("会带着这些筛选条件提交。") : t("提交后自动综合、布局布线、签核并生成数据集。")}</div>
               {startErr && <div role="alert" className="mt-1 text-sm text-bad">{startErr}</div>}
             </div>
-            <select className="input w-auto" value={platform} aria-label={t("工艺平台")} onChange={(e) => setPlatform(e.target.value as Platform)}>
-              {usablePlatforms.map((p) => <option key={p.id} value={p.id}>{p.label}</option>)}
-            </select>
+            <span className="chip bg-panel2 text-muted" title={t("在搜索框旁边更换平台")}>{PLATFORM_LABEL[platform] ?? platform}</span>
             <select className="input w-auto" value={output} aria-label={t("数据集类型")} onChange={(e) => setOutput(e.target.value as Output)}>
               {(["graph", "image"] as const).map((o) => <option key={o} value={o}>{t(OUTPUT_LABEL[o])}</option>)}
             </select>

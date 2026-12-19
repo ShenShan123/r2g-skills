@@ -6,6 +6,7 @@ import csv
 import json
 import os
 import re
+import time
 import urllib.parse
 import urllib.request
 import urllib.error
@@ -139,6 +140,13 @@ class RateLimited(Exception):
     pass
 
 
+SEARCH_CACHE_DIR: Path | None = None       # set by main() beside the listing cache
+SEARCH_CACHE_TTL_S = 1800
+SEARCH_RETRIES = 4
+SEARCH_RETRY_WAIT_S = 2.0
+TREE_RETRIES = 3
+
+
 def github_tree(full_name: str, branch: str) -> tuple[list[tuple[str, int]], bool, int | None]:
     """The repository's whole file listing in ONE call, nothing downloaded:
     ([(path, bytes)], truncated, API calls left this hour)."""
@@ -147,15 +155,21 @@ def github_tree(full_name: str, branch: str) -> tuple[list[tuple[str, int]], boo
     req = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json", "User-Agent": "rtl-acquire",
         **github_auth_headers()})
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
-            left = resp.headers.get("X-RateLimit-Remaining")
-    except urllib.error.HTTPError as exc:
-        if exc.code in (403, 429) and (exc.headers.get("X-RateLimit-Remaining") == "0"
-                                       or exc.code == 429):
-            raise RateLimited(str(exc)) from exc
-        raise
+    for attempt in range(TREE_RETRIES):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+                left = resp.headers.get("X-RateLimit-Remaining")
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code in (403, 429) and (exc.headers.get("X-RateLimit-Remaining") == "0"
+                                           or exc.code == 429):
+                # behind a proxy pool the next call may leave from an address with budget
+                if attempt + 1 < TREE_RETRIES:
+                    time.sleep(1.0)
+                    continue
+                raise RateLimited(str(exc)) from exc
+            raise
     entries = [(e.get("path", ""), int(e.get("size") or 0))
                for e in payload.get("tree", []) if e.get("type") == "blob"]
     return entries, bool(payload.get("truncated")), int(left) if left and left.isdigit() else None
@@ -229,6 +243,9 @@ def filter_order_key(row: dict) -> tuple:
     """Clone order under filters: screened and still possible first (best fit
     first), then the ones whose listing was never read, then the rejects."""
     return (row["prescreen"] == filters.REJECT,
+            # macros=required: a repository that names the macro family comes
+            # before any that merely matched the keyword
+            not row.get("macro_evidence"),
             row["prescreen"] == "not_checked",
             -float(row["filter_fit"] or 0.0),
             -int(row["score"]), -int(row["stars"]), row["full_name"])
@@ -243,9 +260,41 @@ def github_search(query: str, *, per_page: int, page: int) -> list[dict]:
         "page": str(page),
     }
     url = f"{GITHUB_SEARCH_URL}?{urllib.parse.urlencode(params)}"
-    payload = json_get(url, headers={"Accept": "application/vnd.github+json",
-                                     **github_auth_headers()})
-    return payload.get("items", [])
+    # A search answer is reused for SEARCH_CACHE_TTL_S: repeating a search (a
+    # changed filter, a second user, a retry) costs no API call. Unauthenticated
+    # GitHub allows 10 searches a minute PER ADDRESS, and a shared proxy address
+    # is often already spent by others -- so a refusal is retried a few times
+    # (a proxy pool usually answers from another address) before it is reported.
+    cache = None
+    if SEARCH_CACHE_DIR is not None:
+        import hashlib
+        cache = SEARCH_CACHE_DIR / (hashlib.sha256(url.encode()).hexdigest()[:24] + ".json")
+        try:
+            if cache.is_file() and time.time() - cache.stat().st_mtime < SEARCH_CACHE_TTL_S:
+                return json.loads(cache.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+    last: Exception | None = None
+    for attempt in range(SEARCH_RETRIES):
+        try:
+            payload = json_get(url, headers={"Accept": "application/vnd.github+json",
+                                             **github_auth_headers()})
+            break
+        except urllib.error.HTTPError as exc:
+            if exc.code not in (403, 429):
+                raise
+            last = exc
+            time.sleep(SEARCH_RETRY_WAIT_S * (attempt + 1))
+    else:
+        raise RateLimited("GitHub search rate limit (%s)" % last)
+    items = payload.get("items", [])
+    if cache is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps(items), encoding="utf-8")
+        except OSError:
+            pass
+    return items
 
 
 def gitlab_search(query: str, *, per_page: int, page: int, base_url: str) -> list[dict]:
@@ -401,6 +450,11 @@ def main() -> None:
     parser.add_argument("--tree-cache-dir", type=Path, default=None,
                         help="where file listings are cached, keyed by repository + last push "
                              "(default: .tree_cache beside --out-csv)")
+    parser.add_argument("--platform", default="nangate45",
+                        help="platform whose hard-macro names --macros required searches for")
+    parser.add_argument("--macro-term", action="append", default=[],
+                        help="macro family name to search for instead of the platform's own "
+                             "(--macros required; may be repeated)")
     filters.add_cli_args(parser)
     args = parser.parse_args()
 
@@ -413,97 +467,127 @@ def main() -> None:
     # Stage 0: qualifiers ride the search itself, so they cost nothing.
     qualifiers = {"github": filters.github_qualifiers(spec) if spec.active else []}
 
+    global SEARCH_CACHE_DIR
+    SEARCH_CACHE_DIR = (args.tree_cache_dir or (args.out_csv.parent / ".tree_cache")) / "search"
     backends = args.backend or ["github"]
     preferred_sizes = set(args.preferred_size)
     by_repo: dict[str, dict] = {}
     by_query_count: dict[str, int] = defaultdict(int)
     backend_failures: list[dict[str, str]] = []
 
+    # Stage 0 for macros=required: ask for repositories that NAME the platform's
+    # macro family, before the plain keyword query (acquire_filters.macro_search_queries).
+    macro_families = []
+    if spec.macros == "required":
+        macro_families = args.macro_term or filters.macro_families(
+            filters.load_macro_catalog(args.platform, os.environ.get("ORFS_ROOT"))) \
+            or filters.DEFAULT_MACRO_FAMILIES.get(args.platform, [])
+    plan: list[tuple[str, str, str, int, str]] = []          # backend, keyword, query, min stars, evidence
     for backend in backends:
         for keyword in args.keyword:
-            query = make_query([keyword], args.language, qualifiers.get(backend))
-            for page in range(1, args.pages + 1):
-                try:
-                    if backend == "github":
-                        items = github_search(query, per_page=min(args.per_query_limit, 100), page=page)
-                    elif backend == "gitlab":
-                        items = gitlab_search(query, per_page=min(args.per_query_limit, 100), page=page, base_url=args.gitlab_base_url)
-                    elif backend == "gitee":
-                        items = gitee_search(query, per_page=min(args.per_query_limit, 100), page=page, base_url=args.gitee_base_url)
-                    else:
-                        items = []
-                except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError) as exc:
-                    failure = {
-                        "backend": str(backend),
-                        "keyword": str(keyword),
-                        "page": str(page),
-                        "error_type": type(exc).__name__,
-                        "error": str(exc),
-                    }
-                    backend_failures.append(failure)
-                    print(
-                        "[discover][warning] backend query failed: "
-                        f"backend={backend} keyword={keyword!r} page={page} "
-                        f"error_type={type(exc).__name__} error={exc}",
-                        flush=True,
-                    )
+            if backend == "github":
+                plan += [(backend, keyword, q, 0, family) for q, family in
+                         filters.macro_search_queries(keyword, macro_families, qualifiers.get(backend) or ())]
+            plan.append((backend, keyword, make_query([keyword], args.language, qualifiers.get(backend)),
+                         args.min_stars, ""))
+    seen_queries: set[tuple[str, str]] = set()
+    for backend, keyword, query, min_stars, evidence in plan:
+        if (backend, query) in seen_queries:
+            continue
+        seen_queries.add((backend, query))
+        for page in range(1, args.pages + 1):
+            try:
+                if backend == "github":
+                    items = github_search(query, per_page=min(args.per_query_limit, 100), page=page)
+                elif backend == "gitlab":
+                    items = gitlab_search(query, per_page=min(args.per_query_limit, 100), page=page, base_url=args.gitlab_base_url)
+                elif backend == "gitee":
+                    items = gitee_search(query, per_page=min(args.per_query_limit, 100), page=page, base_url=args.gitee_base_url)
+                else:
+                    items = []
+            except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, RateLimited) as exc:
+                failure = {
+                    "backend": str(backend),
+                    "keyword": str(keyword),
+                    "page": str(page),
+                    "error_type": type(exc).__name__,
+                    "error": str(exc),
+                }
+                backend_failures.append(failure)
+                print(
+                    "[discover][warning] backend query failed: "
+                    f"backend={backend} keyword={keyword!r} page={page} "
+                    f"error_type={type(exc).__name__} error={exc}",
+                    flush=True,
+                )
+                continue
+            for raw_item in items:
+                item = canonical_item(raw_item, backend=backend)
+                stars = int(item.get("stars", 0))
+                if stars < min_stars:
                     continue
-                for raw_item in items:
-                    item = canonical_item(raw_item, backend=backend)
-                    stars = int(item.get("stars", 0))
-                    if stars < args.min_stars:
-                        continue
-                    repo_url = str(item.get("repo_url", ""))
-                    if not repo_url:
-                        continue
-                    full_name = str(item.get("full_name", ""))
-                    name = str(item.get("name", ""))
-                    desc = str(item.get("description", ""))
-                    score, size_guess, rationale = repo_score(
-                        {
-                            "name": name,
-                            "description": desc,
-                            "full_name": full_name,
-                            "stargazers_count": stars,
-                        },
-                        preferred_sizes=preferred_sizes,
-                        quality_profile=args.quality_profile,
-                    )
-                    nudge, nudge_bits = filters.score_adjustment(
-                        spec, f"{name} {desc}", item.get("topics") or ())
-                    score += nudge
-                    if nudge_bits:
-                        rationale = "; ".join([rationale, *nudge_bits])
-                    existing = by_repo.get(full_name)
-                    entry = {
-                        "source_type": "git",
-                        "source_url": repo_url,
-                        "repo_url": repo_url,
-                        "dest_name": infer_dest_name(repo_url),
-                        "branch": str(item.get("default_branch", "")),
-                        "depth": "1",
-                        "notes": f"discovered_from={keyword}; backend={backend}; score={score}; {rationale}",
-                        "full_name": full_name,
+                repo_url = str(item.get("repo_url", ""))
+                if not repo_url:
+                    continue
+                full_name = str(item.get("full_name", ""))
+                name = str(item.get("name", ""))
+                desc = str(item.get("description", ""))
+                score, size_guess, rationale = repo_score(
+                    {
+                        "name": name,
                         "description": desc,
-                        "stars": stars,
-                        "query": keyword,
-                        "backend": backend,
-                        "quality_bucket": quality_bucket(score),
-                        "size_guess": size_guess,
-                        "score": score,
-                        "already_cloned": str((args.downloads_root / infer_dest_name(repo_url)).exists()).lower(),
-                        "clone_decision": "pending_review",
-                        "pushed_at": str(item.get("pushed_at", "")),
-                        "repo_size_kb": item.get("size_kb", ""),
-                        "license": item.get("license", ""),
-                    }
-                    if existing is None or entry["score"] > existing["score"]:
-                        by_repo[full_name] = entry
-                    by_query_count[f"{backend}:{keyword}"] += 1
+                        "full_name": full_name,
+                        "stargazers_count": stars,
+                    },
+                    preferred_sizes=preferred_sizes,
+                    quality_profile=args.quality_profile,
+                )
+                nudge, nudge_bits = filters.score_adjustment(
+                    spec, f"{name} {desc}", item.get("topics") or ())
+                score += nudge
+                if nudge_bits:
+                    rationale = "; ".join([rationale, *nudge_bits])
+                existing = by_repo.get(full_name)
+                if evidence:
+                    # the README/description names the macro family: far stronger
+                    # evidence than any keyword in the repository name
+                    score += 40
+                    rationale = "; ".join([rationale, "names_macro_family=" + evidence])
+                elif existing and existing.get("macro_evidence"):
+                    continue                        # already found with evidence: keep that row
+                entry = {
+                    "source_type": "git",
+                    "source_url": repo_url,
+                    "repo_url": repo_url,
+                    "dest_name": infer_dest_name(repo_url),
+                    "branch": str(item.get("default_branch", "")),
+                    "depth": "1",
+                    "notes": f"discovered_from={keyword}; backend={backend}; score={score}; {rationale}",
+                    "full_name": full_name,
+                    "description": desc,
+                    "stars": stars,
+                    "query": keyword,
+                    "backend": backend,
+                    "quality_bucket": quality_bucket(score),
+                    "size_guess": size_guess,
+                    "score": score,
+                    "already_cloned": str((args.downloads_root / infer_dest_name(repo_url)).exists()).lower(),
+                    "clone_decision": "pending_review",
+                    "pushed_at": str(item.get("pushed_at", "")),
+                    "repo_size_kb": item.get("size_kb", ""),
+                    "license": item.get("license", ""),
+                    "macro_evidence": evidence,
+                }
+                if existing is None or entry["score"] > existing["score"]:
+                    by_repo[full_name] = entry
+                by_query_count[f"{backend}:{keyword}"] += 1
 
     rows = sorted(by_repo.values(), key=lambda row: (-int(row["score"]), -int(row["stars"]), row["full_name"]))
     prescreen_counts: dict[str, int] = {}
     if spec.active:
+        # the listing budget goes first to the repositories that name the macro family
+        rows.sort(key=lambda row: (not row.get("macro_evidence"), -int(row["score"]),
+                                   -int(row["stars"]), row["full_name"]))
         prescreen_counts = prescreen_rows(
             rows, spec, limit=args.prescreen_limit,
             cache_dir=args.tree_cache_dir or (args.out_csv.parent / ".tree_cache"))
@@ -552,6 +636,7 @@ def main() -> None:
                 "prescreen",
                 "prescreen_reason",
                 "filter_fit",
+                "macro_evidence",
             ],
         )
         writer.writeheader()

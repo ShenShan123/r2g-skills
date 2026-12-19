@@ -19,7 +19,7 @@ export default function Settings() {
     setForm({ provider: c.model.provider, model: c.model.model, base_url: c.model.base_url,
               api_key_env: c.model.api_key_env, thinking: c.model.thinking ?? true,
               workers: c.workers, cores_per_design: c.cores_per_design,
-              min_free_gb: c.min_free_gb ?? 50, keep_intermediate: !!c.keep_intermediate });
+              min_free_gb: c.min_free_gb ?? 50, keep_intermediate: !!c.keep_intermediate, proxy: c.proxy ?? "" });
   });
   useEffect(() => { load(); api.health().then((h) => { setKn(h.knowledge); setMachine(h.machine); }).catch(() => {}); }, []);
   if (!cfg) return <div className="p-10 text-muted">{t("加载中…")}</div>;
@@ -42,7 +42,7 @@ export default function Settings() {
       await api.saveConfig({ model: { provider: form.provider, model: form.model, base_url: form.base_url,
         api_key_env: form.api_key_env, thinking: form.thinking, ...(key ? { api_key: key } : {}) },
         workers: Number(form.workers), cores_per_design: Number(form.cores_per_design),
-        min_free_gb: Number(form.min_free_gb), keep_intermediate: form.keep_intermediate });
+        min_free_gb: Number(form.min_free_gb), keep_intermediate: form.keep_intermediate, proxy: (form.proxy ?? "").trim() });
       setKey(""); await load(); window.dispatchEvent(new Event("r2g-config")); setMsg({ ok: true, text: t("已保存"), where }); return true;
     } catch (e: any) { setMsg({ ok: false, text: tb(e.message), where }); return false; } finally { setBusy(""); }
   }
@@ -123,6 +123,14 @@ export default function Settings() {
         {oversub && <p role="alert" className="rounded-lg bg-warn/10 px-3 py-2 text-xs text-warn">
           {t("{w} × {c} = {n} 个核，超过本机可用的 {m} 个线程，设计会互相抢 CPU。", { w: form.workers, c: form.cores_per_design, n: Number(form.workers) * Number(form.cores_per_design), m: machine.threads })}</p>}
         {invalid && <p role="alert" className="text-xs text-bad">{invalid}</p>}
+        <div className="border-t border-line pt-4">
+          <h3 className="text-sm font-semibold">{t("网络代理")}</h3>
+          <p className="mt-1 text-xs text-muted">{t("「找设计」搜索和下载公开仓库时使用。本机能直接访问 GitHub 就留空；不能访问时填写代理地址。")}</p>
+          <div className="mt-3">
+            <Field label={t("代理地址")}><input className="input font-mono" placeholder="http://127.0.0.1:7890" value={form.proxy ?? ""} spellCheck={false}
+              onChange={(e) => set("proxy", e.target.value)} /></Field>
+          </div>
+        </div>
         <div className="border-t border-line pt-4">
           <h3 className="text-sm font-semibold">{t("磁盘")}</h3>
           <p className="mt-1 text-xs text-muted">{t("当前剩余 {n} GB。剩余空间低于下限时暂停开始新设计，清理出空间后自动继续。", { n: machine?.free_gb ?? "—" })}</p>

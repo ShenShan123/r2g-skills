@@ -164,8 +164,11 @@ Candidates rejected before synthesis are written to `<out-csv stem>_filtered.csv
 instead and do not count against `--max-candidates-per-repo`. The repository
 manifest (`discover_repo_manifest_candidates.py`) has its own screening
 columns: `repo_size_kb, license, est_rtl_loc, hdl_files, testbench_files,
-macro_hints, prescreen, prescreen_reason, filter_fit`, and
+macro_hints, prescreen, prescreen_reason, filter_fit, macro_evidence`, and
 `clone_decision=skip_filter` for a repository its file listing rules out.
+`macro_evidence` is the macro family (`fakeram45`, …) a repository names in its
+name, description or README — set only by the macro-targeted queries of
+`--macros required`; such rows sort first.
 `index.csv` gains `rtl_loc, macro_count, has_testbench` for accepted designs.
 Rules: `references/acquisition_filters.md`.
 

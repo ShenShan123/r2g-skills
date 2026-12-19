@@ -337,8 +337,9 @@ function DesignCard({ jobId, d, onOpen, onRetry, retryBusy }: { jobId: string; d
       <p className={`mt-3 text-sm ${viewStatus(d) === "failed" ? "text-bad" : "text-muted"}`}>{plain(d)}</p>
       {(s || so) && (
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
+          {s?.macros && <span className="text-accent2" title={Object.entries(s.macros.masters ?? {}).map(([k, v]) => `${k} ×${v}`).join("\n")}>{t("{n} 个硬宏", { n: s.macros.count })}</span>}
           {s && <span>{t("{cells} 个单元 · die {die} µm{b} · 时钟 {p} ns{ps}", { cells: s.cells, die: s.die_side_um, p: s.period_ns,
-            b: s.binding === "fixed" ? t("（自定义）") : s.binding === "pins_ppl" ? t("（按引脚数修正）") : "",
+            b: s.binding === "fixed" ? t("（自定义）") : s.binding === "pins_ppl" ? t("（按引脚数修正）") : s.binding === "macros" ? t("（由硬宏决定）") : "",
             ps: s.period_source === "fixed" ? t("（自定义）") : "" })}</span>}
           {so && <span>DRC <b className={so.drc === "clean" ? "text-ok" : "text-bad"}>{so.drc === "clean" ? t("干净") : t("{n} 处违例", { n: so.drc_violations ?? "?" })}</b>
             {" · "}LVS <b className={so.lvs === "clean" ? "text-ok" : "text-bad"}>{so.lvs === "clean" ? t("一致") : so.lvs}</b></span>}

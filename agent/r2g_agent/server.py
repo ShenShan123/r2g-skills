@@ -352,9 +352,12 @@ async def rtl_find(req: Request):
     if isinstance(count, bool) or not isinstance(count, int):
         raise HTTPException(400, "count must be an integer")
     filters = _filters_of(body)
+    platform = body.get("platform") or "nangate45"
+    if platform not in platforms.PLATFORMS:
+        raise HTTPException(400, "unknown platform: %s" % platform)
     try:
         repos = await run_in_threadpool(rtl_search.search, keyword.strip()[:120],
-                                        max(1, min(count, 30)), 5, filters)
+                                        max(1, min(count, 30)), 5, filters, platform)
     except Exception as e:                                      # noqa: BLE001
         raise HTTPException(502, str(e)[:600])
     return {"repos": repos, "filters": filters or {},

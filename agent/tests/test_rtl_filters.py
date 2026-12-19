@@ -118,7 +118,8 @@ def test_designs_carry_measured_values(repo):
     assert ds["core"]["rtl_loc"] == 42 and ds["core"]["has_testbench"] is True
     assert ds["core"]["testbench_files"] == ["core/tb/cpu_tb.v"]
     assert ds["uart"]["rtl_loc"] == 3 and ds["uart"]["has_testbench"] is False
-    assert ds["mem"]["platform_macros"] == ["fakeram45_64x32"] and not ds["mem"]["self_contained"]
+    # a platform macro is bound by the flow, so the design is complete and can be submitted
+    assert ds["mem"]["platform_macros"] == ["fakeram45_64x32"] and ds["mem"]["self_contained"]
     assert ds["core"]["filter"] is None                     # no filter asked for: no verdict invented
     assert ds["core"]["predicted_cells_range"][0] < ds["core"]["predicted_cells"] < ds["core"]["predicted_cells_range"][1]
 
@@ -151,6 +152,7 @@ def test_fetch_refuses_a_bad_filter_before_cloning(monkeypatch):
 
 def test_source_metrics_finds_a_testbench_outside_the_design_folder(repo):
     (repo / ".git").mkdir()
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     _w(repo / "sim/uart_tb.v", "module uart_tb; reg clk; uart dut(.clk(clk)); initial $finish; endmodule\n")
     m = rtl_search.source_metrics(repo / "uart", [str(repo / "uart/uart.v")], "uart")
     assert m["rtl_loc"] == 3 and m["has_testbench"] is True and m["testbench_files"] == ["sim/uart_tb.v"]
@@ -168,7 +170,7 @@ def _client():
 
 def test_api_search_and_fetch(monkeypatch, repo):
     c = _client()
-    monkeypatch.setattr(rtl_search, "search", lambda kw, n, stars, filters: [
+    monkeypatch.setattr(rtl_search, "search", lambda kw, n, stars, filters, platform="nangate45": [
         {"repo": "o/r", "skip": False, "screen": "unknown"}, {"repo": "o/s", "skip": True, "screen": "reject"},
         {"repo": "o/t", "skip": False, "screen": "not_checked"}])
     r = c.post("/api/rtl/search", json={"keyword": "uart", "filters": {"min_macros": 1}})

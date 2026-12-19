@@ -15,6 +15,8 @@ export const STATUS: Record<string, { label: string; cls: string; Icon: any }> =
   cancelled: { label: "已取消", cls: "bg-warn/15 text-warn", Icon: Ban },
   // not a job status: a design the acquisition filters set aside (stored as failed + detail.filtered)
   filtered: { label: "已筛除", cls: "bg-faint/15 text-muted", Icon: Filter },
+  // a job that ended with nothing failed and nothing matching its filters (api.jobStatus)
+  nomatch: { label: "无匹配", cls: "bg-faint/15 text-muted", Icon: Filter },
 };
 /** A design's status as the pages show it: one the filters set aside is "filtered", not a failure. */
 export const viewStatus = (d: { status: string; detail?: any }) => (d.status === "failed" && d.detail?.filtered ? "filtered" : d.status);
