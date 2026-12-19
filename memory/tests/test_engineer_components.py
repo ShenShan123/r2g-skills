@@ -39,3 +39,46 @@ def test_component_matrix():
         assert cases['map']=={MAP:''}
         assert cases['map_target']==cases['target']|cases['map']
         assert cases['speed']=={'ABC_AREA':'0'}
+
+
+def test_interaction_and_technical_gap():
+    from engineer_component_review import interaction, effect
+    assert effect({'status':'ACCOUNTING_FAILURE'}, {}) is None
+    rows = {k:dict(setup_wns=n,setup_tns=n,stdcell=n)
+            for k,n in [('map',0.2),('target',0.1),('map_target',0.25)]}
+    assert interaction(rows)['setup_wns']==-0.05
+    rows['target']=None
+    assert interaction(rows) is None
+
+
+def test_combo_preserves_bound_requirements_and_declines_stale_confirmation(tmp_path,monkeypatch):
+    from types import SimpleNamespace
+    import engineering_pack as pack
+    from engineer_executor import VERSION
+    config=tmp_path/'constraints/config.mk'
+    config.parent.mkdir()
+    config.write_text('export TNS_END_PERCENT = 100\n')
+    run=tmp_path/'backend/r'
+    (run/'logs').mkdir(parents=True)
+    cts=run/'logs/4_1_cts.log'
+    cts.write_text('repair_timing -repair_tns 100\n')
+    ef=run/'effective-config.json'
+    values={'TNS_END_PERCENT':dict(origin='file',value='100'),
+            'ENABLE_PLACE_REPAIR_TIMING':dict(origin='file',value='0'),
+            'GPL_TIMING_DRIVEN':dict(origin='file',value='1')}
+    ef.write_text(json.dumps(dict(status='PASS',errors=[],effective=values)))
+    proof=dict(run='r',config_sha256=hashlib.sha256(config.read_bytes()).hexdigest(),
+               hashes={str(p.relative_to(run)):hashlib.sha256(p.read_bytes()).hexdigest() for p in [cts,ef]})
+    ctx=dict(proof=proof,setup=True,path={'family':'path'},facts=dict(dp_wns_ns=-2,early_timing_to_cts=False))
+    manifest=dict(engineer_executor=VERSION,platform='sky130hd',allowlist=dict(TNS_END_PERCENT={},ENABLE_PLACE_REPAIR_TIMING={},GPL_TIMING_DRIVEN={}))
+    m=SimpleNamespace(manifest=manifest,last=dict(judged_run='r',envelope=dict(status='PASS')),
+                      base=SimpleNamespace(project=tmp_path,repair_context=ctx))
+    monkeypatch.setattr(pack,'check_config',lambda *a,**kw:dict(ok=True))
+    item=dict(pack.PACK['actions']['focus_place_endpoints'])
+    item['set']={**item['set'],'GPL_TIMING_DRIVEN':'1'}
+    monkeypatch.setitem(pack.PACK['actions'],'focus_place_endpoints',item)
+    option,=pack.bound_trials(m,[])
+    assert option['_binding']['required_settings']==item['set']
+    assert pack.args(option)['set']=={'TNS_END_PERCENT':'5','ENABLE_PLACE_REPAIR_TIMING':'1'}
+    ef.write_text('{}')
+    assert not list(pack.bound_trials(m,[]))
