@@ -494,9 +494,13 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
-        messages=[{'role':'system','content':instructions(H,H.CFG['platform'],manifest)},*transcript,
-                  {'role':'user','content':'Current evidence:\n'+json.dumps(observation,sort_keys=True,separators=(',',':'))+
-                   ('\nSelected historical memory:\n'+context if context else '')}]
+        if arm=='TM0' and getattr(memory,'portfolio_policy',None)=='portfolio-v6':
+            from compact_engineer_request import messages as compact_messages
+            messages=compact_messages(H.CFG['platform'],observation,transcript,context)
+        else:
+            messages=[{'role':'system','content':instructions(H,H.CFG['platform'],manifest)},*transcript,
+                      {'role':'user','content':'Current evidence:\n'+json.dumps(observation,sort_keys=True,separators=(',',':'))+
+                       ('\nSelected historical memory:\n'+context if context else '')}]
         reference = bool(getattr(memory,'parameterized_reference',False) and getattr(memory,'offer',None))
         # No consent API or cross-task instructions on an independent turn.
         can_delegate = bool(delegation and delegation.left and

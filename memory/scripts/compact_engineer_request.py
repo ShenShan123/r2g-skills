@@ -1,0 +1,91 @@
+"""Portfolio v6 request view. Never mutate the ledger, live menu or full transcript."""
+import json
+import math
+
+
+def instructions(platform):
+    # The public task contract is the single source for knob names, bounds and units.
+    # The caller appends the actual tool override and delegation rules only when live.
+    return (
+        f'Choose the next R2G/ORFS repair on {platform}. THREE total online requests including helpers. '
+        'Any order, early stop allowed. Return ONE JSON object. Examples:\n'
+        '{"operation":"repair","arguments":{"set":{"KNOB":"value"},"unset":[],'
+        '"rerun_from":"synth|floorplan|place|cts|route","rationale":"brief"}}\n'
+        '{"operation":"tool","arguments":{"tool_id":"one current available_repair_actions ID"}}\n'
+        '{"operation":"catalogue","arguments":{}}\n'
+        '{"operation":"stop","arguments":{"reason":"unresolved checks, why no viable change"}}\n'
+        'Public and optional engineering tools use this request only. Catalogue runs deterministic R2G '
+        'without cross-task memory and may cost multiple flows. Strict checks decide success. '
+        'Regressions and unverified edits roll back. All attempts and recovery cost resources. '
+        'Obey task_contract, edit only allowlist minus immutable_knobs. Never change RTL, SDC or clock. '
+        'Check area caps independently. CORE_UTILIZATION (%) differs from PLACE_DENSITY. '
+        'Use current_signoff and active config including RETAINED changes. A rolled-back attempt is inactive. '
+        'Read rollback.reason separately from failed checks. Do not retry rejected edits alone. '
+        'For compensation combine edits in one repair from the earliest affected stage. '
+        'area_cut_pct_of_trial uses the trial area. A passing hold margin is valid. '
+        'On one worst path fa_sum_ns is part of logic_ns. Pre-mapped cells may survive ABC. '
+        'References and variants are optional and unverified here. Never invent outcomes.'
+    )
+
+
+def _duplicate_request(request, feedback):
+    """A plain repair may be elided only if the measured feedback fully identifies it."""
+    if request.get('role') != 'assistant' or feedback.get('role') != 'user':
+        return False
+    try:
+        decision = json.loads(request['content'])
+        result = json.loads(feedback['content'])['execution']
+        args = decision['arguments']
+        return (decision['operation'] == 'repair'
+                and set(decision) == {'operation', 'arguments'}
+                and set(args) <= {'set', 'unset', 'rerun_from', 'rationale'}
+                and result['flow_launched'] is True and type(result['rolled_back']) is bool
+                and result['status'] in ('RETAINED', 'FAILED', 'REGRESSION')
+                and bool(result['step_assessment'])
+                and (not result['rolled_back'] or bool(result['rollback']['reason']))
+                and args['rerun_from'] == result['rerun_from']
+                and args.get('set', {}) == result['edit']
+                and args.get('unset', []) == result['unset'])
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def _redundant_areas(observation):
+    """Only omit repeated PASS details when all three areas are reconstructible."""
+    try:
+        feedback = observation['task_quality_feedback']
+        if (feedback['status'] != 'PASS' or feedback['reason'] is not None
+                or feedback['violations'] != [] or feedback['unverified_area'] != []):
+            return False
+        summary = observation['area_budget']
+        areas = feedback['area']
+        if set(areas) != {'stdcell', 'core', 'die'}:
+            return False
+        for name, area in areas.items():
+            ref, final, cap = area['ref'], area['final'], area['cap']
+            contract = observation['task_contract']['area'][name]
+            if (set(area) != {'ref', 'final', 'cap', 'relative_change'}
+                    or not all(type(n) in (int, float) and math.isfinite(n) for n in (ref, final, cap))
+                    or min(ref, final) <= 0 or cap < 0 or final > ref*(1+cap)
+                    or area['relative_change'] != final/ref-1
+                    or ref != contract['ref'] or cap != contract['max_rel_increase']
+                    or summary[name]['active_um2'] != final
+                    or summary[name]['initial_um2'] != ref
+                    or summary[name]['cap_um2'] != round(ref*(1+cap), 2)):
+                return False
+        return True
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+
+
+def messages(platform, observation, transcript, context):
+    public = dict(observation)
+    if _redundant_areas(public):
+        public['task_quality_feedback'] = {key: value for key, value in
+                                           public['task_quality_feedback'].items() if key != 'area'}
+    history = [message for i, message in enumerate(transcript)
+               if i+1 == len(transcript) or not _duplicate_request(message, transcript[i+1])]
+    content = 'Current evidence:\n'+json.dumps(public, sort_keys=True, separators=(',', ':'))
+    if context:
+        content += '\nSelected historical memory:\n'+context
+    return [{'role':'system', 'content':instructions(platform)}, *history, {'role':'user', 'content':content}]
