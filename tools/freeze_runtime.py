@@ -5,8 +5,20 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import sys
 
 SOURCE = Path(__file__).resolve().parents[1]
+
+
+def check_signoff(code):
+    flow = code / 'r2g-skills/signoff-loop/scripts/flow'
+    gate = code / 'r2g-skills/def-graph/scripts/flow/signoff_gate.py'
+    for path in (gate, flow/'run_strict_signoff.sh', flow/'stage_artifacts.py',
+                 flow/'effective_stages.py', flow.parent/'reports/acceptance_check.py'):
+        if not path.is_file() or not path.resolve().is_relative_to(code.resolve()):
+            raise ValueError(f'Incomplete strict signoff runtime: {path}')
+    subprocess.run([sys.executable, '-B', gate, '--help'], check=True,
+                   stdout=subprocess.DEVNULL, timeout=20)
 
 
 def export(destination):
@@ -21,11 +33,13 @@ def export(destination):
     code.mkdir()
     with tempfile.TemporaryFile() as stream:
         subprocess.run(['git', '-C', str(SOURCE), 'archive', '--format=tar', rev,
-                        'memory', 'r2g-skills/signoff-loop', 'tools/freeze_runtime.py',
+                        'memory', 'r2g-skills/signoff-loop', 'r2g-skills/def-graph/scripts/flow',
+                        'tools/freeze_runtime.py',
                         ':(exclude)memory/evaluation', ':(exclude)memory/fixtures'],
                        check=True, stdout=stream)
         stream.seek(0)
         subprocess.run(['tar', '-xf', '-', '-C', str(code)], stdin=stream, check=True)
+    check_signoff(code)
     hashes = {}
     for p in sorted(code.rglob('*')):
         if p.is_symlink():

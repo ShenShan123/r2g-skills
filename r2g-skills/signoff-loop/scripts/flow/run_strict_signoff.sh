@@ -20,7 +20,11 @@ PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 EXTRACT_DIR="$SKILL_DIR/scripts/extract"
-GRAPH_FLOW_DIR="$(cd "$SKILL_DIR/../def-graph/scripts/flow" && pwd)"
+GRAPH_FLOW_DIR="$SKILL_DIR/../def-graph/scripts/flow"
+if [[ ! -r "$GRAPH_FLOW_DIR/signoff_gate.py" ]]; then
+  echo "ERROR: missing strict gate at $GRAPH_FLOW_DIR/signoff_gate.py" >&2
+  exit 76
+fi
 REPORTS="$PROJECT_DIR/reports"
 mkdir -p "$REPORTS"
 export R2G_STRICT_SIGNOFF=1
