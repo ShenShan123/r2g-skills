@@ -126,11 +126,19 @@ class ShortCard(EngineerMemory):
         if link:
             for opt in trial_options:
                 opt['_binding']={**opt['_binding'],'recovery':link}
+        offered=list(self.presentations(options))
+        if hasattr(self,'coupled_trial') and not combos:
+            eligible=[o for o in offered if o['id']=='sky130hd_adder_mapping' and
+                      o.get('proposed_operation') and not self.unavailable_reference(
+                          key(o['proposed_operation']['arguments']['rerun_from'],
+                              o['proposed_operation']['arguments']['set']))]
+            extra=self.coupled_trial(eligible)
+            if extra:
+                trial_options.append(extra)
         untried=[o for o in trial_options if key(o['proposed_operation']['arguments']['rerun_from'],
               o['proposed_operation']['arguments']['set']) not in self.reference_attempted]
         # Form related options before filtering. A declined parent must
         # not suppress different compensations or public repair operations.
-        offered=list(self.presentations(options))
         untried=list(self.presentations(untried))
         def log(rows):
             setup=(getattr(self.base,'repair_context',None) or {}).get('setup')

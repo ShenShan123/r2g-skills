@@ -27,7 +27,12 @@ def factors(option, context):
     if edit.get('R2G_FA_MODE')=='full':
         # A count of mapped half adders cannot establish critical-path benefit.
         return dict(target='unproven_structure',fit=0.,relevance=0.,risk=risk,score=0.,changes=len(edit))
-    if 'GPL_KEEP_OVERFLOW' in edit or 'GPL_TIMING_DRIVEN' in edit:
+    if option.get('id')=='remap_defer_resize':
+        # This coupled hypothesis requires observed pressure and adder delay.
+        fit=min(1.,sums/gap) if gap else 0.
+        relevance=min(1.,_number(binding.get('pressure',{}).get('dominance')))
+        kind='coupled_probe'
+    elif 'GPL_KEEP_OVERFLOW' in edit or 'GPL_TIMING_DRIVEN' in edit:
         fit=_number((budget or {}).get('coverage'))
         if fit>1:
             fit=0.

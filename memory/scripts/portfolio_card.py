@@ -1,7 +1,7 @@
 """Optional paired experiment references. No change to native execution authority."""
 import json
 from hashlib import sha256
-from engineering_pack import args,area_view,bound_trials,forecast,short_list,family,number
+from engineering_pack import args,area_view,bound_trials,forecast,family,number
 from engineer_options import key,priority
 from dynamic_card import DynamicCard
 from engineer_delegation import Delegation
@@ -9,11 +9,14 @@ from engineer_memory import EngineerMemory
 from t2_agent_dispatch import IntegrityStop
 from trial_selection import describe
 
-VERSION = 'portfolio-v5'
+import portfolio_evidence as evidence
+
+VERSION = 'portfolio-v6'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
       'left_um2 is the remaining allowance. Donor growth uses initial floorplan, not current area. '
       'With local_trials>0 optionally set local_goal to area_recovery or setup_progress. '
-      'Omit goal for a measured follow-up after a launched action. No grant by default.')
+      'For an isolated trial, local_trials=1 without a goal permits one conditional follow-up '
+      'on measured improvement or area recovery. No grant by default. Avoid mixing unrelated edits.')
 
 def parse_goal(content):
     try:d=json.loads(content)
@@ -95,6 +98,32 @@ class PortfolioCard(DynamicCard):
         self.engineering_delegation=GoalDelegation(self)
         self.menu=[]
         self.offers={}
+        self.failed_mappings={}
+        self.state_warnings=[]
+
+    def coupled_trial(self, parents):
+        return evidence.coupled_trial(self, parents)
+
+    def bind_repair_context(self,context,verdict):
+        super().bind_repair_context(context,verdict)
+        self.state_warnings=[]
+        if not self.failed_mappings or not (context or {}).get('setup'):
+            return
+        try:
+            p=self.base.project
+            state=evidence.active(p,p,context['proof'])
+            self.state_warnings=self.failed_mappings.get(state,[])
+        except evidence.INVALID:
+            pass
+
+    def observe_decision(self,row):
+        super().observe_decision(row)
+        item=evidence.failed_mapping(self.base.project,row.get('execution'))
+        if item:
+            bucket=self.failed_mappings.setdefault(item['state'],[])
+            bucket.append(item)
+            self.event('engineering_failed_mapping',dict(**item,advisory_only=True,
+                       summary=evidence.warning(bucket),write_back=False))
 
     def next_option(self,*,record=False):
         self.menu=[]
@@ -126,15 +155,12 @@ class PortfolioCard(DynamicCard):
             move = identity(row[0])
             if move not in unique or (unique[move][1] <= 0 < row[1]):
                 unique[move] = row
-        rows = list(unique.values())
+        failures = getattr(self,'state_warnings',[])
+        rows = [(o,evidence.discount(o,s,failures),source) for o,s,source in unique.values()]
+        selected = evidence.suggestions(rows)
         if b.goal:
-            # Keep the pre-existing authorized dispatch order. A second advisory
-            # option must not change the scope or order of local execution.
-            from engineering_pack import near_pair
-            selected = near_pair(sorted([(o,s) for o,s,_ in rows],
-                                  key=lambda r:(-r[1],len(args(r[0])['set']),r[0]['id'])))[:1]
-        else:
-            selected = short_list(rows)
+            # Never compare scores across lanes or leave the delegated scope.
+            selected = selected[:1]
         self.menu = [o if o.get('pack') else describe(o) for o in selected]
         if record:
             self.event('engineering_menu',dict(
@@ -182,7 +208,11 @@ class PortfolioCard(DynamicCard):
         ctx=self.base.repair_context or {}
         if ctx.get('setup') and self.last.get('envelope',{}).get('status')=='PASS':
             observation['area_budget']=area_view(self.last['envelope']['area']['metrics'])
-        return super().agent_context(observation,gateway)
+        text=super().agent_context(observation,gateway)
+        note=evidence.warning(getattr(self,'state_warnings',[]))
+        if note:
+            observation['local_mapping_feedback']=note
+        return text
 
     def consume(self,messages,prefix):
         if not self.offers:return super().consume(messages,prefix)

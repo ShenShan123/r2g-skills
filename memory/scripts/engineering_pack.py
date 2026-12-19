@@ -75,6 +75,10 @@ def short_list(rows):
 def forecast(option, history, deficit_ns=None):
     # Do not treat a donor range as a target prediction, or add two relative growth ratios.
     out={'expected_extra_um2':'UNKNOWN'}
+    if option['id']=='remap_defer_resize':
+        observed=option['_binding']['pressure']
+        out.update(current_gpl_delta_um2=observed['gpl_delta_um2'],
+                   scope='Current netlist only. Savings and combined timing unknown.')
     if option['id']=='sky130hd_adder_mapping':
         ranges=history.get('stdcell_growth_pct_vs_initial_floorplan_range')
         gains=history.get('setup_wns_gain_ns_range')

@@ -109,7 +109,7 @@ def test_parent_scoped_compensation():
     assert not eligible_for_goal(card, 'area_recovery', 'parent')
 
 
-@pytest.mark.parametrize('policy', [None, 'portfolio-v5', 'invalid'])
+@pytest.mark.parametrize('policy', [None, 'portfolio-v6', 'invalid'])
 def test_bind_policy_before_writing_snapshot(tmp_path, monkeypatch, policy):
     import engineer_binding
     import engineer_executor
@@ -126,7 +126,7 @@ def test_bind_policy_before_writing_snapshot(tmp_path, monkeypatch, policy):
     monkeypatch.setattr(t2_agent_memories, 'make_memory', lambda *args: object())
     monkeypatch.setattr(t2_tehm_effective_state, 'REGISTRY', None)
     monkeypatch.setattr(short_card, 'ShortCard', lambda *args: 'legacy')
-    monkeypatch.setattr(portfolio_card, 'PortfolioCard', lambda *args: 'portfolio-v5')
+    monkeypatch.setattr(portfolio_card, 'PortfolioCard', lambda *args: 'portfolio-v6')
     manifest = tmp_path / 'manifest.json'
     manifest.write_text(json.dumps(dict(platform='sky130hd', expected_clock_period_ns=5,
                                         engineer_executor=engineer_executor.VERSION)))
