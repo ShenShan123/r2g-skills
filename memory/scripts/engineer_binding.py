@@ -10,14 +10,24 @@ from pathlib import Path
 from t2_agent_dispatch import IntegrityStop
 
 
-def bind_memory(H, project, env, history, evidence):
-    """Bind a frozen flexible TEHM history and enable optional short cards."""
+def bind_memory(H, project, env, history, evidence, *, portfolio_policy=None):
+    """Bind a frozen history. Pass portfolio_policy="portfolio-v4" for goal-scoped trials.
+
+    With no policy argument, retain the original single-reference adapter.
+    """
     import t2a_runtime as runtime
     import t2_tehm_effective_state as effective
     from engineer_executor import VERSION, period
     from t2_agent_memories import make_memory, TM0_FLEXIBLE_POLICY
     from tehm.snapshot import bind_snapshot
     from short_card import ShortCard
+
+    adapter = ShortCard
+    if portfolio_policy is not None:
+        from portfolio_card import PortfolioCard, VERSION as portfolio_version
+        if portfolio_policy != portfolio_version:
+            raise IntegrityStop('Unsupported engineering portfolio policy')
+        adapter = PortfolioCard
 
     history = Path(history).resolve()
     project = Path(project)
@@ -39,4 +49,4 @@ def bind_memory(H, project, env, history, evidence):
                TEHM_WITNESS_BINDING_POLICY='observed-joint-v1', R2G_MEMORY_BACKEND='tehm',
                R2G_TEHM_V2_POLICY=str(history/'tehm-v2-policy.json'))
     effective.REGISTRY = history/'effective-defaults.json'
-    return ShortCard(make_memory(H, project, 'TM0', history, env), evidence)
+    return adapter(make_memory(H, project, 'TM0', history, env), evidence)

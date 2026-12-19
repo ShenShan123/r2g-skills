@@ -119,8 +119,10 @@ class ShortCard(EngineerMemory):
             if record:
                 self.event('engineering_progress_revalidated',link)
         trial_options=list(trials(self.base.project,self.manifest,getattr(self.base,'repair_context',None),
-                                  combos,retained))
+                                  combos,retained,**({'adaptive':True} if getattr(type(self),'dynamic_policy',None) else {})))
         trial_options.extend(placement_options)
+        if hasattr(self,'add_trials'):
+            trial_options.extend(self.add_trials(combos,retained))
         if link:
             for opt in trial_options:
                 opt['_binding']={**opt['_binding'],'recovery':link}
@@ -140,11 +142,22 @@ class ShortCard(EngineerMemory):
         selected=select_next(offered,self.reference_attempted,self.advice_shown,log=log if record else None)
         from trial_selection import choose,describe
         choice,ranking=choose(untried,selected,getattr(self.base,'repair_context',None))
+        if hasattr(self,'compare'):
+            choice=self.compare(offered,untried,record)
         if record and ranking:
             self.event('engineering_trial_ranking',{'run':self.last['judged_run'],
                 'candidates':ranking,'selected':choice['id'] if choice else None,
                 'gain':'UNKNOWN','automatic_execution':False})
         if choice is None:
+            if getattr(self,'dynamic_policy',None) and not self.engineering_delegation.pending:
+                from adaptive_repair import explore
+                advice=explore(untried,self.base.repair_context,self.advice_shown)
+                if advice:
+                    move=advice.pop('exposure_key')
+                    if record:
+                        self.event('engineering_uncertain_advice',dict(skill=advice['id'],
+                            move=move,automatic_execution=False,delegable=False,write_back=False))
+                    return advice
             if ranking:
                 self.abstain=True
                 if record:
@@ -159,7 +172,7 @@ class ShortCard(EngineerMemory):
             self.event('engineering_trial_reference',{'run':self.last['judged_run'],
                 'eligible':[o['id'] for o in untried],'selected':choice['id'],
                 'gain':'UNKNOWN','automatic_execution':False})
-        return describe(choice)
+        return choice if hasattr(self,'compare') else describe(choice)
 
     def no_memory(self):
         ctx = getattr(self.base, 'repair_context', None)
@@ -182,8 +195,9 @@ class ShortCard(EngineerMemory):
 
     def native_outcome(self, action, result):
         self.base.native_outcome(action, result)
-        if result.get('flow_launched'):
-            self.reference_attempted.add(key(action['rerun_from'], action['config_edits']))
+        from adaptive_repair import executed_move
+        actual=executed_move(result)
+        if actual:self.reference_attempted.add(actual)
 
     def binding(self, option):
         project = self.base.project
@@ -195,17 +209,22 @@ class ShortCard(EngineerMemory):
     def agent_context(self, observation, gateway):
         self.offer = None
         self.advisory = None
+        self.advice_identity = None
         self.native_reference = False
         if self.base.route_state is None and not self.no_memory():
             self.base.route_knowledge(json.dumps(observation,sort_keys=True),self.base.current_situation())
         self.abstain=False
-        option = self.next_option(record=True)
+        delegation = getattr(self,'engineering_delegation',None)
+        option = self.next_option(record=True) if not delegation or delegation.left else None
+        if delegation and not delegation.left:self.abstain=True
         context = ''
         rendered = b''
         if option:
             args = option.get('proposed_operation', {}).get('arguments')
-            card = {k: v for k, v in option.items() if k not in ('proposed_operation', 'run_tag','advisory_move','_rank','_binding','_preflight_count')}
-            if args:
+            card = {k: v for k, v in option.items() if k not in ('proposed_operation', 'run_tag','advisory_move','_rank','_binding','_preflight_count','_effective_rank','_residual_headroom')}
+            if args and hasattr(self,'present_menu'):
+                rendered=self.present_menu(observation)
+            elif args:
                 token = self.binding(option)
                 ident = 'engineer-reference@' + token[:16]
                 move=key(args['rerun_from'],args['set'])
@@ -222,7 +241,9 @@ class ShortCard(EngineerMemory):
                 rendered = context.encode()
                 self.advice_shown.add(option['id'])
                 self.advisory = option['id']
-        elif self.abstain:
+                if option.get('authority')=='advice_only':
+                    self.advice_identity=key(option['restart'],option['proposed_knobs'])
+        elif self.abstain and (not getattr(self,"independent_history",False) or not delegation.left):
             self.base.guidance_active=False
         elif not self.no_memory() and not self.base.procedure_route_blocked():
             # A single native reference may fill an empty engineering slot.
@@ -231,21 +252,29 @@ class ShortCard(EngineerMemory):
             if context:
                 doc = json.loads(context)
                 blocks = doc.get('selected_evidence') or []
-                repeats = any(key(example['rerun_from'],example['after']) in self.reference_attempted
+                unavailable = getattr(self, 'unavailable_reference', self.reference_attempted.__contains__)
+                repeats = any(unavailable(key(example['rerun_from'],example['after']))
                               for b in blocks for example in b.get('examples',[]))
                 if (len(blocks)==1 and not repeats and len(context.encode())<=1600 and
                         (blocks[0].get('examples') or not self.reference_attempted)):
                     self.native_reference = True
                     return context
                 self.base.guidance_active=False
-                self.event('native_reference_not_rendered',{'reason':'single_card_budget'})
+                context = ''
+                self.event('native_reference_not_rendered',{'reason':'already_tried_or_declined' if repeats else 'single_card_budget'})
         self.request_receipt = {
             'selected_skill': option['id'] if option else None,
+            'offered_identity': self.offer['identity'] if self.offer else None,
             'tool_id': self.offer['tool_id'] if self.offer else None,
             'route': 'experience_assisted_online' if option else 'no_experience_online',
             'judged_run': self.last.get('judged_run'),
             'context_sha256': sha256(rendered).hexdigest(), 'context_bytes': len(rendered),
             'automatic_execution': False, 'write_back': False}
+        if getattr(self,'offers',None):
+            self.request_receipt['offered_skills']={k:v['card']['id'] for k,v in self.offers.items()}
+            self.request_receipt['selected_skill']=None
+            self.request_receipt['primary_skill']=option['id']
+            self.request_receipt['menu_only']=True
         self.event('engineering_skill_route', self.request_receipt)
         return context
 
@@ -283,7 +312,7 @@ class ShortCard(EngineerMemory):
             raise IntegrityStop('Reference tool was not offered')
         if json.loads(Path(self.base.env['R2G_TASK_MANIFEST']).read_bytes())!=self.manifest:
             raise IntegrityStop('Task contract changed before execution')
-        current = self.next_option()
+        current = self.rebound_option() if hasattr(self,'rebound_option') else self.next_option()
         if not current or self.binding(current) != self.offer['token']:
             raise IntegrityStop('Reference evidence changed before execution')
         if overrides is None:
@@ -377,30 +406,31 @@ class ShortCard(EngineerMemory):
                 self.event('advisory_action_overlap', {'sequence':row.get('sequence'),
                     'skill':self.advisory,'knobs':overlap,'causal_use':'UNKNOWN',
                     'rolled_back':result.get('rolled_back')})
+        from adaptive_repair import executed_move
+        actual = executed_move(result)
+        if actual:
+            self.reference_attempted.add(actual)
         if self.offer:
             selected = decision.get('operation')=='tool' and self.has_reference_tool(args.get('tool_id'))
             exact = decision.get('operation')=='repair' and self.matches_offer(decision)
-            adapted = (selected and bool(args.get('overrides'))) or (self.uses_offer(decision) and not exact)
+            template=self.offer['identity']
+            exact_execution=actual==template
+            adapted=not exact_execution and (selected or self.uses_offer(decision))
+            self.event('engineering_action_identity',{
+                'sequence':row.get('sequence'),'reference':template,'executed':actual,
+                'relation':'unknown' if not actual else 'exact' if exact_execution else
+                           'variant' if adapted else 'other',
+                'requested_stage':result.get('requested_stage') or args.get('rerun_from'),
+                'executed_stage':result.get('rerun_from'),
+                'effective_delta':result.get('effective_delta'),'write_back':False})
             if selected or exact or adapted:
-                # A changed parameter is evidence about the variant only.
-                template=self.offer['card']['proposed_operation']['arguments']['set']
-                changes=args.get('overrides',{}) if selected else {}
-                if all(str(changes.get(k,v))==str(v) for k,v in template.items()):
-                    self.reference_attempted.add(self.offer['identity'])
                 self.event('engineering_skill_execution',{
                     'tool_id':self.offer['tool_id'],'skill':self.offer['card']['id'],
-                    'agent_selected':selected,'agent_proposed':not selected,'adapted':adapted,
+                    'agent_selected':selected and 'delegated_by' not in row,'agent_proposed':not selected,'adapted':adapted,
+                    'delegated_by':row.get('delegated_by'),
                     'flow_launched':True,'action':applied,'rolled_back':result['rolled_back'],
                     'strict_accepted':bool((result.get('verdict') or {}).get('accepted')),
                     'partial_retained':bool((result.get('partial_continuation') or {}).get('retained')),
                     'status':result['status'],'extra_online_requests':0,'write_back':False})
             else:
                 self.record_bypass(row, result)
-        if decision.get('operation')=='repair' and args.get('set') and not args.get('unset'):
-            self.reference_attempted.add(key(args['rerun_from'],args['set']))
-        if applied.get('rerun_from') and applied.get('set'):
-            # A manual edit is also a trial. A later lookup must not suggest
-            # the same completed move after its rollback.
-            self.reference_attempted.add(key(applied['rerun_from'],applied['set']))
-        if result.get('rerun_from') and applied.get('config_edits'):
-            self.reference_attempted.add(key(result['rerun_from'],applied['config_edits']))

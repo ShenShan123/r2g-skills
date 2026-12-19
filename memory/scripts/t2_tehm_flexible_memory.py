@@ -24,10 +24,10 @@ class FlexibleMemory(M.Memory):
             raise M.IntegrityStop('Flexible reference integrity failure: ' + str(exc)) from exc
 
     def native_action(self):
-        if len(self.used) >= 3:
+        if len(self.used) >= getattr(self,'local_trial_limit',3):
             M.T.event(self.H, self.project, 'memory_execution_choice', {
                 'policy': self.execution_policy, 'choice': 'reference_check_required',
-                'reason': 'three_local_trials_spent', 'extra_requests': 0})
+                'reason': 'local_trials_spent' if hasattr(self,'local_trial_limit') else 'three_local_trials_spent', 'extra_requests': 0})
             return None
         return super().native_action()
 

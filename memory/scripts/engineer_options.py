@@ -143,7 +143,8 @@ def priority(option):
     risk=r.get('area_risk')
     if type(risk) not in (float,int) or not 0<=risk<=1:
         return 0.
-    return evidence * fraction('coverage') * (1-risk) / (1+option.get('_preflight_count',0))
+    penalty=option.get('mixed_area_risk',{}).get('soft_penalty',0.)
+    return evidence * fraction('coverage') * (1-risk) / (1+option.get('_preflight_count',0)+penalty)
 
 
 def select_next(options, tried, shown, *, log=None):

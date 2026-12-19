@@ -24,6 +24,9 @@ def factors(option, context):
     mapped=edit.get('ADDER_MAP_FILE')==''
     # A different synthesis may remove a structural source of area excess.
     # The rejected mapping gives sensitivity evidence only for its own change.
+    if edit.get('R2G_FA_MODE')=='full':
+        # A count of mapped half adders cannot establish critical-path benefit.
+        return dict(target='unproven_structure',fit=0.,relevance=0.,risk=risk,score=0.,changes=len(edit))
     if 'GPL_KEEP_OVERFLOW' in edit or 'GPL_TIMING_DRIVEN' in edit:
         fit=_number((budget or {}).get('coverage'))
         if fit>1:
@@ -39,6 +42,10 @@ def factors(option, context):
         fit=min(1.,sums/gap) if gap else share
         relevance=min(1.,direct/gap) if mapped and gap and direct else share
         kind='sum_path'
+    elif option.get('pack') and 'SETUP_SLACK_MARGIN' in edit:
+        fit=min(1.,_number(float(edit['SETUP_SLACK_MARGIN']))/gap) if gap else 0.
+        relevance=1.-share
+        kind='cts'
     elif 'ENABLE_PLACE_REPAIR_TIMING' in edit:
         fit=min(1.,_number(-(facts.get('dp_wns_ns') or 0))/gap) if gap else 0.
         relevance=1.-share
@@ -64,6 +71,35 @@ def factors(option, context):
                 'utility':score-shortfall}
         score=max(0.,detail['utility'])
     # Friction affects display order only. Never infer a physical failure.
+    if score>0 and option.get('_effective_rank'):
+        from effective_actions import continuation_value
+        value=continuation_value(option,context)
+        # Discount uncertainty and avoid giving a zero-score action authority.
+        if value:
+            detail.update(continuation_value=value,score_before_continuation=score)
+            score+=score*(1-score)*value
+        headroom=option.get('_residual_headroom')
+        if headroom is not None and kind in ('placement','other_logic'):
+            # Prefer a narrower placement intervention over resynthesis when
+            # there is little area slack and the setup deficit is seen at DP.
+            remaining=_number(context.get('deficit_ns'))
+            dp=_number(-(facts.get('dp_wns_ns') or 0))
+            if remaining and dp and kind=='other_logic':
+                cost=min(1.,dp/remaining)/(1.+headroom)
+                detail.update(restart_pressure=cost)
+                score/=1+cost
+    if option.get('pack'):
+        # Exploratory combinations carry extra uncertainty. No efficacy inferred.
+        if 'TNS_END_PERCENT' in edit:score/=1+1/len(edit)
+        if kind=='other_logic' and not trade and gap:
+            # Scale exposure by requested mapping change relative to the measured gap.
+            # This is a search heuristic, never evidence of a WNS improvement.
+            step=max(0.,(_number(facts.get('abc_target_ps'))-float(edit['ABC_CLOCK_PERIOD_IN_PS']))/1000)
+            score*=min(1.,step/gap)
+    penalty=option.get('mixed_area_risk',{}).get('soft_penalty',0.)
+    if penalty:
+        detail.update(mixed_area_penalty=penalty)
+        score/=1+penalty
     cost=option.get('_preflight_count',0)
     if cost:
         detail.update(preflight_count=cost,score_before_friction=score)
@@ -125,4 +161,7 @@ def describe(option):
                    f"{budget['downstream_growth']:.0f} um2. Recheck final area.")
     if set(binding.get('limits',[])) & {'core','die'}:
         note+=' Geometry also exceeded limits.'
+    profile=trial.get('growth')
+    if profile:
+        note+=f" Growth signal {profile['stage']}. First excess {profile['first_excess']}."
     return dict(option,current_match=note,difference=change)

@@ -7,7 +7,8 @@ import re
 
 VERSION = 'sky130hd-abc-cts-v1'
 ABC = 'ABC_CLOCK_PERIOD_IN_PS'
-RULES = ('ABC target is in ps for mapping only, default 5000. STA stays fixed. '
+RULES = ('Ordinary ABC only: ABC_AREA=1 uses abc_area.script, 0 uses abc_speed.script. '
+         'ABC target is in ps for mapping only, default 5000. STA stays fixed. '
          'SWAP_ARITH_OPERATORS=1 requires OPENROAD_HIERARCHICAL=1 and empty ADDER_MAP_FILE together, '
          'uses GIA instead of ABC_AREA. Never combine SWAP_ARITH_OPERATORS with R2G_USE_BOOTH. '
          'R2G_FA_MODE requires the platform map. Never combine it with an empty ADDER_MAP_FILE. '
@@ -47,13 +48,15 @@ def violations(cfg):
         yield {'kind':'invalid_timing_driven_overflow'}
 
 
-def restart(stage, applied):
+def restart(stage, applied, config=None):
     edits = set(applied.get('set') or applied.get('config_edits') or {}) | set(applied.get('unset') or [])
     if edits & {ABC,'ABC_AREA','ADDER_MAP_FILE','SWAP_ARITH_OPERATORS','OPENROAD_HIERARCHICAL',
                 'R2G_FA_MODE','R2G_USE_BOOTH','SYNTH_HIERARCHICAL'}:
         return 'synth'
     if edits & {'CORE_UTILIZATION','DIE_AREA','CORE_AREA','CORE_ASPECT_RATIO','CORE_MARGIN'} and stage!='synth':
         return 'floorplan'
+    if stage in ('cts','route') and 'TNS_END_PERCENT' in edits and (config or {}).get('ENABLE_PLACE_REPAIR_TIMING')=='1':
+        return 'place'
     if stage in ('cts','route') and edits & {'GPL_KEEP_OVERFLOW','ENABLE_PLACE_REPAIR_TIMING',
             'GPL_ROUTABILITY_DRIVEN','GPL_TIMING_DRIVEN','PLACE_DENSITY','PLACE_DENSITY_LB_ADDON',
             'CELL_PAD_IN_SITES_GLOBAL_PLACEMENT','CELL_PAD_IN_SITES_DETAIL_PLACEMENT'}:
@@ -128,6 +131,17 @@ def audit(stage, cfg, logs, objects):
                 'Invalid early repair cell policy')
         out['cell_policy'] = dict(sha256=sha,patterns=int(count),before=int(before),
                                   after=int(after),introduced=int(added))
+    if stage=='cts' or (stage=='place' and cfg.get('ENABLE_PLACE_REPAIR_TIMING')=='1'):
+        text=log('4_1_cts.log' if stage=='cts' else '3_6_place_repair_timing.log')
+        for key,flag in [('TNS_END_PERCENT','-repair_tns'),('SETUP_SLACK_MARGIN','-setup_margin')]:
+            if key not in cfg or (stage=='place' and key=='SETUP_SLACK_MARGIN'):continue
+            if cfg[key] not in ('5','0.2'):continue
+            commands=re.findall(r'^repair_timing .+$',text,re.M)
+            require(bool(commands),'Missing repair_timing')
+            for line in commands:
+                values=re.findall(r'(?:^| )'+flag+r' +([^ ]+)',line)
+                require(len(values)==1 and Decimal(values[0])==Decimal(cfg[key]),'Repair argument mismatch '+key)
+            out[key]=cfg[key]
     return out
 
 

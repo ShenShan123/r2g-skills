@@ -50,7 +50,7 @@ def read_facts(read, facts):
             facts['dp_wns_ns']=slacks[0]
 
 
-def trials(project,manifest,context,combos,retained,*,snapshot=None):
+def trials(project,manifest,context,combos,retained,*,snapshot=None,adaptive=False):
     if manifest.get('engineer_executor')!=VERSION or not context or not context.get('setup'):
         return
     run=context['proof']['run']
@@ -88,7 +88,9 @@ def trials(project,manifest,context,combos,retained,*,snapshot=None):
         why='Remapping improved setup but exceeded area and was rolled back. '
         bind=combo['_binding']
         geometry=bool(set(combo.get('limits',[])) & {'core','die'})
-        if balance<0 or geometry:
+        profile=(bind.get('tradeoff') or {}).get('growth') or {}
+        broaden=adaptive and profile.get('stage') in ('mapping_and_taps','downstream_growth')
+        if balance<0 or geometry or broaden:
             if balance<0:
                 why+='Floorplan plus taps exceed the stdcell cap. '
             if geometry:
@@ -96,9 +98,11 @@ def trials(project,manifest,context,combos,retained,*,snapshot=None):
             why+='Test alternate mapping from restored inputs and recheck all areas.'
             yield from make('swap_arithmetic',why,bind)
             yield from make('extract_half',why,bind)
+            if adaptive and profile and facts.get('mapped_half_adders',0)>0:
+                yield from make('extract_full',why,bind)
             if facts.get('preopt_mul_operands_not_path_proof',{}).get('variable',0)>0:
                 yield from make('booth_mul',why,bind)
-        elif not structural:
+        if balance>=0 and not geometry and not structural:
             yield from make('defer_gpl_resize',why+'GPL resizing increased area.',bind)
     # A retained and observed setup improvement, with remaining slack deficit.
     if run in retained and facts.get('logic_ns',0)>0:

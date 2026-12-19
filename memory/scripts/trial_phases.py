@@ -125,7 +125,7 @@ def next_pair(pairs, suffix):
 def compact(phases):
     first = phases['first_excess']
     data = phases['series'][first]
-    info = {'first_excess':first,'stdcell_over_limit_pct':round(100*(data['area']/phases['limit']-1),2),
+    info = {'first_excess':first,'at_first_excess_stdcell_over_limit_pct':round(100*(data['area']/phases['limit']-1),2),
             'setup_ns_at_stage':round(data['setup_ns'],4)}
     if 'after_tap_um2' in phases:
         info['trial_floorplan_plus_taps_headroom_um2']=round(phases['after_tap_um2'],2)
@@ -225,6 +225,8 @@ def _assess(project, manifest, current, options, trial, *, snapshot,structure):
                 'stdcell_excess':phases['series']['finish']['area']-phases['limit'],
                 'resize_growth':phases.get('gp_timing_growth_um2'),
                 'cut_fraction':feedback['area_cut_pct_of_trial']['stdcell']/100}}
+        from adaptive_repair import growth_profile
+        extra['tradeoff']['growth']=growth_profile(phases)
         if joint:
             sdcs=[(d/'constraints/constraint.sdc').read_bytes() for d in (root,rejected.parent,rejected)]
             if not sdcs[0] or len(set(sdcs))!=1:

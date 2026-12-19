@@ -74,6 +74,11 @@ def transition_view(execution,current):
             'rolled_back':execution.get('rolled_back'),
             ('current_state_after_recovery' if execution.get('rolled_back') is True else 'current_state_after_execution'):current,
             'interpretation':'A restored current value is not the attempted result. UNKNOWN is not unchanged.'}
+    from adaptive_repair import timing_view
+    view=timing_view(execution,current)
+    if view:
+        result['setup_trajectory_ns']=view
+        result['interpretation']='WNS values are absolute ns. Closer to zero from below is better. Only active or recovered results persist.'
     return result
 
 def feedback(project,env,records,current_verdict=None):
@@ -134,6 +139,7 @@ def rollback_feedback(x):
             limit=ref*(1+cap)
             if ref>0 and cap>=0 and used>limit:
                 fixed[name]=dict(limit=round(limit,3),trial=round(used,3),excess=round(used-limit,3))
+                report.setdefault('final_over_limit_pct',{})[name]=round(100*(used/limit-1),2)
         if fixed:
             if 'stdcell' in fixed:
                 fixed['constraint']='Lower CORE_UTILIZATION may enlarge core/die and add taps. It cannot raise the fixed stdcell limit. Reduce cell area itself.'
@@ -176,6 +182,14 @@ def history_row(row):
         applied = execution.get('applied') or {}
         summary = {key: execution[key] for key in ('status','rolled_back','flow_launched',
                    'step_assessment','partial_continuation','prior_timing_delta') if key in execution}
+        from adaptive_repair import timing_view
+        view=timing_view(row['execution'])
+        if view:
+            summary.pop('prior_timing_delta',None)
+            summary['step_assessment'].pop('delta',None)
+            summary['setup_wns_ns']=view
+            if 'partial_continuation' in summary:
+                summary['partial_continuation'].pop('setup_wns_delta_ns',None)
         edits = applied.get('config_edits') or applied.get('set') or {}
         summary['edit'] = {k:v for k,v in edits.items() if v!='<unset>'}
         summary['unset'] = list(applied.get('unset') or []) + [k for k,v in edits.items() if v=='<unset>']

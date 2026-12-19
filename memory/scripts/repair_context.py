@@ -86,6 +86,14 @@ def capture(project, verdict, *, snapshot=None):
     if (run/'executor.jsonl').is_file():
         from engineer_trials import read_facts
         read_facts(read,facts)
+        # The preamble can announce an ABC script that abc_new later replaces.
+        if facts.get('mapped_with')=='abc_speed_gia_only.script':
+            facts.pop('abc',None)
+        if 'synth' in stages and facts.get('fa_pre_mapped') and 'R2G_ADDER_EXTRACTION ' in synth:
+            netlist=read('results/1_2_yosys.v')
+            count=len(re.findall(r'^\s*sky130_fd_sc_hd__ha_\d+\s+\S+\s*\(',netlist,re.M))
+            if count:
+                facts['mapped_half_adders']=count
         if 'synth' not in stages and (run/'resume_meta.json').is_file():
             from continuity import inherited_synth
             parent=inherited_synth(run)
