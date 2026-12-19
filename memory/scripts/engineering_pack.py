@@ -3,6 +3,7 @@ import json,math,re
 from pathlib import Path
 from hashlib import sha256
 from engineer_executor import VERSION
+from engineer_trials import remaining_edits
 from t2a_envelope import check_config,effective_config
 
 PACK=json.loads(Path(__file__).with_name('engineering_pack.json').read_bytes())
@@ -130,7 +131,11 @@ def bound_trials(m, combos):
             vals=[int(v) for v in man['allowlist'].get(abc,{}).get('values',[]) if str(v).isdigit() and 0<int(v)<current]
             if not vals:return
             edit[abc]=str(max(vals))
-        if (not set(edit)<=set(man['allowlist']) or any(cfg.get(k)==v or live(k)==v for k,v in edit.items())
+        required=edit
+        edit=remaining_edits(required,cfg,live)
+        if edit and edit!=required:
+            binding=dict(binding,required_settings=required,effective_config=proof['hashes']['effective-config.json'])
+        if (not edit or not set(required)<=set(man['allowlist'])
                 or not check_config(man,{**cfg,**edit},project=project)['ok']):return
         yield dict(id=name,source_ids=item['sources'],risk=item['risk'],current_match=item['when'],
             authority='optional_reference',verified_success_on_target=False,test_only=True,

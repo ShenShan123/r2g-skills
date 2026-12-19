@@ -346,13 +346,14 @@ def final_verdict(proj, env, log):
     # acceptance checklist v1 (r2g_acceptance_checklist_v1_20261004.md): the outcome every report uses from
     # here on; the task clock is the source project's (A9). Per-check results stay on the record.
     if final:
-        design, variant = proj.name.split('__')[:2]
-        src = (CASES / ('%s__%s__%s' % (design, CFG['platform'], variant)) / 'constraints/constraint.sdc')
-        ms = re.search(r'set\s+clk_period\s+([0-9.]+)', src.read_text(errors='replace')) if src.exists() else None
-        expected = ms[1] if ms else None
         manifest_path = env.get('R2G_TASK_MANIFEST') or os.environ.get('R2G_TASK_MANIFEST')
         if manifest_path:
             expected = json.loads(Path(manifest_path).read_text()).get('expected_clock_period_ns')
+        else:
+            design, variant = proj.name.split('__')[:2]
+            src = (CASES / ('%s__%s__%s' % (design, CFG['platform'], variant)) / 'constraints/constraint.sdc')
+            ms = re.search(r'set\s+clk_period\s+([0-9.]+)', src.read_text(errors='replace')) if src.exists() else None
+            expected = ms[1] if ms else None
         run(['python3', SKILL / 'scripts/reports/acceptance_check.py', proj]
             + (['--expected-clock-period', str(expected)] if expected is not None else []), env, log, 300)
         acc = jload(proj / 'reports/acceptance.json')
