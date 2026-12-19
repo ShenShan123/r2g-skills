@@ -109,7 +109,7 @@ def test_parent_scoped_compensation():
     assert not eligible_for_goal(card, 'area_recovery', 'parent')
 
 
-@pytest.mark.parametrize('policy', [None, 'portfolio-v4', 'invalid'])
+@pytest.mark.parametrize('policy', [None, 'portfolio-v5', 'invalid'])
 def test_bind_policy_before_writing_snapshot(tmp_path, monkeypatch, policy):
     import engineer_binding
     import engineer_executor
@@ -126,7 +126,7 @@ def test_bind_policy_before_writing_snapshot(tmp_path, monkeypatch, policy):
     monkeypatch.setattr(t2_agent_memories, 'make_memory', lambda *args: object())
     monkeypatch.setattr(t2_tehm_effective_state, 'REGISTRY', None)
     monkeypatch.setattr(short_card, 'ShortCard', lambda *args: 'legacy')
-    monkeypatch.setattr(portfolio_card, 'PortfolioCard', lambda *args: 'portfolio-v4')
+    monkeypatch.setattr(portfolio_card, 'PortfolioCard', lambda *args: 'portfolio-v5')
     manifest = tmp_path / 'manifest.json'
     manifest.write_text(json.dumps(dict(platform='sky130hd', expected_clock_period_ns=5,
                                         engineer_executor=engineer_executor.VERSION)))
@@ -171,3 +171,123 @@ def test_dual_menu_rebind_and_reject_tamper(tmp_path):
     obs['available_repair_actions'][1]['set'] = {}
     with pytest.raises(IntegrityStop):
         m.consume(serialize(), prefix)
+
+
+def test_parallel_signals_survive_drc_and_area_verdicts():
+    from bound_signoff import assess
+    before = dict(status='MEASURED_SIGNOFF', failed_checks=['A2_drc_full_deck', 'A6_setup'],
+                  drc_counts={'spacing': 12}, setup_wns=-3, setup_violations=600, setup_tns=-55)
+    after = dict(before, failed_checks=['A6_setup'], drc_counts={}, area_violations=[],
+                 setup_wns=-5, setup_tns=-60, setup_violations=700)
+    result = assess(before, after)
+    assert result['drc_delta'] == {'spacing': -12}
+    assert result['setup_effect'] == 'setup_worse'
+    assert result['delta']['setup_wns'] == -2
+    assert result['effect'] != 'checks_cleared'
+    rejected = assess(before, dict(after, area_violations=[{'metric': 'stdcell'}]))
+    assert rejected['effect'] == 'area_rejected'
+    assert rejected['setup_effect'] == 'setup_worse'
+    assert rejected['drc_delta'] == {'spacing': -12}
+    unknown = assess(before, dict(after, setup_wns=1e39))
+    assert unknown['setup_effect'] == 'unknown' and 'delta' not in unknown
+
+
+def test_cross_stage_composite_billed_once_without_promoting_template():
+    from types import SimpleNamespace
+    from engineer_delegation import Delegation
+    from engineer_options import key
+    from short_card import ShortCard
+    events = []
+    template = {'ENABLE_PLACE_REPAIR_TIMING': '1', 'TNS_END_PERCENT': '5'}
+    edits = dict(template, ABC_AREA='0')
+    offer = dict(tool_id='option', identity=key('place', template),
+                 card=dict(id='early', proposed_operation=dict(arguments=dict(
+                     rerun_from='place', set=template))))
+    m = ShortCard.__new__(ShortCard)
+    m.base = SimpleNamespace(repair_context={})
+    m.advisory = None
+    m.native_reference = False
+    m.offer = offer
+    m.bypasses = {}
+    m.reference_attempted = set()
+    m.event = lambda kind, data: events.append((kind, data))
+    d = Delegation(m)
+    row = dict(sequence=1, decision=dict(operation='repair', arguments=dict(
+        rerun_from='synth', set=edits)), execution=dict(status='REGRESSION', rolled_back=True,
+        effective_delta=edits, rerun_from='synth', flow_launched=True))
+    d.observe_online(row, 0, offer)
+    m.observe_decision(row)
+    assert d.used == 1 and d.pending == 0
+    assert m.reference_attempted == {key('synth', edits)}
+    assert not m.bypasses
+    info = dict(events)['engineering_action_identity']
+    assert info['relation'] == 'composite' and info['causal_use'] == 'UNKNOWN'
+    assert 'engineering_skill_execution' not in dict(events)
+    row['execution']['effective_delta'] = {'ABC_AREA': '0'}
+    d.observe_online(row, 0, offer)
+    assert d.used == 1
+    row['execution'].update(effective_delta=edits, flow_launched=False)
+    d.observe_online(row, 0, offer)
+    assert d.used == 1
+
+
+def test_two_score_sources_are_not_a_single_confidence_scale():
+    from engineering_pack import short_list
+    def entry(name, key):
+        return dict(id=name, authority='optional_reference', proposed_operation=dict(
+            arguments=dict(rerun_from='synth', set={key: '1'})))
+    proven = entry('mapped', 'ADDER_MAP_FILE')
+    trial = entry('place', 'ENABLE_PLACE_REPAIR_TIMING')
+    other = entry('timing', 'SETUP_SLACK_MARGIN')
+    groups = [(proven, .2, 'history'), (trial, .5, 'trial'), (other, .499, 'trial')]
+    assert short_list(groups) == [proven, trial]
+    assert short_list(groups[1:]) == [trial, other]
+    assert short_list([(proven, .2, 'history'), (trial, 0., 'trial')]) == [proven]
+    assert short_list([(proven, .2, 'history'), (proven, .5, 'trial')]) == [proven]
+    assert short_list([(trial, .5, 'trial'), (other, .1, 'trial')]) == [trial]
+
+
+@pytest.mark.parametrize('target,expected', [(5000, '4500'), (4500, '4000'), (4000, None)])
+def test_bound_mapping_ladder_after_progress(tmp_path, monkeypatch, target, expected):
+    from types import SimpleNamespace
+    import engineering_pack as pack
+    from engineer_executor import VERSION, ABC
+    run = tmp_path / 'backend/current'
+    (run / 'logs').mkdir(parents=True)
+    (tmp_path / 'constraints').mkdir()
+    config = tmp_path / 'constraints/config.mk'
+    config.write_text(f'export {ABC} = {target}\n')
+    values = {'ABC_AREA': dict(value='1', origin='file'),
+              ABC: dict(value=str(target), origin='command line')}
+    effective = run / 'effective-config.json'
+    effective.write_text(json.dumps(dict(status='PASS', errors=[], effective=values)))
+    cts = run / 'logs/4_1_cts.log'
+    cts.write_text('repair_timing -repair_tns 5\n')
+    proof = dict(run=run.name, config_sha256=actions.sha(config),
+                 hashes={'logs/4_1_cts.log': actions.sha(cts), effective.name: actions.sha(effective)})
+    facts = dict(logic_ns=6, fa_sum_ns=4, mapped_with='abc_area.script', abc_target_ps=target)
+    context = dict(proof=proof, setup=True, path={'family': 'adder'}, facts=facts)
+    manifest = dict(engineer_executor=VERSION, platform='sky130hd',
+                    allowlist={ABC: dict(values=['4000', '4500', '5000'])})
+    m = SimpleNamespace(manifest=manifest, last=dict(judged_run=run.name, envelope=dict(status='PASS')),
+                        base=SimpleNamespace(project=tmp_path, repair_context=context))
+    monkeypatch.setattr(pack, 'check_config', lambda *args, **kw: dict(ok=True))
+    def targets():
+        return [pack.args(o)['set'][ABC] for o in pack.bound_trials(m, [])]
+    assert targets() == ([expected] if expected else [])
+    facts['abc_inherited'] = 'UNKNOWN'
+    assert targets() == []
+    facts['abc_inherited'] = True
+    effective.write_text('{}')
+    assert targets() == []
+
+
+def test_donor_range_is_not_a_forecast():
+    from engineering_pack import forecast
+    history = dict(stdcell_growth_pct_vs_initial_floorplan_range=[10, 20],
+                   setup_wns_gain_ns_range=[0.2, 0.6])
+    card = dict(id='sky130hd_adder_mapping')
+    view = forecast(card, history, 2)
+    assert view['donor_best_as_pct_of_gap'] == 30
+    assert view['expected_extra_um2'] == 'UNKNOWN'
+    assert 'donor_best_as_pct_of_gap' not in forecast(card, history, 0)

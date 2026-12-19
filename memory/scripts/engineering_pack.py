@@ -51,7 +51,27 @@ def near_pair(rows):
             return result+[o]
     return result
 
-def forecast(option,history):
+def short_list(rows):
+    """Compare like scores only. A second mechanism remains advisory."""
+    lanes = {}
+    for option, score, source in rows:
+        lanes.setdefault(source, []).append((option, score))
+    for lane in lanes.values():
+        lane.sort(key=lambda row: (-row[1], len(args(row[0])['set']), row[0]['id']))
+    evidence = near_pair(lanes.get('history', []))
+    trials = lanes.get('trial', [])
+    if not evidence:
+        return near_pair(trials)
+    first = family(args(evidence[0])['set'])
+    if first:
+        other = near_pair([(o, s) for o, s in trials
+                           if family(args(o)['set']) not in (None, first)])
+        if other:
+            return [evidence[0], other[0]]
+    return evidence
+
+
+def forecast(option, history, deficit_ns=None):
     # Do not treat a donor range as a target prediction, or add two relative growth ratios.
     out={'expected_extra_um2':'UNKNOWN'}
     if option['id']=='sky130hd_adder_mapping':
@@ -61,6 +81,9 @@ def forecast(option,history):
             out.update(donor_growth_pct_from_initial=ranges,donor_gain_ns=gains,
                        donor_pass=history.get('strict_pass'),donor_total=history.get('independent_donor_designs'),
                        donor_area_rejects=history.get('area_limit_rejection'))
+            if number(deficit_ns) and deficit_ns > 0:
+                out['donor_best_as_pct_of_gap'] = round(100 * gains[1] / deficit_ns, 1)
+                out['scope'] = 'donor edit alone, not a prediction for combined edits'
     t=option.get('_binding',{}).get('tradeoff',{})
     if t and number(t.get('stdcell_excess')):
         out['rejected_parent_excess_um2']=round(t['stdcell_excess'],1)
@@ -72,7 +95,7 @@ def forecast(option,history):
                 out['downstream_growth_um2']=g.get('downstream_um2','UNKNOWN')
     return out
 
-def bound_trials(m,combos,retained):
+def bound_trials(m, combos):
     ctx=m.base.repair_context or {}
     man=m.manifest
     run=(ctx.get('proof') or {}).get('run')
@@ -125,7 +148,9 @@ def bound_trials(m,combos,retained):
         yield from make('cts_residual_margin',init)
     if broad and number(dp) and dp<0 and f.get('early_timing_to_cts') is False:
         yield from make('focus_place_endpoints',init)
-    if logic and not combos and run not in retained:
+    # Retained progress is still eligible for the next lower allowed target.
+    # Binding uses the actual ABC script, not an inferred period from STA.
+    if logic and not combos:
         yield from make('area_map_delay_step',init)
     for parent,_ in combos:
         b=parent['_binding']

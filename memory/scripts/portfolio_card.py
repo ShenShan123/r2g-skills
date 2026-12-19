@@ -1,16 +1,16 @@
 """Optional paired experiment references. No change to native execution authority."""
 import json
 from hashlib import sha256
-from engineering_pack import args,area_view,bound_trials,forecast,near_pair,family,number
+from engineering_pack import args,area_view,bound_trials,forecast,short_list,family,number
 from engineer_options import key,priority
 from dynamic_card import DynamicCard
 from engineer_delegation import Delegation
 from engineer_memory import EngineerMemory
 from t2_agent_dispatch import IntegrityStop
-from trial_selection import rank,describe
+from trial_selection import describe
 
-VERSION='portfolio-v4'
-HELP=(' Pick either live ID, adapt it or propose your own solution. used_growth_pct is already consumed. '
+VERSION = 'portfolio-v5'
+HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
       'left_um2 is the remaining allowance. Donor growth uses initial floorplan, not current area. '
       'With local_trials>0 optionally set local_goal to area_recovery or setup_progress. '
       'Omit goal for a measured follow-up after a launched action. No grant by default.')
@@ -106,26 +106,40 @@ class PortfolioCard(DynamicCard):
             details['offered_skills']=[o['card']['id'] for o in self.offers.values()]
         super().record_route(route,**details)
 
-    def add_trials(self,combos,retained):
-        return bound_trials(self,combos,retained)
+    def add_trials(self, combos):
+        return bound_trials(self, combos)
 
-    def compare(self,offered,untried,record):
-        ctx=self.base.repair_context
-        b=self.engineering_delegation
+    def compare(self, offered, ranked_trials, record):
+        b = self.engineering_delegation
         pool=[]
         for o in offered:
             if args(o) and identity(o) not in self.reference_attempted:
-                pool.append((o,priority(o)))
-        for o,s in rank(untried,ctx):
-            pool.append((o,s['score']))
+                pool.append((o, priority(o), 'history'))
+        for o, s in ranked_trials:
+            pool.append((o, s['score'], 'trial'))
         if b.goal:
-            pool=[(o,s) for o,s in pool if eligible_for_goal(o,b.goal,b.parent)]
-        rows=sorted(pool,key=lambda z:(-z[1],len(args(z[0])['set']),z[0]['id']))
-        self.menu=[o if o.get('pack') else describe(o) for o in near_pair(rows)]
-        if b.goal:self.menu=self.menu[:1]
+            pool = [row for row in pool if eligible_for_goal(row[0], b.goal, b.parent)]
+        # A retained step can expose the same edit through both catalogues.
+        # Preserve the more specific, already bound offer and count the edit once.
+        unique = {}
+        for row in pool:
+            move = identity(row[0])
+            if move not in unique or (unique[move][1] <= 0 < row[1]):
+                unique[move] = row
+        rows = list(unique.values())
+        if b.goal:
+            # Keep the pre-existing authorized dispatch order. A second advisory
+            # option must not change the scope or order of local execution.
+            from engineering_pack import near_pair
+            selected = near_pair(sorted([(o,s) for o,s,_ in rows],
+                                  key=lambda r:(-r[1],len(args(r[0])['set']),r[0]['id'])))[:1]
+        else:
+            selected = short_list(rows)
+        self.menu = [o if o.get('pack') else describe(o) for o in selected]
         if record:
             self.event('engineering_menu',dict(
-                candidates=[dict(skill=o['id'],score=s,mechanism=family(args(o)['set'])) for o,s in rows],
+                candidates=[dict(skill=o['id'], score=s, score_source=source,
+                                 mechanism=family(args(o)['set'])) for o,s,source in rows],
                 offered=[o['id'] for o in self.menu],goal=b.goal,
                 evidence_level='trial_only',automatic_execution=False))
         return self.menu[0] if self.menu else None
@@ -150,7 +164,8 @@ class PortfolioCard(DynamicCard):
             card=dict(id=o['id'],tool_id=offer['tool_id'],source='engineer_experience',
                        authority='optional_reference',set=a['set'],unset=[],rerun_from=a['rerun_from'],
                        why=o.get('difference',o['current_match']),risk=o['risk'],
-                       area=forecast(o,self.adder_evidence))
+                       area=forecast(o, self.adder_evidence,
+                                     (getattr(self.base, 'repair_context', None) or {}).get('deficit_ns')))
             if offer['tool_id'] in self.offers:raise IntegrityStop('Duplicate menu binding')
             if cards and len(json.dumps(cards+[card],sort_keys=True,separators=(',',':')).encode())>1600:
                 self.event('engineering_secondary_omitted',dict(reason='card_bytes',skill=o['id']))
@@ -188,7 +203,12 @@ class PortfolioCard(DynamicCard):
             self.offer=self.offers[tool]
         elif decision['operation']=='repair':
             edit=a.get('set') or {}
-            hits=[v for v in self.offers.values() if args(v['card'])['rerun_from']==a.get('rerun_from')
-                and all(k in edit and str(edit[k])==str(vv) for k,vv in args(v['card'])['set'].items())]
-            if len(hits)==1:self.offer=hits[0]
+            matches = [v for v in self.offers.values() if all(
+                k in edit and str(edit[k]) == str(value)
+                for k, value in args(v['card'])['set'].items())]
+            same_stage = [v for v in matches if args(v['card'])['rerun_from'] == a.get('rerun_from')]
+            hits = same_stage or matches
+            # Focus only identifies the reference. The verifier checks the actual edit.
+            if len(hits) == 1:
+                self.offer = hits[0]
         return self.offer

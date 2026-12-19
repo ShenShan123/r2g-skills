@@ -265,9 +265,10 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
         if previous.get('drc_counts') and attempted.get('drc_counts'):
             row['joint_drc_nonworse']=all(n<=previous['drc_counts'].get(rule,0)
                 for rule,n in attempted['drc_counts'].items())
-        if (previous['status']==attempted['status']=='MEASURED_SIGNOFF'
-                and 'A6_setup' in previous['failed_checks'] and 'delta' not in row['step_assessment']):
-            row['prior_timing_delta']={k:round(attempted[k]-previous[k],9) for k in ('setup_wns','setup_tns')}
+        # Compensation requires its own timing record even on a mixed verdict.
+        change = row['step_assessment'].get('delta')
+        if change and attempted.get('area_violations'):
+            row['prior_timing_delta'] = {k: change[k] for k in ('setup_wns', 'setup_tns')}
     if bind_timing is not None:
         post=bind_timing(project,post,verdict)
     comparison=V.compare(pre,post,check)

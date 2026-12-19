@@ -11,7 +11,7 @@ from t2_agent_dispatch import IntegrityStop
 
 
 def bind_memory(H, project, env, history, evidence, *, portfolio_policy=None):
-    """Bind a frozen history. Pass portfolio_policy="portfolio-v4" for goal-scoped trials.
+    """Bind a frozen history. Pass portfolio_policy="portfolio-v5" for goal-scoped trials.
 
     With no policy argument, retain the original single-reference adapter.
     """

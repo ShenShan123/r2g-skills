@@ -136,33 +136,10 @@ def _read(project, verdict, snapshot, action_id, verify_drc=False):
     return out, {'run': tag, 'hashes': hashes, 'config_sha256': effective['project_config_sha256']}
 
 
-def assess(before, after):
-    """Describe progress along all three setup axes, including mixed changes."""
-    if any(state.get('status') != 'MEASURED_SIGNOFF' for state in (before, after)):
-        return {'effect': 'unknown'}
-    remaining = set(after['failed_checks'])
-    prior = set(before['failed_checks'])
-    result = {'remaining': sorted(remaining), 'cleared': sorted(prior - remaining)}
-    if after['area_violations']:
-        return {**result, 'effect': 'area_rejected', 'limits': after['area_violations']}
-    if remaining - prior:
-        return {**result, 'effect': 'new_failure'}
-    if 'A2_drc_full_deck' in prior:
-        # Preserve both signals even if one check just cleared. Acceptance and
-        # retention are determined independently by the measured-state guards.
-        a=before.get('drc_counts') or {}
-        b=after.get('drc_counts') or {}
-        if not a or ('A2_drc_full_deck' in remaining and not b):
-            return {**result,'effect':'unknown'}
-        changes={k:b.get(k,0)-a.get(k,0) for k in sorted(set(a)|set(b))}
-        effect='checks_cleared' if prior-remaining else 'joint_residual'
-        if any(n>0 for n in changes.values()):
-            effect='drc_class_worsened'
-        return {**result,'effect':effect,'drc_delta':changes}
-    if prior - remaining:
-        return {**result, 'effect': 'checks_cleared'}
-    if prior != {'A6_setup'}:
-        return {**result, 'effect': 'unresolved'}
+def _setup_change(before, after):
+    fields = ('setup_wns', 'setup_tns', 'setup_violations')
+    if not all(measured(state.get(k)) for state in (before, after) for k in fields):
+        return {'setup_effect': 'unknown'}
     delta = {key: round(after[key] - before[key], 9)
              for key in ('setup_wns', 'setup_tns', 'setup_violations')}
     gains = [delta['setup_wns'], delta['setup_tns'], -delta['setup_violations']]
@@ -175,4 +152,41 @@ def assess(before, after):
         effect = 'mixed_setup'
     else:
         effect = 'setup_improved'
-    return {**result, 'effect': effect, 'delta': delta}
+    return {'setup_effect': effect, 'delta': delta}
+
+
+def assess(before, after):
+    """Keep the independent signals even when another check forces a rollback."""
+    if any(state.get('status') != 'MEASURED_SIGNOFF' for state in (before, after)):
+        return {'effect': 'unknown'}
+    remaining = set(after['failed_checks'])
+    prior = set(before['failed_checks'])
+    result = {'remaining': sorted(remaining), 'cleared': sorted(prior - remaining)}
+    if 'A6_setup' in prior:
+        result.update(_setup_change(before, after))
+
+    drc = 'A2_drc_full_deck'
+    if drc in prior:
+        a = before.get('drc_counts') or {}
+        b = after.get('drc_counts') or {}
+        if a and (b or drc not in remaining):
+            result['drc_delta'] = {k: b.get(k, 0) - a.get(k, 0) for k in sorted(set(a) | set(b))}
+
+    if after['area_violations']:
+        return {**result, 'effect': 'area_rejected', 'limits': after['area_violations']}
+    if remaining - prior:
+        return {**result, 'effect': 'new_failure'}
+    if drc in prior:
+        if 'drc_delta' not in result:
+            return {**result, 'effect': 'unknown'}
+        if any(n > 0 for n in result['drc_delta'].values()):
+            return {**result, 'effect': 'drc_class_worsened'}
+    if prior - remaining:
+        # A mixed observation is descriptive. Retention still uses the full guard.
+        mixed = result.get('setup_effect') in ('mixed_setup', 'setup_worse', 'unknown')
+        return {**result, 'effect': 'mixed_checks' if mixed else 'checks_cleared'}
+    if drc in prior:
+        return {**result, 'effect': 'joint_residual'}
+    if prior == {'A6_setup'}:
+        return {**result, 'effect': result['setup_effect']}
+    return {**result, 'effect': 'unresolved'}
