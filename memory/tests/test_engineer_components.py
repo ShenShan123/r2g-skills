@@ -100,3 +100,36 @@ def test_swap_warning_overrides_reported_count(tmp_path):
     p.write_text('[INFO RSZ-0160] 5 swaps\n[WARNING ODB-0454] rejected')
     with pytest.raises(ValueError,match='swap rejected'):
         audit('floorplan',{'SWAP_ARITH_OPERATORS':'1'},tmp_path,tmp_path)
+
+
+def test_booth_substudy_fixes_booth():
+    from mapping_screen import booth_variants
+    from engineer_executor import violations
+    edits=booth_variants()
+    assert len(edits)==6
+    assert all(e['R2G_USE_BOOTH']=='1' and not list(violations(e)) for e in edits.values())
+
+
+def test_floorplan_only_cannot_hide_errors(tmp_path):
+    import pytest
+    from mapping_screen import check_stages
+    root=tmp_path/'RUN_example'
+    (root/'results').mkdir(parents=True)
+    (root/'r2g_action.json').write_text('{"action_id":"job"}')
+    record=[]
+    for stage,artifact in [('synth','1_synth.odb'),('floorplan','2_floorplan.odb')]:
+        (root/'results'/artifact).write_bytes(stage.encode())
+        record.append(json.dumps(dict(stage=stage,status=0,artifact=artifact,flow_variant='job',
+            run_tag=root.name,sha256=hashlib.sha256(stage.encode()).hexdigest())))
+    for filename in ('stage_log.jsonl','stage_artifact_manifest.jsonl'):
+        (root/filename).write_text('\n'.join(record))
+    log=root/'flow.log'
+    line='ERROR: flow succeeded but expected ORFS GDS was absent or did not reach '+str(root/'final')+' (workspace=job)'
+    log.write_text(line)
+    check_stages(root,'job',1)
+    with pytest.raises(ValueError):check_stages(root,'job',75)
+    log.write_text('ERROR: floorplan failed\n'+line)
+    with pytest.raises(ValueError):check_stages(root,'job',1)
+    log.write_text(line)
+    (root/'results/2_floorplan.odb').write_bytes(b'wrong')
+    with pytest.raises(ValueError):check_stages(root,'job',1)

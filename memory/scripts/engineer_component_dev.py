@@ -155,7 +155,7 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
     prior_jobs = read(previous/'registration.json')['jobs']
     states=STATES
     if mapping:
-        from mapping_screen import variants
+        from mapping_screen import variants, booth_variants
         states=[('C00924',3,None)]
     for design, turn, extra in states:
         prior, = [j for j in prior_jobs if j['id']==design and j['label']=='SHORT_CARD']
@@ -178,7 +178,9 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
         if mapping:
             require(old[ABC]=='4500' and old['ENABLE_PLACE_REPAIR_TIMING']=='1'
                     and old['TNS_END_PERCENT']=='5','Wrong retained state')
-        cases=variants() if mapping else cells(m,old[ABC],extra)
+        cases=cells(m,old[ABC],extra)
+        if mapping:
+            cases=booth_variants() if mapping=='booth' else variants()
         for label, edit in cases.items():
             name = design+'--'+label
             actual = create_cell(src,m,cfg,name,edit,slots[0])
@@ -192,7 +194,7 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
     for job in jobs:
         p = ROOT/'episodes'/job['name']
         files += [p/'manifest.json',p/'constraints/config.mk',*(p/r for r in read(p/'manifest.json')['immutable']['files'])]
-    reg = dict(revision=rev, jobs=jobs, slots=slots, screening_only=mapping, learning=False, paper_data=False,
+    reg = dict(revision=rev, jobs=jobs, slots=slots, screening_only=bool(mapping), screen_group=mapping, learning=False, paper_data=False,
                pins={str(p.relative_to(ROOT)):digest(p) for p in files})
     save(ROOT/'registration.json', reg)
     (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
@@ -246,13 +248,13 @@ def worker(index, lane):
         if reg.get('screening_only'):
             env['ORFS_STAGES']='synth floorplan'
         row['flow_rc'] = harness.run(['bash',harness.FLOW/'run_orfs.sh',project,'sky130hd'],env,log,28800)
-        require(row['flow_rc']==0,'Flow incomplete, inspect native logs')
+        if not reg.get('screening_only'):
+            require(row['flow_rc']==0,'Flow incomplete, inspect native logs')
         row['execution'] = audit_run(project,job)
         if reg.get('screening_only'):
-            from mapping_screen import measure
+            from mapping_screen import measure, check_stages
             run,=(project/'backend').glob('RUN_*')
-            stages=list(map(json.loads,(run/'stage_log.jsonl').read_text().splitlines()))
-            require([(v['stage'],v['status']) for v in stages]==[('synth',0),('floorplan',0)],'Stages drifted')
+            check_stages(run,job['name'],row['flow_rc'])
             row.update(status='SCREENED',screen=measure(run))
             return
         row['ppa_rc'] = harness.run(['python3',SKILL/'scripts/extract/extract_ppa.py',
@@ -357,7 +359,7 @@ if __name__=='__main__':
     prep = commands.add_parser('prepare')
     for arg in ('previous','toolroot','env_file'):
         prep.add_argument(arg,type=Path)
-    prep.add_argument('--mapping-screen',action='store_true')
+    prep.add_argument('--mapping-screen',nargs='?',const='general',choices=('general','booth'))
     prep.add_argument('--first-cpu',type=int,default=80)
     commands.add_parser('run')
     child = commands.add_parser('worker')
