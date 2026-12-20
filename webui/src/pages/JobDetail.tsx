@@ -92,6 +92,7 @@ export default function JobDetail() {
     </div>);
   if (!job) return <div className="p-10 text-muted">{loadError ? <span className="text-bad">{t("加载失败，正在重试：")}{tb(loadError)}</span> : t("加载中…")}</div>;
   const ds = job.designs ?? [];
+  const collection = job.spec?.collection;
   const passed = ds.filter((d) => d.status === "passed").length;
   const failed = ds.filter((d) => viewStatus(d) === "failed").length;
   const filtered = ds.filter((d) => viewStatus(d) === "filtered").length;
@@ -131,6 +132,15 @@ export default function JobDetail() {
         </div>
       </div>
 
+      {collection && (
+        <div className="card mt-4 flex flex-wrap items-center gap-3 p-4 text-sm">
+          <strong className="text-accent">{t("有效交付 {n}/{total}", { n: passed, total: collection.target })}</strong>
+          <span>{t("已尝试 {n}/{total}", { n: ds.length, total: collection.max_attempts })}</span>
+          <span className="text-muted">{t("已去重 {n} 个，已读取 {m} 个候补仓库", { n: collection.duplicates, m: collection.fetched })}</span>
+          {job.result?.collection?.stop && <span className="chip bg-panel2">
+            {t(({ target_reached: "已达到目标", pool_exhausted: "候选已用完", attempt_limit: "已达尝试上限",
+              cancelled: "已停止" } as Record<string, string>)[job.result.collection.stop] ?? job.result.collection.stop)}</span>}
+        </div>)}
       {/* what is going on, in one sentence, with the one action that matters now */}
       <div className={`card mt-5 flex flex-wrap items-center gap-4 p-4 md:p-5 ${!active && passed ? "border-ok/40" : ""}`}>
         <div className="min-w-0 flex-1">
@@ -335,6 +345,13 @@ function DesignCard({ jobId, d, onOpen, onRetry, retryBusy }: { jobId: string; d
       </div>
       <div className="mt-4"><StageViews jobId={jobId} d={d} /></div>
       <p className={`mt-3 text-sm ${viewStatus(d) === "failed" ? "text-bad" : "text-muted"}`}>{plain(d)}</p>
+      {d.detail?.cost_estimate && (
+        <p className="mt-1 text-xs text-muted">
+          {t("同类历史通过 {n}/{total}，单次耗时中位数 {s} 秒", {
+            n: d.detail.cost_estimate.passed, total: d.detail.cost_estimate.samples,
+            s: d.detail.cost_estimate.median_seconds,
+          })}
+        </p>)}
       {(s || so) && (
         <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted">
           {s?.macros && <span className="text-accent2" title={Object.entries(s.macros.masters ?? {}).map(([k, v]) => `${k} ×${v}`).join("\n")}>{t("{n} 个硬宏", { n: s.macros.count })}</span>}

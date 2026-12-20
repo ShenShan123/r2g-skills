@@ -326,7 +326,7 @@ def _metric_columns(metrics: dict) -> dict[str, str]:
 # their own, <out_root>/_filtered/filtered.csv, with the stage, the basis and
 # the numbers; the rebuilder skips `_`-prefixed directories.
 FILTER_LEDGER_FIELDS = ["design", "top", "stage", "basis", "criterion", "reason", "rtl_loc",
-                        "cells", "macro_count", "has_testbench", "source_path", "filters", "at"]
+                        "cells", "macro_count", "has_testbench", "source_path", "measurement_key", "filters", "at"]
 # design -> {macro name: {lef, lib}} bound for its synthesis (see write_project)
 _BOUND_MACROS: dict[str, dict[str, dict]] = {}
 
@@ -388,11 +388,11 @@ def candidate_metrics(candidate: dict, source_paths: list[Path], top: str, catal
                       tb_cache: dict, *, need_testbench: bool) -> dict:
     """The pre-synthesis metrics of one candidate: taken from its CSV row when
     discovery measured them, measured here otherwise (a hand-written CSV)."""
-    rtl_loc = _int_or_none(candidate.get("rtl_loc"))
-    if rtl_loc is None:
-        rtl_loc = filters.bundle_rtl_loc(source_paths)
+    # The source may have changed since discovery, including in-place edits.
+    rtl_loc = filters.bundle_rtl_loc(source_paths)
     has_tb = {"yes": True, "no": False}.get((candidate.get("has_testbench") or "").strip().lower())
-    if has_tb is None and need_testbench:
+    if need_testbench:
+        has_tb = None
         repo = _testbench_scan_root(source_paths[0])
         if repo is not None:
             index = tb_cache.get(repo)
@@ -402,6 +402,7 @@ def candidate_metrics(candidate: dict, source_paths: list[Path], top: str, catal
     refs = _instantiated_macros(source_paths, catalog) if catalog else None
     closure = {"yes": True, "no": False}.get((candidate.get("closure_complete") or "").strip().lower())
     return {"rtl_loc": rtl_loc, "has_testbench": has_tb, "macro_refs": refs,
+            "macro_layouts": [m for m in refs or () if catalog[m].get("gds")],
             "closure_complete": closure}
 
 
@@ -1649,6 +1650,19 @@ def main() -> int:
               "unverified_after_synthesis": 0, "not_run_target_reached": 0}
     filter_text = json.dumps(spec.to_dict(drop_defaults=True), sort_keys=True)
 
+    measurement_keys = {}
+    def library_identity(path):
+        if not path:
+            return None
+        try:
+            st = Path(path).stat()
+            return (str(path), st.st_size, st.st_mtime_ns)
+        except OSError:
+            return (str(path), None)
+
+    catalog_identity = {k: {field: library_identity(v.get(field)) for field in ("lef", "lib", "gds")}
+                        for k, v in macro_catalog.items()}
+
     def ledger_row(design: str, top: str, stage: str, basis: str, reasons: list[dict],
                    metrics: dict, source_path: str, cells=None, macro_count=None) -> None:
         ledger[design] = {
@@ -1656,7 +1670,7 @@ def main() -> int:
             "criterion": "+".join(sorted({r["criterion"] for r in reasons})),
             "reason": filters.reason_text({"reasons": reasons}, (filters.REJECT, filters.UNKNOWN)),
             "cells": "" if cells is None else str(cells),
-            "source_path": source_path, "filters": filter_text, "at": now_iso(),
+            "source_path": source_path, "measurement_key": measurement_keys.get(design, ""), "filters": filter_text, "at": now_iso(),
             **_metric_columns({**metrics, "macro_count": macro_count}),
         }
         write_filter_ledger(out_root, ledger)
@@ -1687,7 +1701,20 @@ def main() -> int:
         # An earlier round already synthesized and measured this design: its
         # exact numbers decide now, with no second synthesis.
         prior = ledger.get(design) or {}
-        if prior.get("stage") == "post_synth" and prior.get("source_path") == str(paths[0]):
+        # Do not reuse an old rejection merely because a path was reused.
+        # A hidden include or memory file cannot be identified by these paths.
+        key = hashlib.sha256(json.dumps([acquire_platform(), top_guess, candidate, catalog_identity],
+                                        sort_keys=True, default=str).encode())
+        for file in paths:
+            data = file.read_bytes()
+            if b"`include" in data or b"$readmem" in data:
+                break
+            key.update(hashlib.sha256(data).digest())
+        else:
+            measurement_keys[design] = key.hexdigest()
+        if (not args.force and prior.get("stage") == "post_synth" and prior.get("top") == top_guess
+                and prior.get("source_path") == str(paths[0]) and prior.get("measurement_key")
+                and prior["measurement_key"] == measurement_keys.get(design)):
             exact = filters.post_synth_verdict(spec, _int_or_none(prior.get("cells")),
                                                _int_or_none(prior.get("macro_count")))
             if exact["verdict"] == filters.REJECT:
@@ -1713,8 +1740,8 @@ def main() -> int:
     if spec.active:
         write_filter_ledger(out_root, ledger)
         if not args.candidate_names:
-            # stable: fit first, the risk deferral and CSV order are kept within a tie
-            planned.sort(key=lambda row: filters.fit_rank(
+            # Stable for equivalent fit and source cost.
+            planned.sort(key=lambda row: filters.priority(
                 spec, plan_metrics.get(row["design"], {}), predictor))
         print(f"[rtl-acquire] filters: {spec.describe()} | cells predictor {predictor.source} "
               f"(n={predictor.samples}, {predictor.low:.3g}..{predictor.high:.3g} cells/line) | "
@@ -2063,11 +2090,13 @@ def main() -> int:
             except (OSError, ValueError) as exc:
                 census = {"cells": None, "macro_count": None, "macros": {}, "error": str(exc)}
             acq_metrics.update({"cells_netlist": census["cells"], "macro_count": census["macro_count"],
-                                "macros": census["macros"]})
+                                "macros": census["macros"],
+                                "physical": [k for k, v in macro_catalog.items() if v.get("gds")]})
             meta["acquisition_metrics"] = acq_metrics
             meta["platform_macros"] = sorted(_BOUND_MACROS.get(design) or {})
             if spec.active:
-                exact = filters.post_synth_verdict(spec, census["cells"], census["macro_count"])
+                exact = filters.post_synth_verdict(spec, census["cells"], census["macro_count"],
+                                                   masters=census["macros"], physical=acq_metrics["physical"])
                 if exact["verdict"] != filters.PASS:
                     rejected = exact["verdict"] == filters.REJECT
                     counts["rejected_after_synthesis" if rejected

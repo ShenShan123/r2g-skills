@@ -171,11 +171,15 @@ retry after a fix).
 cell count, hard-macro instances, testbench presence. Every script takes the
 same flags (`--min-rtl-loc/--max-rtl-loc`, `--min-cells/--max-cells`,
 `--macros any|none|required` + `--min-macros/--max-macros`,
+`--min-macro-types N`, `--macro-layout any|gds`,
 `--testbench any|required|absent`), and each criterion is decided at the
 cheapest stage that can decide it: in the search query, on a repository's
 file listing (no clone), on the source (no synthesis), and only then on the
 netlist. Candidates are synthesized best-fit first and `--target-accepted N`
-stops the round once N designs passed. A filtered design is NOT a failure: it
+stops the synthesis round once N designs passed. For verified dataset targets
+use the agent's optional collection settings on start_job or start_batch.
+Testbench evidence is static and scoped to the chosen top. A missing filename
+hint only lowers the search rank. An incomplete scan cannot establish absence. A filtered design is NOT a failure: it
 goes to `<out_root>/_filtered/filtered.csv`, never to `index.csv`.
 `--macros required` changes the SEARCH, not just the screening: the repository
 query asks for the platform's macro family by name (`fakeram45`, `sky130_sram`;

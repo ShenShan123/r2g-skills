@@ -120,8 +120,40 @@ class JobStore:
                 c.execute("INSERT INTO designs VALUES (?,?,?,?,?,?,?)",
                           (jid, d["name"], d.get("project", ""), "queued", PENDING,
                            json.dumps(d.get("detail", {})), now))
-        self.event(jid, None, "job", "created", "任务已创建：%d 个设计" % len(designs))
+        msg = ("采集目标 %d，最多尝试 %d 个设计" % (spec["collection"]["target"], spec["collection"]["max_attempts"])
+               if spec.get("collection") else "任务已创建：%d 个设计" % len(designs))
+        self.event(jid, None, "job", "created", msg)
         return jid
+
+    def acquisition_history(self, spec):
+        """Bounded, local delivery feedback. Never mix platforms, outputs or overrides."""
+        with self._conn() as c:
+            rows = c.execute("""
+                SELECT d.status,d.detail,json_extract(j.spec,'$.params') AS params
+                FROM designs d JOIN jobs j ON j.id=d.job_id
+                WHERE json_extract(j.spec,'$.platform')=? AND json_extract(j.spec,'$.output')=?
+                AND j.status IN ('done','failed') AND json_extract(d.detail,'$.acquisition_key') IS NOT NULL
+                ORDER BY d.updated DESC LIMIT 1000""", (spec["platform"], spec["output"])).fetchall()
+        return [_row(r) for r in rows if json.loads(r["params"] or "{}") == spec.get("params", {})]
+
+    def admit(self, jid, spec, rows):
+        """Append a collection wave and advance its cursor in the same transaction."""
+        now = time.time()
+        revision = spec["collection"]["revision"]
+        with self._conn(write=True) as c:
+            spec["collection"]["revision"] += 1
+            changed = c.execute("""
+                UPDATE jobs SET spec=?,updated=? WHERE id=? AND status='running'
+                AND json_extract(spec,'$.collection.revision')=?
+                AND NOT EXISTS(SELECT 1 FROM deletions WHERE kind='job' AND target=?)
+                AND NOT EXISTS(SELECT 1 FROM job_cancellations WHERE job_id=?)""",
+                (json.dumps(spec), now, jid, revision, jid, jid))
+            if not changed.rowcount:
+                return False
+            for d in rows:
+                c.execute("INSERT INTO designs VALUES (?,?,?,?,?,?,?)",
+                          (jid, d["name"], d["project"], "queued", PENDING, json.dumps(d["detail"]), now))
+        return True
 
     def deletion(self, kind: str, target: str) -> dict | None:
         with self._conn() as c:
@@ -283,6 +315,8 @@ class JobStore:
             merged = json.loads(row["detail"]) if row and row["detail"] else {}
             if detail:
                 merged.update(detail)
+            if status in (PASSED, FAILED) and merged.get("slot_started"):
+                merged["elapsed_seconds"] = round(time.time() - merged["slot_started"], 3)
             c.execute("""UPDATE designs SET stage=COALESCE(?, stage), status=COALESCE(?, status),
                          detail=?, project=COALESCE(?, project), updated=? WHERE job_id=? AND name=?""",
                       (stage, status, json.dumps(merged), project, time.time(), jid, name))

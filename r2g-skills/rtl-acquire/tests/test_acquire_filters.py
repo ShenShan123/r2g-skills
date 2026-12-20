@@ -184,8 +184,8 @@ def test_macro_rules_are_sound_where_they_can_be():
     assert F.presynth_decision(need, {"rtl_loc": 300, "macro_refs": ["fakeram45_64x32"]})["action"] == "run"
     forbid = SPEC({"macros": "none"})
     has = {"rtl_loc": 300, "macro_refs": ["fakeram45_64x32"]}
-    assert F.presynth_decision(forbid, has)["basis"] == "predicted"
-    # ...a prediction, so --filter-verify-predicted lets the netlist decide instead
+    assert F.presynth_decision(forbid, has)["action"] == "run"
+    # A dead macro may be removed even when the flag is off.
     assert F.presynth_decision(forbid, has, verify_predicted=True)["action"] == "run"
     # macros not checked at all (no catalog) is unknown; synthesis settles it
     assert F.presynth_decision(forbid, {"rtl_loc": 300, "macro_refs": None})["action"] == "run"
@@ -251,7 +251,7 @@ def test_prescreen_rejects_only_on_a_sound_basis():
     # 200 lines is plausible from the byte count, so it is NOT rejected from a listing
     assert F.prescreen_repo(SPEC({"min_rtl_loc": 200}), tree)["verdict"] == F.UNKNOWN
     no_tb = F.summarize_tree([e for e in TREE if "tb" not in e[0]])
-    assert F.prescreen_repo(SPEC({"testbench": "required"}), no_tb)["verdict"] == F.REJECT
+    assert F.prescreen_repo(SPEC({"testbench": "required"}), no_tb)["verdict"] == F.UNKNOWN
     assert F.prescreen_repo(SPEC({"testbench": "required"}), tree)["verdict"] == F.UNKNOWN
     # macros are never decided from file names
     assert F.prescreen_repo(SPEC({"macros": "none"}), tree)["verdict"] == F.UNKNOWN
@@ -536,8 +536,8 @@ def test_testbench_filter_is_exact_before_synthesis(corpus):
 def test_target_stops_the_round_after_the_fewest_synthesis_runs(corpus):
     r = corpus("--macros", "none", "--target-accepted", "1")
     assert len(r["runs"]) == 1 and r["summary"]["accepted"] == 1
-    assert r["summary"]["not_run_target_reached"] == 1
-    assert r["ledger"]["d_ram"]["basis"] == "predicted"         # known macro user: not synthesized
+    assert r["summary"]["not_run_target_reached"] == 2
+    assert "d_ram" not in r["ledger"]  # deferred, not wrongly rejected
 
 
 def test_verify_predicted_lets_the_netlist_decide(corpus):
@@ -753,3 +753,94 @@ def test_only_a_real_private_checkout_is_a_testbench_scan_root(tmp_path):
     (pub / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
     pub.chmod(0o1777)
     assert F.enclosing_checkout(pub / "d" / "x.v") is None
+
+
+def test_filename_only_hints_must_not_decide_either_mode(tmp_path):
+    tree = F.summarize_tree([("uart.v", 200), ("Makefile", 150), ("runner.py", 200)])
+    for mode in ("absent", "required"):
+        assert F.prescreen_repo(SPEC({"testbench": mode}), tree)["verdict"] == F.UNKNOWN
+    (tmp_path / "Makefile").write_text("TOPLEVEL=uart\n")
+    assert not F.TestbenchIndex(tmp_path).for_top("uart")["has_testbench"]
+    (tmp_path / "Makefile").write_text("COCOTB_TOPLEVEL=uart\ninclude $(shell cocotb-config --makefiles)/Makefile.sim\n")
+    assert F.TestbenchIndex(tmp_path).for_top("uart")["kind"] == "cocotb"
+
+
+def test_wrapper_name_prefix_and_oversized_tb(tmp_path):
+    f = tmp_path / "ram.sv"
+    f.write_text('module wrapper(input logic a); ram dut(); if (0) $error("no macro"); endmodule')
+    assert not F.TestbenchIndex(tmp_path).for_top("ram")["has_testbench"]
+    f.write_text('module driver; ram_ctrl dut(); initial $finish; endmodule')
+    index = F.TestbenchIndex(tmp_path)
+    assert not index.for_top("ram")["has_testbench"]
+    assert index.for_top("ram_ctrl")["has_testbench"]
+    assert F.TestbenchIndex(tmp_path, max_bytes=10).for_top("ram_ctrl")["has_testbench"] is None
+
+
+def test_macro_evidence_is_exact_and_follows_synthesized_top(tmp_path):
+    spec = SPEC(dict(macro_layout="gds", min_macro_types=2))
+    assert spec.macros == "required"
+    assert F.post_synth_verdict(spec, 4, 3)["verdict"] == F.UNKNOWN
+    assert F.post_synth_verdict(spec, 4, 3, masters={"a": 3}, physical=["a"])["verdict"] == F.REJECT
+    for physical, verdict in [(["a"], F.REJECT), (["a", "b"], F.PASS)]:
+        assert F.post_synth_verdict(spec, 4, 3, masters={"a": 1, "b": 2}, physical=physical)["verdict"] == verdict
+    with pytest.raises(ValueError):
+        SPEC(dict(macros="none", macro_layout="gds"))
+    with pytest.raises(ValueError):
+        SPEC(dict(max_macros=1, min_macro_types=2))
+    p = tmp_path / "netlist.v"
+    p.write_text("module other(); endmodule")
+    with pytest.raises(ValueError):
+        F.netlist_census(p, "missing", [])
+
+
+def test_changed_source_at_same_path_invalidates_filter_ledger(corpus):
+    result = corpus("--min-cells", "10")
+    p = Path(result["ledger"]["d_cnt"]["source_path"])
+    p.write_text(p.read_text() + "\n// changed\n")
+    rerun = corpus("--min-cells", "20")
+    assert rerun["runs"] == ["d_cnt"]
+
+
+def test_in_place_rtl_update_invalidates_cached_rejection(corpus, tmp_path):
+    corpus("--min-cells", "10")
+    path = tmp_path / "src/rtl/cnt.v"
+    path.write_text(path.read_text().replace("reg q;", "reg q;\n wire update;"))
+    again = corpus("--min-cells", "10")
+    assert again["runs"] == ["d_cnt"] and again["summary"]["skipped_cached"] == 1
+    assert again["ledger"]["d_cnt"]["rtl_loc"] == "5"
+
+
+def test_changed_manifest_evidence_remeasured_on_actual_files(tmp_path):
+    from execute import expand_candidates as E
+    f = tmp_path / "rtl" / "timer.v"
+    f.parent.mkdir()
+    f.write_text("module timer(input clk);\nendmodule\n")
+    args = {"rtl_loc": "10000", "has_testbench": "yes"}
+    m = E.candidate_metrics(args, [f], "timer", {}, {}, need_testbench=True)
+    assert m["rtl_loc"] == 2 and m["has_testbench"] is False
+
+
+def test_macro_type_priority_and_cell_ties():
+    spec = SPEC({"min_macro_types": 2, "macro_layout": "gds", "min_cells": 100})
+    best = dict(macro_refs=["sram", "rom"], macro_layouts=["sram", "rom"], rtl_loc=60)
+    assert F.priority(spec, best) < F.priority(spec, dict(best, rtl_loc=70))
+    assert F.priority(spec, best) < F.priority(spec, dict(best, macro_layouts=["sram"]))
+    assert F.priority(spec, best) < F.priority(spec, dict(best, macro_refs=["rom"]))
+
+
+def test_a_filename_hint_or_unknown_size_cannot_rule_out_a_design():
+    spec = SPEC({"min_rtl_loc": 20})
+    for tree in [[("self_test.v", 501)], [("a.v", None)], [("a.v", 1), ("tb/src.v", 700)]]:
+        assert F.prescreen_repo(spec, F.summarize_tree(tree))["verdict"] == F.UNKNOWN
+
+
+def test_no_macro_catalog_means_exactly_zero_hard_macros():
+    # the binder binds nothing without a catalog, so both macro modes are decided soundly
+    metrics = {"rtl_loc": 300, "macro_refs": None, "closure_complete": True}
+    none = F.static_verdict(SPEC({"macros": "none"}), metrics)["reasons"]
+    need = F.static_verdict(SPEC({"macros": "required"}), metrics)["reasons"]
+    assert [(r["verdict"], r["basis"]) for r in none if r["criterion"] == "macros"] == [(F.PASS, "sound")]
+    assert [(r["verdict"], r["basis"]) for r in need if r["criterion"] == "macros"] == [(F.REJECT, "sound")]
+    assert F.presynth_decision(SPEC({"macros": "required"}), metrics)["action"] != "run"
+    # ...and after synthesis the census of an unbound netlist is 0, not unknown
+    assert F.post_synth_verdict(SPEC({"macros": "none"}), 500, 0, masters={})["verdict"] == F.PASS

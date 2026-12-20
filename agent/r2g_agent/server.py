@@ -269,12 +269,13 @@ async def create_job(req: Request):
     for k in ("platform", "output", "title"):
         if body.get(k) is not None and not isinstance(body[k], str):
             raise HTTPException(400, "%s must be a string" % k)
-    for k in ("params", "filters"):
+    for k in ("params", "filters", "collection"):
         if body.get(k) is not None and not isinstance(body[k], dict):
             raise HTTPException(400, "%s must be an object" % k)
-    r = tools.start_job(body.get("designs") or [], platform=body.get("platform") or "nangate45",
+    r = await run_in_threadpool(tools.start_job, body.get("designs", []), platform=body.get("platform") or "nangate45",
                         output=body.get("output") or "graph", title=(body.get("title") or "")[:200],
-                        params=body.get("params") or None, filters=body.get("filters") or None)
+                        params=body.get("params") or None, filters=body.get("filters") or None,
+                        **({"collection": body["collection"]} if body.get("collection") is not None else {}))
     if "error" in r:
         raise HTTPException(400, r["error"])
     return r
@@ -360,7 +361,7 @@ async def rtl_find(req: Request):
                                         max(1, min(count, 30)), 5, filters, platform)
     except Exception as e:                                      # noqa: BLE001
         raise HTTPException(502, str(e)[:600])
-    return {"repos": repos, "filters": filters or {},
+    return {"repos": repos, "catalog": rtl_search.catalog_info(platform), "filters": filters or {},
             "skipped_without_download": sum(1 for r in repos if r["skip"]),
             "screened": sum(1 for r in repos if r["screen"] in ("pass", "reject", "unknown"))}
 

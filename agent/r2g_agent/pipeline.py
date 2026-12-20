@@ -33,6 +33,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from . import collection as acquisition
 from . import backend, diagnosis, frontend, housekeeping, knowledge, platforms, profile
 from . import project as proj
 from .jobs import CANCELLED, CANCELLING, FAILED, PASSED, RUNNING, JobStore
@@ -69,9 +70,15 @@ def filter_reason_text(reason: dict, measured: dict, fspec) -> str:
     if c == "cells":
         return "单元数未能统计" if unknown else "综合后 %d 个单元，要求 %s" % (
             measured.get("cells"), _want(fspec.min_cells, fspec.max_cells))
+    if c == "macro_types":
+        return "硬宏种类未能统计" if unknown else "硬宏种类不足，要求至少 %d 种" % fspec.min_macro_types
+    if c == "macro_layout":
+        return "无法确认硬宏版图" if unknown else "存在不带 GDS 版图的硬宏"
     if c == "macros":
         if unknown:
             return "硬宏数量未能统计"
+        if measured.get("macro_count") is None:
+            return "该顶层未引用平台硬宏"
         want = "不含硬宏" if fspec.macros == "none" else _want(fspec.min_macros, fspec.max_macros) + " 个"
         return "综合后 %d 个硬宏，要求 %s" % (measured.get("macro_count"), want)
     return "%s：%s" % (c, reason.get("detail", ""))
@@ -241,6 +248,10 @@ def signoff_verdict(project: Path) -> dict:
     return v
 
 
+class DesignBudgetExpired(Exception):
+    pass
+
+
 class Pipeline:
     """Runs designs of a job on a thread pool; one subprocess tree per stage."""
 
@@ -272,7 +283,7 @@ class Pipeline:
     # -- public -------------------------------------------------------------
     def submit(self, sources: list[dict], platform: str = "nangate45", title: str = "",
                output: str = "graph", params: dict | None = None, session_id: str | None = None,
-               retry_of: str | None = None, filters: dict | None = None) -> str:
+               retry_of: str | None = None, filters: dict | None = None, collection: dict | None = None) -> str:
         """sources: [{"name":..., "path":..., "top": optional}]"""
         if output not in OUTPUTS:
             raise ValueError("output must be one of %s" % ", ".join(OUTPUTS))
@@ -295,6 +306,15 @@ class Pipeline:
             spec['session_id'] = session_id
         if retry_of:
             spec['retry_of'] = retry_of
+        if collection is not None:
+            cfg = acquisition.validate(collection)
+            if not sources and not cfg["repositories"]:
+                raise ValueError("no collection candidates")
+            spec.update(collection=cfg, sources=[])
+            acquisition.extend(spec, sources, self.store)
+            # Keep unattempted entries in the reserve, outside the design table.
+            designs = []
+            title = title or "采集目标 %d · %s · %s" % (cfg["target"], platform, output)
         jid = self.store.create_job(title or "%d 个设计 · %s · %s" % (len(designs), platform, output),
                                     spec, designs)
         ws = r2g_home() / "workspace" / jid
@@ -354,11 +374,52 @@ class Pipeline:
                 raise
 
     # -- internals ------------------------------------------------------------
+    def _replenish(self, jid):
+        """Fill only vacant delivery slots. No DB transaction spans a download."""
+        j = self.store.job(jid)
+        if not j or j["status"] != RUNNING or self._shutting_down:
+            return
+        spec = j["spec"]
+        state = acquisition.state(j)
+        room = min(self.workers - state["active"], state["target"] - state["passed"] - state["active"],
+                   state["max_attempts"] - state["attempts"])
+        if room <= 0 or state["stop"]:
+            return
+        cfg = spec["collection"]
+        if not state["reserve"]:
+            if state["active"]:
+                return
+            try:
+                acquisition.reserve_repo(spec, self.store)
+            except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError) as exc:
+                self.store.event(jid, None, "job", "warn", "候补仓库读取失败，已跳过", {"error": type(exc).__name__})
+        start = state["attempts"]
+        ws = r2g_home() / "workspace" / jid
+        wave = []
+        for item in spec["sources"][start:start + room]:
+            name = item["name"]
+            detail = dict(source=item["path"], top=item["top"], requested_top=item["top"], owner=OWNER,
+                          acquisition_key=item["key"], acquisition_group=item["group"],
+                          cost_estimate=item["estimate"], minutes_per_design=cfg.get("minutes_per_design"))
+            wave.append(dict(name=name, detail=detail, project=str(ws / ("%s__%s" % (name, jid)))))
+        if self._shutting_down or not self.store.admit(jid, spec, wave):
+            return
+        for d in wave:
+            self.pool.submit(self._run_design, jid, d["name"], Path(d["detail"]["source"]),
+                             d["detail"]["top"], Path(d["project"]), spec["platform"], spec["output"])
+        self.store.event(jid, None, "job", "info", "按交付目标新增 %d 个候选" % len(wave),
+                         {"attempts": start + len(wave), "fetched": cfg["fetched"], "target": state["target"]})
+
     def _watch_job(self, jid: str) -> None:
+        collect = None
         # never let one transient error (a busy database on a loaded machine)
         # end the watcher: a dead watcher leaves a finished job "running" forever
-        while True:
+        while not self._shutting_down:
             try:
+                if collect is None:
+                    collect = bool((self.store.job(jid) or {}).get("spec", {}).get("collection"))
+                if collect:
+                    self._replenish(jid)
                 if self.finalize_if_done(jid):
                     return
             except Exception:                                   # noqa: BLE001
@@ -372,6 +433,9 @@ class Pipeline:
             return True
         sts = [d["status"] for d in j["designs"]]
         if not all(s in (PASSED, FAILED, CANCELLED) for s in sts):
+            return False
+        collection = acquisition.state(j) if j["spec"].get("collection") else None
+        if collection and not collection["stop"]:
             return False
         # the web server's watcher and a terminal `r2g status` can both get here;
         # only the one that claims the job packages it and writes "任务结束"
@@ -389,6 +453,8 @@ class Pipeline:
         status = CANCELLED if self.store.cancel_requested(jid) else (
             "done" if n_ok or clean_no_match else FAILED)
         result = {"passed": n_ok, "total": len(sts), "failed": n_failed, "filtered": n_filtered}
+        if collection:
+            result["collection"] = collection
         if clean_no_match:
             result["no_match"] = True
         # a signoff-only job builds no dataset: packaging it failed on the missing
@@ -402,6 +468,8 @@ class Pipeline:
         # Cancellation may arrive during packaging, after the initial read.
         if self.store.cancel_requested(jid):
             status = CANCELLED
+            if collection:
+                collection["stop"] = "cancelled"
         self.store.set_job(jid, status, result)
         self.store.event(jid, None, "job", "done",
                          "任务结束：%d/%d 个设计通过并产出数据集" % (n_ok, len(sts))
@@ -436,7 +504,9 @@ class Pipeline:
                     self.finalize_if_done(jid)
                 continue
             if not act:
-                self.finalize_if_done(jid)
+                if not self.finalize_if_done(jid) and resume and full["spec"].get("collection"):
+                    self.store.claim_job(jid, ("pending",), RUNNING)
+                    threading.Thread(target=self._watch_job, args=(jid,), daemon=True).start()
                 touched.append(jid)
                 continue
             if not resume:
@@ -487,7 +557,7 @@ class Pipeline:
                 self.pool.submit(self._run_design, jid, d["name"], Path(det["source"]), top,
                                  Path(d["project"]), spec.get("platform", "nangate45"), spec.get("output", "graph"))
                 n += 1
-            if n:
+            if n or spec.get("collection"):
                 self.store.event(jid, None, "job", "info", "服务重启后恢复了 %d 个未完成的设计" % n)
                 threading.Thread(target=self._watch_job, args=(jid,), daemon=True).start()
             else:
@@ -501,6 +571,12 @@ class Pipeline:
     def _sh(self, jid: str, name: str, stage: str, cmd: list[str], project: Path,
             env: dict | None = None, timeout: int | None = None) -> int:
         self._check_cancel(jid)
+        detail = (self.store.design(jid, name) or {}).get("detail", {})
+        budget_end = None
+        if detail.get("minutes_per_design") and detail.get("slot_started"):
+            budget_end = detail["slot_started"] + detail["minutes_per_design"] * 60
+            if time.time() >= budget_end:
+                raise DesignBudgetExpired()
         logdir = project / "agent_logs"
         logdir.mkdir(parents=True, exist_ok=True)
         e = dict(os.environ)
@@ -549,6 +625,10 @@ class Pipeline:
                 while True:
                     self._check_cancel_while_running(jid)
                     remaining = deadline - time.monotonic()
+                    if budget_end is not None:
+                        remaining = min(remaining, budget_end - time.time())
+                        if time.time() >= budget_end:
+                            raise DesignBudgetExpired()
                     if remaining <= 0:
                         rc = 124
                         break
@@ -662,6 +742,13 @@ class Pipeline:
                 safe_cleanup = True
                 try:
                     stop()
+                    detail = self.store.design(jid, name)["detail"]
+                    if detail.get("acquisition_key"):
+                        started = detail.get("slot_started") or time.time()
+                        self.store.set_design(jid, name, detail={"slot_started": started})
+                        if acquisition.fingerprint(src, top) != detail["acquisition_key"]:
+                            self._fail(jid, name, "prepare", "候选源码已变更，跳过本次尝试")
+                            return
                     self._run_design_inner(jid, name, src, top, pdir, platform, output)
                     stop()
                     if not self.keep_intermediate and self.store.design(jid, name)["status"] == PASSED:
@@ -680,6 +767,14 @@ class Pipeline:
                                          "已清理 ORFS 目录中的重复中间文件 %.1f MB" % (freed / 1e6))
         except ShuttingDown:
             return
+        except DesignBudgetExpired:
+            if self.store.cancel_requested(jid):
+                self.store.set_design(jid, name, status=CANCELLED)
+            else:
+                stage = self.store.design(jid, name)["stage"]
+                self.store.set_design(jid, name, status=FAILED, detail={
+                    "budget_expired": True, "failed_stage": stage, "reason": "单个设计运行时间达到上限"})
+                self.store.event(jid, name, stage, "fail", "单个设计运行时间达到上限")
         except Cancelled:
             self.store.set_design(jid, name, status=CANCELLED)
             self.store.event(jid, name, "job", "cancel", "已取消")
@@ -726,10 +821,15 @@ class Pipeline:
         if fspec is not None:
             from . import rtl_search
             F = rtl_search.filters_mod()
-            acq = rtl_search.source_metrics(src, meta["files"], meta["top"], platform)
+            acq = rtl_search.source_metrics(src, meta.get("filter_files") or meta["files"], meta["top"], platform)
             self.store.set_design(jid, name, detail={"acquisition": acq})
-            source = [r for r in F.static_verdict(fspec, acq)["reasons"]
+            reasons = F.static_verdict(fspec, acq)["reasons"]
+            source = [r for r in reasons
                       if r["criterion"] in ("rtl_loc", "testbench") and r["verdict"] != F.PASS]
+            for reason in reasons:
+                if (reason["criterion"] == "macros" and reason["verdict"] == F.REJECT
+                        and not meta.get("macros")):
+                    source.append(reason)
             if source:
                 self._filtered_out(jid, name, "prepare", source, acq, fspec)
                 return
@@ -823,15 +923,20 @@ class Pipeline:
         # wanted range stops here, before place-and-route -- by far the most
         # expensive part of the flow.
         if fspec is not None and (fspec.cells_active or fspec.macros_active):
+            catalog = rtl_search.macro_catalog(platform)
+            physical = [k for k, v in catalog.items() if v.get("gds")]
             try:
-                census = F.netlist_census(run / "results" / "1_2_yosys.v", meta["top"],
-                                          rtl_search.macro_catalog(platform))
+                census = F.netlist_census(run / "results" / "1_2_yosys.v", meta["top"], catalog)
+                # with no catalog nothing was bound: the census reads 0 and {} soundly
                 macro_count = census["macro_count"]
+                masters = census["macros"]
             except (OSError, ValueError):
-                macro_count = None
-            acq = {**acq, "cells": sizing["cells"], "macro_count": macro_count}
+                macro_count = masters = None
+            acq = {**acq, "cells": sizing["cells"], "macro_count": macro_count, "masters": masters,
+                   "physical": physical}
             self.store.set_design(jid, name, detail={"acquisition": acq})
-            exact = [r for r in F.post_synth_verdict(fspec, sizing["cells"], macro_count)["reasons"]
+            exact = [r for r in F.post_synth_verdict(fspec, sizing["cells"], macro_count,
+                                                 masters=masters, physical=physical)["reasons"]
                      if r["verdict"] != F.PASS]
             if exact:
                 self._filtered_out(jid, name, "size", exact, acq, fspec)
@@ -1072,7 +1177,7 @@ class Pipeline:
         try:
             rc = self._sh(jid, name, "ingest", ["python3", str(ing), str(pdir), "--db",
                                                 knowledge.env()["R2G_KNOWLEDGE_DB"]], pdir, timeout=600)
-        except (Cancelled, ShuttingDown):
+        except (Cancelled, ShuttingDown, DesignBudgetExpired):
             raise
         except Exception as e:                                    # noqa: BLE001
             rc, err = -1, str(e)

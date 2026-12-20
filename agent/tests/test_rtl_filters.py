@@ -314,3 +314,11 @@ def test_retry_does_not_rerun_filtered_designs_by_default(tmp_path, monkeypatch,
     r = tools.retry_designs(jid)
     assert r["designs"] == ["broken"]
     assert seen["filters"] == {"min_cells": 1000}            # the retry keeps the job's filters
+
+
+def test_missing_requested_macro_skips_synthesis(tmp_path, monkeypatch, repo):
+    d, _, ran = _gate_run(tmp_path, monkeypatch, repo / "core", "cpu",
+                          {"macros": "required"}, 500, NETLIST % ("cpu", ""))
+    assert not ran
+    assert d["detail"]["filtered"]["stage"] == "prepare"
+    assert d["detail"]["filtered"]["reasons"][0]["criterion"] == "macros"

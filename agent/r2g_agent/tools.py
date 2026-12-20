@@ -19,6 +19,7 @@ import time
 from contextvars import ContextVar
 from pathlib import Path
 
+from .collection import SCHEMA as COLLECTION_SCHEMA
 from . import diagnosis, knowledge, platforms
 from . import project as project_mod
 from .jobs import JobStore
@@ -117,10 +118,13 @@ _FILTERS_SCHEMA = {
                    "min_cells/max_cells: post-synthesis cells. "
                    "macros: 'none' | 'required' (hard-macro instances in the synthesized netlist), "
                    "with min_macros/max_macros for a count range. "
+                   "min_macro_types counts distinct masters, macro_layout=gds requires a physical file for each. "
                    "testbench: 'required' | 'absent' (a testbench that drives the design).",
     "properties": {"min_rtl_loc": {"type": "integer"}, "max_rtl_loc": {"type": "integer"},
                    "min_cells": {"type": "integer"}, "max_cells": {"type": "integer"},
                    "macros": {"type": "string", "enum": ["any", "none", "required"]},
+                   "min_macro_types": {"type": "integer", "minimum": 1},
+                   "macro_layout": {"type": "string", "enum": ["any", "gds"]},
                    "min_macros": {"type": "integer"}, "max_macros": {"type": "integer"},
                    "testbench": {"type": "string", "enum": ["any", "required", "absent"]}}}
 
@@ -153,6 +157,7 @@ def list_examples() -> dict:
                                       "layout, congestion/IR-drop label maps from the routed one); 'signoff' = "
                                       "stop once DRC and LVS are clean, no dataset. Ask the user if "
                                       "they did not say which."},
+            "collection": COLLECTION_SCHEMA,
             "filters": {**_FILTERS_SCHEMA, "description": "optional: only designs matching these run to the end. "
                         "RTL lines and testbench are checked before synthesis, cells and hard-macro "
                         "instances right after it; a non-matching design stops there, before "
@@ -160,7 +165,7 @@ def list_examples() -> dict:
                         + _FILTERS_SCHEMA["description"]},
             "title": {"type": "string"}, "params": {"type": "object", "description": "flow parameters overriding r2g's measured defaults (omit to use the defaults; call flow_params first). Keys: period_ns, period_tiers, utilization, area_allowance, pdn_floor_um, die_side_um, io_pct, setup_uncertainty_pct, hold_uncertainty_ns, place_density_lb_addon"}}, ["designs"]))
 def start_job(designs: list, platform: str = "nangate45", output: str = "graph", title: str = "",
-              params: dict | None = None, filters: dict | None = None) -> dict:
+              params: dict | None = None, filters: dict | None = None, collection: dict | None = None) -> dict:
     try:
         from . import rtl_search
         rtl_search.filter_spec(filters)
@@ -206,7 +211,7 @@ def start_job(designs: list, platform: str = "nangate45", output: str = "graph",
             sources.append({"name": d.get("name") or p.stem, "path": str(p.resolve()), "top": top})
         else:
             return {"error": "each design needs 'example' or 'path'"}
-    if not sources:
+    if not sources and not (isinstance(collection, dict) and collection.get("repositories")):
         return {"error": "no designs given"}
     if not replay_map():
         try:
@@ -233,9 +238,12 @@ def start_job(designs: list, platform: str = "nangate45", output: str = "graph",
                 "note": "running in background; use job_status to follow progress"}
     try:
         jid = RT.pipeline.submit(sources, platform=platform, title=title, output=output, params=params,
-                                 session_id=CURRENT_SESSION.get(), filters=filters)
+                                 session_id=CURRENT_SESSION.get(), filters=filters,
+                                 **({"collection": collection} if collection is not None else {}))
     except ValueError as e:
         return {"error": str(e)}
+    if collection is not None:
+        return {"job_id": jid, "target": collection["target"], "max_attempts": collection["max_attempts"]}
     return {"job_id": jid, "designs": [s["name"] for s in sources],
             "note": "running in background; use job_status to follow progress"}
 
@@ -277,12 +285,13 @@ def scan_batch(path: str) -> dict:
       _obj({"path": {"type": "string"}, "output": {"type": "string", "enum": ["graph", "image"]},
             "platform": {"type": "string", "enum": replay_platforms()}, "title": {"type": "string"},
             "params": {"type": "object", "description": "flow parameters overriding r2g's measured defaults (omit to use the defaults; call flow_params first). Keys: period_ns, period_tiers, utilization, area_allowance, pdn_floor_um, die_side_um, io_pct, setup_uncertainty_pct, hold_uncertainty_ns, place_density_lb_addon"},
+            "collection": COLLECTION_SCHEMA,
             "filters": {**_FILTERS_SCHEMA, "description": "optional: only designs matching these run to the end; "
                         "the others stop before synthesis (RTL lines, testbench) or right after it (cells, "
                         "hard macros) and are reported as filtered. " + _FILTERS_SCHEMA["description"]}},
            ["path", "output"]))
 def start_batch(path: str, output: str = "graph", platform: str = "nangate45", title: str = "",
-                params: dict | None = None, filters: dict | None = None) -> dict:
+                params: dict | None = None, filters: dict | None = None, collection: dict | None = None) -> dict:
     from . import batch
     try:
         r = batch.scan(Path(path))
@@ -298,9 +307,13 @@ def start_batch(path: str, output: str = "graph", platform: str = "nangate45", t
     try:
         jid = RT.pipeline.submit(src, platform=platform, output=output, params=params,
                                  session_id=CURRENT_SESSION.get(), filters=filters,
+                                 **({"collection": collection} if collection is not None else {}),
                                  title=title or "批量 · %s · %d 个设计" % (Path(r["root"]).name, len(src)))
     except ValueError as e:
         return {"error": str(e)}
+    if collection is not None:
+        return {"job_id": jid, "candidates": len(src), "skipped": r["skipped"],
+                "target": collection["target"], "max_attempts": collection["max_attempts"]}
     return {"job_id": jid, "submitted": len(src), "skipped": r["skipped"],
             "skipped_designs": [{"name": d["name"], "problem": d["problem"]} for d in r["designs"] if d["problem"]][:30],
             "note": "queued in background; use job_status for counts"}
@@ -319,8 +332,12 @@ def job_status(job_id: str) -> dict:
                 "designs": [{"name": d["name"], "status": "running", "stage": STAGE_LABEL.get("prepare", "prepare"),
                              "sizing": None, "signoff": None, "failed_stage": None, "reason": None}
                             for d in j["designs"]]}
+    progress = {}
+    if j.get("spec", {}).get("collection"):
+        from .collection import state
+        progress["collection"] = (j.get("result") or {}).get("collection") or state(j)
     if len(j["designs"]) > 30:
-        return _batch_summary(j)
+        return {**_batch_summary(j), **progress}
     designs = []
     for d in j["designs"]:
         det = d.get("detail") or {}
@@ -331,7 +348,7 @@ def job_status(job_id: str) -> dict:
                         "signoff": det.get("signoff"), "failed_stage": det.get("failed_stage"),
                         "reason": det.get("reason")})
     return {"job_id": job_id, "status": j["status"], "title": j["title"], "result": j.get("result"),
-            "designs": designs}
+            "designs": designs, **progress}
 
 
 ACTIVE_JOB = ("running", "pending", "cancelling", "finalizing")        # jobs.JobStore._job_filter

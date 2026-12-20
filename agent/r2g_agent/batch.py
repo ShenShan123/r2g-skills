@@ -61,7 +61,7 @@ def inspect(path) -> dict:
     if not project.probe_hdl(p):
         raise ValueError("没有找到 .v / .sv 文件：%s" % p)
     files = project.find_hdl(p)
-    tops, defined = project.module_candidates(files)
+    tops, defined = project.module_candidates(files, skip_drivers=True)
     c = _candidate(p, p.name if p.is_dir() else p.stem)
     c.update(candidates=tops, modules=len(defined),
              file_names=[str(f.relative_to(p)) if p.is_dir() else f.name for f in files][:50])

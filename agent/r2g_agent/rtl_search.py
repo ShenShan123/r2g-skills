@@ -2,7 +2,7 @@
 
 search()   rtl-acquire's discover_repo_manifest_candidates.py (GitHub search with
            its quality scoring) -> candidate repositories.
-fetch()    shallow clone into R2G_HOME/rtl_sources, then one candidate design per
+fetch()    shallow clone into R2G_HOME/rtl_sources, then one candidate per top in each
            directory holding HDL: its uninstantiated modules (top candidates)
            and the modules it instantiates but does not define. A directory
            with none missing is self-contained and can be submitted as a job
@@ -28,6 +28,7 @@ fetch()    every design gets its exact RTL lines, whether a testbench drives
 from __future__ import annotations
 
 import csv
+import json
 import os
 import re
 import shutil
@@ -128,7 +129,7 @@ def search(keyword: str, count: int = 10, min_stars: int = 5, filters: dict | No
     With macros=required the search also asks for repositories that NAME the
     platform's hard-macro family (`macro_evidence`), and lists those first."""
     spec = filter_spec(filters)
-    out = r2g_home() / "search" / time.strftime("%m%d%H%M%S")
+    out = r2g_home() / "search" / str(time.time_ns())
     out.mkdir(parents=True, exist_ok=True)
     script = skills_dir() / "rtl-acquire" / "scripts" / "acquire" / "discover_repo_manifest_candidates.py"
     r = subprocess.run(["python3", str(script), "--keyword", keyword, "--backend", "github",
@@ -203,19 +204,59 @@ def strip_verification(text: str) -> str:
     return "".join(out)
 
 
-def _modules(files: list[Path]) -> tuple[list[str], set[str]]:
-    defined, used = [], set()
+def _hierarchy(files: list[Path]) -> dict[str, set[str]]:
+    graph = {}
     for f in files:
         if f.suffix.lower() in (".vh", ".svh"):
             continue
         t = project._strip_comments(f.read_text(errors="replace"))
         t = project._strip_param_overrides(strip_verification(t))
-        defined += project._MODULE_RE.findall(t)
-        for body in re.split(r"\bmodule\b", t)[1:]:
-            for typ, _inst in project._INST_RE.findall(body.split("endmodule")[0]):
+        modules = project._MODULE_RE.finditer(t)
+        for m in modules:
+            children = graph.setdefault(m.group(1), set())
+            end = t.find("endmodule", m.end())
+            body = t[m.end():end if end >= 0 else len(t)]
+            # Includes inline statements, conditional generates and instance arrays.
+            body = re.sub(r'"(?:\\.|[^"\\])*"', '""', body)
+            for typ, _inst in project._INST_RE.findall(body.replace(";", ";\n")):
                 if typ not in project._KEYWORDS and not typ.startswith("end"):
-                    used.add(typ)
-    return defined, used
+                    children.add(typ)
+            for typ in re.findall(r"(?:\)|\bbegin(?:\s*:\s*[\w$]+)?|\belse|\bgenerate)\s*(?<![\w$])"
+                                  r"([A-Za-z_][\w$]*)\s+[A-Za-z_][\w$]*\s*(?:\[[^;\]]+\]\s*)?\(", body):
+                if typ not in project._KEYWORDS and not typ.startswith("end"):
+                    children.add(typ)
+    return graph
+
+
+def _modules(files: list[Path]) -> tuple[list[str], set[str]]:
+    graph = _hierarchy(files)
+    return list(graph), set().union(*graph.values())
+
+
+def _reachable(graph: dict[str, set[str]], top: str) -> set[str]:
+    seen, todo = set(), [top]
+    while todo:
+        node = todo.pop()
+        if node not in seen:
+            seen.add(node)
+            todo.extend(graph.get(node, ()))
+    return seen
+
+
+def catalog_info(platform: str) -> dict:
+    catalog = macro_catalog(platform)
+    return dict(masters=len(catalog), layouts=sum(bool(row.get("gds")) for row in catalog.values()))
+
+
+def _evidence(graph, top, macros, catalog, tb):
+    reachable = _reachable(graph, top)
+    refs = sorted(set(macros) & reachable)
+    missing = sorted(reachable - set(graph) - _PRIMS - set(macros))
+    return dict(has_testbench=tb["has_testbench"], testbench_files=tb["files"][:5],
+                testbench_status=tb["status"], testbench_kind=tb["kind"],
+                macro_refs=refs if catalog else None, closure_complete=not missing,
+                missing_modules=missing[:12], platform_macros=refs,
+                macro_layouts=[m for m in refs if catalog[m].get("gds")])
 
 
 def _scan_root(src: Path) -> Path:
@@ -226,7 +267,8 @@ def _scan_root(src: Path) -> Path:
     return filters_mod().enclosing_checkout(base) or base
 
 
-def source_metrics(src: Path, files: list, top: str, platform: str = "nangate45") -> dict:
+def source_metrics(src: Path, files: list, top: str, platform: str = "nangate45", *,
+                   indexes: dict | None = None) -> dict:
     """What the source of ONE design says, for a job's filters: exact RTL lines,
     whether a testbench drives `top`, and the platform hard macros it instantiates."""
     F = filters_mod()
@@ -240,81 +282,74 @@ def source_metrics(src: Path, files: list, top: str, platform: str = "nangate45"
         except ValueError:
             return p.name
     design_files = [p for p in paths if p.suffix.lower() in (".v", ".sv")
-                    and not F.is_testbench_path(rel(p))] or paths
-    tb = F.TestbenchIndex(_scan_root(src)).for_top(top, design_files)
-    defined, used = _modules([p for p in design_files if p.is_file()])
+                    and not F.driver_file(p, named=F.is_testbench_path(rel(p)), keep_top=top)] or paths
+    root = _scan_root(src)
+    if indexes is None:
+        indexes = {}
+    if root not in indexes:
+        indexes[root] = F.TestbenchIndex(root)
+    tb = indexes[root].for_top(top, design_files)
+    graph = _hierarchy([p for p in design_files if p.is_file()])
     catalog = macro_catalog(platform)
-    macros = F.bundle_macro_refs(design_files, catalog)
-    return {"rtl_loc": F.bundle_rtl_loc(design_files), "has_testbench": tb["has_testbench"],
-            "testbench_files": tb["files"][:5],
-            "macro_refs": macros if catalog else None,
-            # a platform hard macro is bound by the flow: it is not a missing module
-            "closure_complete": not (used - set(defined) - _PRIMS - set(macros))}
+    return dict(rtl_loc=F.bundle_rtl_loc(design_files),
+                **_evidence(graph, top, F.bundle_macro_refs(design_files, catalog), catalog, tb))
 
 
 def designs_in(root: Path, limit: int = 40, filters: dict | None = None,
                platform: str = "nangate45") -> list[dict]:
-    """One candidate per directory that holds HDL (its subdirectories included),
-    each with the metrics the filters read and its verdict per filter."""
+    """One row per (directory, top). Siblings never share verification evidence."""
     F = filters_mod()
     spec = filter_spec(filters)
     catalog = macro_catalog(platform)
-    dirs = sorted({p.parent for p in project.find_hdl(root)
-                   if ".git" not in p.parts})
-    tb_index = None
+    predictor = F.CellPredictor()
+    paths = [p for p in project.find_hdl(root) if ".git" not in p.parts and not p.is_symlink()]
+    drivers = {p for p in paths if F.driver_file(p, named=F.is_testbench_path(str(p.relative_to(root))))}
+    index = F.TestbenchIndex(root)
     out = []
-    for d in dirs:
-        files = project.find_hdl(d)
-        # The design is what is left once verification code is set aside: a
-        # testbench in the folder instantiates the real top, which would
-        # otherwise make the TESTBENCH look like the only top candidate.
-        design_files = [f for f in files
-                        if not F.is_testbench_path(str(f.relative_to(root)))]
+    # Index descendants once; large IP repositories contain thousands of directories.
+    by_dir = {p.parent: [] for p in paths}
+    for p in paths:
+        for parent in p.parents:
+            if parent in by_dir:
+                by_dir[parent].append(p)
+            if parent == root:
+                break
+    for d, files in sorted(by_dir.items()):
+        design_files = [p for p in files if p not in drivers]
+        manifest = d / "design.json"
+        if manifest.is_file():
+            try:
+                listed = json.loads(manifest.read_text()).get("files")
+                if listed:
+                    allowed = {d / f for f in listed}
+                    design_files = [p for p in design_files if p in allowed]
+            except (ValueError, AttributeError, TypeError, OSError):
+                continue
         if not design_files:
-            continue                        # a folder of nothing but verification code
-        defined, used = _modules(design_files)
-        if not defined:
             continue
-        # Hard macros the platform provides are bound by the flow (LEF + liberty),
-        # so they are part of the design, not modules it is missing; a model of a
-        # macro that the folder ships for simulation is not a design top either.
+        graph = _hierarchy(design_files)
+        used = set().union(*graph.values())
         macros = F.bundle_macro_refs(design_files, catalog)
-        # (nor is any module named like a platform macro: an unused model of one)
-        tops = [m for m in dict.fromkeys(defined) if m not in used and m not in catalog]
-        missing = sorted(used - set(defined) - _PRIMS - set(macros))
-        rtl_loc = F.bundle_rtl_loc(design_files)
-        if tb_index is None:
-            tb_index = F.TestbenchIndex(root)           # one pass over the repository
-        tb_files: list[str] = []
-        tb_state: bool | None = False
-        for top in tops[:8]:
-            found = tb_index.for_top(top, design_files)
-            tb_files += [f for f in found["files"] if f not in tb_files]
-            if found["has_testbench"] is None:
-                tb_state = None
-        has_tb = True if tb_files else tb_state
-        metrics = {"rtl_loc": rtl_loc, "has_testbench": has_tb,
-                   "macro_refs": macros if catalog else None,
-                   "closure_complete": not missing}
-        verdict = F.static_verdict(spec, metrics) if spec.active else {"verdict": None, "reasons": []}
-        predictor = F.CellPredictor()
-        low, typical, high = predictor.band(rtl_loc)
-        likely = predictor.likely(rtl_loc)
-        out.append({"path": str(d), "rel": str(d.relative_to(root)) or ".", "files": len(files),
-                    "lines": sum(f.read_text(errors="replace").count("\n") for f in files),
-                    "rtl_loc": rtl_loc, "has_testbench": has_tb, "testbench_files": tb_files[:5],
-                    "platform_macros": macros, "predicted_cells": typical,
-                    "predicted_cells_range": [low, high],
-                    "predicted_cells_likely": list(likely),
-                    "top_candidates": tops[:8], "missing_modules": missing[:12],
-                    "self_contained": not missing,
-                    "filter": verdict["verdict"],
-                    "filter_reasons": [{k: r[k] for k in ("criterion", "verdict", "detail", "basis")}
-                                       for r in verdict["reasons"]]})
-    # designs the filters rule out last; then self-contained, then the smaller
-    # (more focused) directories
-    out.sort(key=lambda x: (x["filter"] == F.REJECT, not x["self_contained"],
-                            len(x["top_candidates"]) != 1, x["lines"]))
+        tops = [m for m in graph if m not in used and m not in catalog]
+        if not tops:
+            continue
+        loc = F.bundle_rtl_loc(design_files)
+        lines = sum(f.read_text(errors="replace").count("\n") for f in files)
+        low, typical, high = predictor.band(loc)
+        for top in tops:
+            metrics = _evidence(graph, top, macros, catalog, index.for_top(top, design_files))
+            metrics["rtl_loc"] = loc
+            verdict = F.static_verdict(spec, metrics) if spec.active else {"verdict": None, "reasons": []}
+            out.append(dict(metrics, path=str(d), rel=str(d.relative_to(root)), files=len(files),
+                            lines=lines, top_candidates=[top], self_contained=metrics["closure_complete"],
+                            predicted_cells=typical, predicted_cells_range=[low, high],
+                            predicted_cells_likely=list(predictor.likely(loc)),
+                            filter=verdict["verdict"], filter_reasons=verdict["reasons"],
+                            fit_rank=F.fit_rank(spec, metrics, predictor)))
+    for row in out:
+        row["selectable"] = selectable(row)
+    out.sort(key=lambda x: (not x["selectable"], x["filter"] == F.REJECT, not x["self_contained"],
+                            x["fit_rank"], x["rtl_loc"] if spec.cells_active else x["lines"], x["rel"], x["top_candidates"][0]))
     return out[:limit]
 
 
@@ -327,7 +362,7 @@ def fetch(url: str, filters: dict | None = None, platform: str = "nangate45") ->
     with _clone_lock(dest):
         _clone(url, dest)
     designs = designs_in(dest, filters=filters, platform=platform)
-    return _fetched(m, dest, designs, filters)
+    return dict(_fetched(m, dest, designs, filters), catalog=catalog_info(platform))
 
 
 CLONE_TIMEOUT_S = 600
@@ -395,10 +430,18 @@ def _clone(url: str, dest: Path) -> None:
     os.replace(dest, final)
 
 
+def selectable(d: dict) -> bool:
+    """A source with unresolved netlist counts can still be submitted."""
+    return bool(d["self_contained"] and d["top_candidates"] and d["filter"] != "reject"
+                and not any(r["criterion"] == "testbench" and r["verdict"] == "unknown"
+                            or r["criterion"] == "macros" and r["verdict"] != "pass"
+                            and d.get("macro_refs") is None
+                            for r in d.get("filter_reasons", [])))
+
+
 def _fetched(m, dest: Path, designs: list[dict], filters: dict | None) -> dict:
     spec = filter_spec(filters)
     return {"repo": "%s/%s" % (m.group(2), m.group(3)), "local_path": str(dest),
             "license": _license(dest), "designs": designs,
             "filters": spec.to_dict(drop_defaults=True),
-            "matching": (sum(1 for d in designs if d["filter"] != filters_mod().REJECT)
-                         if spec.active else len(designs))}
+            "matching": sum(1 for d in designs if selectable(d))}

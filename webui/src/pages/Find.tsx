@@ -10,6 +10,7 @@ import { t, tb, useLang } from "../lib/i18n";
 
 const IDEAS = ["uart", "risc-v", "fifo", "aes", "spi", "i2c", "fft", "ethernet mac"];
 type FetchState = { loading: boolean; data?: Fetched; error?: string; open: boolean };
+const rowKey = (d: FoundDesign) => JSON.stringify([d.path, d.top_candidates[0]]);
 type Pick = { repo: string; design: FoundDesign; top: string };
 
 /** Why the file listing ruled a repository out, in the user's language (the raw reason is the tooltip). */
@@ -44,17 +45,19 @@ function DesignRow({ d, repo, picked, onPick, onTop }: { d: FoundDesign; repo: s
   const why = (c: string) => d.filter_reasons.find((r: FilterReason) => r.criterion === c);
   const usable = d.self_contained && d.top_candidates.length > 0;
   const rejected = d.filter === "reject";
-  const can = usable && !rejected;
+  const unverified = why("testbench")?.verdict === "unknown" || (d.macro_refs === null && !!why("macros"));
+  const can = d.selectable ?? (usable && !rejected && !unverified);
   const cells = why("cells");
   return (
     <li className={`flex gap-3 px-4 py-3 ${can ? "" : "opacity-70"}`}>
       <input type="checkbox" className="mt-1 h-4 w-4 shrink-0 accent-[rgb(var(--accent))]" disabled={!can} checked={!!picked}
-        aria-label={t("选择设计 {name}", { name: d.rel })} onChange={(e) => onPick(e.target.checked)} />
+        aria-label={t("选择设计 {name}", { name: d.rel + " · " + d.top_candidates[0] })} onChange={(e) => onPick(e.target.checked)} />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="truncate font-mono text-sm font-medium">{d.rel}</span>
           {d.filter === "pass" && <span className="chip bg-ok/15 text-ok"><CheckCircle2 size={12} />{t("符合条件")}</span>}
-          {d.filter === "unknown" && <span className="chip bg-warn/15 text-warn" title={t("源码能确定的条件都符合；单元数、硬宏数量要综合后才精确")}><CircleHelp size={12} />{t("综合后确定")}</span>}
+          {unverified && <span className="chip bg-warn/15 text-warn">{t("证据不足")}</span>}
+          {d.filter === "unknown" && !unverified && <span className="chip bg-warn/15 text-warn" title={t("源码能确定的条件都符合；单元数、硬宏数量要综合后才精确")}><CircleHelp size={12} />{t("综合后确定")}</span>}
           {rejected && <span className="chip bg-bad/15 text-bad"><Ban size={12} />{t("不符合条件")}</span>}
         </div>
         <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -62,7 +65,9 @@ function DesignRow({ d, repo, picked, onPick, onTop }: { d: FoundDesign; repo: s
           <Metric verdict={why("testbench")?.verdict} title={d.testbench_files.join("\n") || undefined}
             text={d.has_testbench === true ? t("有测试平台") : d.has_testbench === false ? t("无测试平台") : t("测试平台未知")} />
           <Metric verdict={why("macros")?.verdict} title={t("硬宏数量以综合后网表为准")}
-            text={d.platform_macros.length ? t("例化硬宏 {names}", { names: d.platform_macros.join(", ") }) : t("未例化硬宏")} />
+            text={d.macro_refs === null ? t("平台宏库不可用") : d.platform_macros.length ? t("例化硬宏 {names}", { names: d.platform_macros.join(", ") }) : t("未例化硬宏")} />
+          {!!d.platform_macros.length && d.macro_layouts && (
+            <Metric text={t("带 GDS 的种类 {n}/{total}", { n: d.macro_layouts.length, total: d.platform_macros.length })} />)}
           <Metric verdict={cells?.verdict === "reject" ? "reject" : undefined}
             title={t("只按 RTL 行数估算，误差常达数倍：实测设计中有一半落在 {lo}–{hi} 个单元。综合后才有精确值。", {
               lo: fmtInt((d.predicted_cells_likely ?? d.predicted_cells_range)[0]),
@@ -108,7 +113,7 @@ function RepoCard({ r, state, picks, onFetch, onToggle, onPick, onTop }: { r: Re
             {r.est_rtl_loc != null && r.hdl_files != null && (
               <span className="chip bg-panel2 text-muted" title={t("按文件大小估算，未下载")}>{t("约 {n} 行 RTL · {f} 个文件", { n: fmtInt(r.est_rtl_loc), f: r.hdl_files })}</span>)}
             {r.testbench_files != null && (
-              <span className="chip bg-panel2 text-muted">{r.testbench_files ? t("{n} 个测试文件", { n: r.testbench_files }) : t("没有测试文件")}</span>)}
+              <span className="chip bg-panel2 text-muted">{r.testbench_files ? t("{n} 个测试文件", { n: r.testbench_files }) : t("文件名未提示测试平台")}</span>)}
             {r.macro_evidence && <span className="chip bg-accent2/12 text-accent2" title={t("README 或简介里提到了这个平台的硬宏，最可能含有硬宏设计")}>{t("提到 {m}", { m: r.macro_evidence })}</span>}
             {r.macro_hints.length > 0 && <span className="chip bg-panel2 text-muted" title={r.macro_hints.join(", ")}>{t("含宏相关文件")}</span>}
             {r.screen === "not_checked" && <span className="chip bg-panel2 text-faint" title={r.screen_reason ?? undefined}>{t("未预筛")}</span>}
@@ -125,7 +130,7 @@ function RepoCard({ r, state, picks, onFetch, onToggle, onPick, onTop }: { r: Re
         ) : (
           <button className="btn-ghost" onClick={onToggle} aria-expanded={state?.open}>
             {state?.open ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
-            {t("{m}/{n} 个设计可用", { m: data.designs.filter((d) => d.self_contained && d.filter !== "reject").length, n: data.designs.length })}
+            {t("{m}/{n} 个设计可用", { m: data.designs.filter((d) => d.selectable ?? (d.self_contained && d.filter !== "reject")).length, n: data.designs.length })}
           </button>)}
       </div>
       {state?.error && <p role="alert" className="border-t border-line px-4 py-3 text-sm text-bad">{tb(state.error)}</p>}
@@ -138,7 +143,7 @@ function RepoCard({ r, state, picks, onFetch, onToggle, onPick, onTop }: { r: Re
           {data.designs.length === 0 ? <p className="px-4 pb-4 text-sm text-muted">{t("这个仓库里没有找到可综合的设计")}</p> : (
             <ul className="divide-y divide-line border-t border-line bg-panel">
               {data.designs.map((d) => (
-                <DesignRow key={d.path} d={d} repo={r.repo} picked={picks.get(d.path)}
+                <DesignRow key={rowKey(d)} d={d} repo={r.repo} picked={picks.get(rowKey(d))}
                   onPick={(on) => onPick(d, on)} onTop={(top) => onTop(d, top)} />))}
             </ul>)}
         </div>)}
@@ -162,6 +167,12 @@ export default function Find() {
   const [output, setOutput] = useState<Output>("graph");
   const [starting, setStarting] = useState(false);
   const [startErr, setStartErr] = useState("");
+  const [collect, setCollect] = useState(false);
+  const [target, setTarget] = useState("1");
+  const [limit, setLimit] = useState("5");
+  const [minutes, setMinutes] = useState("");
+  const [history, setHistory] = useState(true);
+  const [reserve, setReserve] = useState(false);
   const abort = useRef<AbortController | null>(null);
 
   useEffect(() => { api.platforms().then((r) => r.platforms.length && setPlatforms(r.platforms)).catch(() => {}); }, []);
@@ -170,7 +181,7 @@ export default function Find() {
   const ferr = filterError(filters);
   const clean = ferr ? undefined : cleanFilters(filters);
   const sent = JSON.stringify({ ...(clean ?? {}), _platform: platform });
-  const stale = !!result && (result.sent !== sent);
+  const stale = !!result && (!!ferr || result.sent !== sent);
   const chips = filterChips(clean);
 
   async function search(kw = keyword) {
@@ -178,7 +189,7 @@ export default function Find() {
     if (!q || ferr) return;
     abort.current?.abort();
     const ac = new AbortController(); abort.current = ac;
-    setBusy(true); setErr(""); setKeyword(q);
+    setBusy(true); setErr(""); setKeyword(q); setReserve(false); setStartErr("");
     const direct = repoUrl(q);
     if (direct) {
       // a repository address: no search, straight to its designs
@@ -192,6 +203,7 @@ export default function Find() {
     }
     try {
       const r = await api.rtlSearch(q, clean, 12, ac.signal, platform);
+      if (ac.signal.aborted) return;
       setResult({ ...r, keyword: q, sent }); setFetched({}); setPicks(new Map());
     } catch (e: any) {
       if (e?.name !== "AbortError") setErr(tb(e.message));
@@ -199,23 +211,27 @@ export default function Find() {
   }
 
   async function fetchRepo(r: RepoHit) {
+    const searchId = abort.current;
     setFetched((m) => ({ ...m, [r.url]: { loading: true, open: true } }));
     try {
       const data = await api.rtlFetch(r.url, clean, platform);
+      if (searchId !== abort.current) return;
       setFetched((m) => ({ ...m, [r.url]: { loading: false, data, open: true } }));
     } catch (e: any) {
+      if (searchId !== abort.current) return;
       setFetched((m) => ({ ...m, [r.url]: { loading: false, error: e.message, open: false } }));
     }
   }
 
   const setPick = (repo: string, d: FoundDesign, on: boolean, top?: string) => setPicks((old) => {
     const m = new Map(old);
-    if (on) m.set(d.path, { repo, design: d, top: top ?? m.get(d.path)?.top ?? d.top_candidates[0] });
-    else m.delete(d.path);
+    if (on) m.set(rowKey(d), { repo, design: d, top: top ?? m.get(rowKey(d))?.top ?? d.top_candidates[0] });
+    else m.delete(rowKey(d));
     return m;
   });
 
   async function start() {
+    if (stale || ferr || invalid || busy || starting) return;
     setStarting(true); setStartErr("");
     try {
       const seen = new Set<string>();
@@ -225,7 +241,12 @@ export default function Find() {
         seen.add(name);
         return { path: design.path, top, name };
       });
-      const r = await api.createJob(designs, `找设计 · ${result?.keyword ?? ""} · ${designs.length} 个设计`, output, undefined, platform, clean);
+      const plan = collect ? {
+        target: Number(target), max_attempts: Number(limit), history,
+        minutes_per_design: minutes ? Number(minutes) : undefined, repositories: extra,
+      } : undefined;
+      const title = collect ? t("采集 {n} 个有效设计", { n: Number(target) }) : t("已选 {n} 个设计", { n: designs.length });
+      const r = await api.createJob(designs, result?.keyword + " · " + title, output, undefined, platform, clean, plan);
       nav(`/jobs/${r.job_id}`);
     } catch (e: any) { setStartErr(tb(e.message)); } finally { setStarting(false); }
   }
@@ -235,6 +256,15 @@ export default function Find() {
   const skipped = useMemo(() => repos.filter((r) => r.skip), [repos]);
   const [showSkipped, setShowSkipped] = useState(false);
   const exactLater = !!clean && (clean.min_cells !== undefined || clean.max_cells !== undefined || clean.macros !== undefined);
+  const available = kept.filter((r) => !fetched[r.url]);
+  const extra = collect && reserve ? available.map((r) => r.url) : [];
+  const catalog = result?.catalog ?? Object.values(fetched).find((r) => r.data)?.data?.catalog;
+  const unsupported = !stale && !!catalog && (clean?.macros !== undefined && !catalog.masters ||
+    clean?.macro_layout === "gds" && !catalog.layouts || (clean?.min_macro_types ?? 0) >
+      (clean?.macro_layout === "gds" ? catalog.layouts : catalog.masters));
+  const validCount = (x: string, max: number) => /^\d+$/.test(x) && Number(x) >= 1 && Number(x) <= max;
+  const invalid = collect && (!validCount(target, 5000) || !validCount(limit, 5000) || Number(target) > Number(limit)
+    || !!minutes && !validCount(minutes, 10080));
   const usablePlatforms = platforms.filter((p) => p.available !== false);
 
   const card = (r: RepoHit) => (
@@ -299,8 +329,33 @@ export default function Find() {
             {stale && <button className="text-accent hover:underline" onClick={() => search(result.keyword)}>{t("条件已修改，重新搜索")}</button>}
           </div>
           {repos.length === 0 && <p className="mt-6 text-sm text-muted">{t("没有找到仓库，换个关键词，或放宽筛选条件。")}</p>}
-          <div className="mt-3 space-y-3">{kept.map(card)}</div>
-          {skipped.length > 0 && (
+          {!stale && catalog && clean?.macros && <p className="mt-2 text-sm text-muted">
+            {t("平台提供 {n} 种硬宏，其中 {g} 种带 GDS", { n: catalog.masters, g: catalog.layouts })}</p>}
+          {unsupported && <p role="alert" className="mt-2 text-sm text-warn">{t("当前工艺库无法满足硬宏条件，请切换平台或调整筛选条件。")}</p>}
+          {!stale && !unsupported && !!kept.length && (
+            <div className="card mt-4 p-4">
+              <label className="flex items-center gap-2 text-sm font-medium">
+                <input type="checkbox" checked={collect} onChange={(e) => setCollect(e.target.checked)} />
+                {t("按通过数量自动补充")}
+              </label>
+              {collect && <div className="mt-3 space-y-3 text-sm">
+                <p className="text-xs text-muted">{t("只计入签核和数据集校验均通过的设计。优先尝试已选项，失败或筛除后自动补位。")}</p>
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <label>{t("通过目标")}<input inputMode="numeric" className="input mt-1 w-full" value={target} onChange={(e) => setTarget(e.target.value)} /></label>
+                  <label>{t("最多尝试设计数")}<input inputMode="numeric" className="input mt-1 w-full" value={limit} onChange={(e) => setLimit(e.target.value)} /></label>
+                  <label>{t("每个设计限时（分钟）")}<input inputMode="numeric" placeholder={t("不限")} className="input mt-1 w-full" value={minutes} onChange={(e) => setMinutes(e.target.value)} /></label>
+                </div>
+                <label className="flex items-center gap-2"><input type="checkbox" checked={history} onChange={(e) => setHistory(e.target.checked)} />
+                  {t("参考本机同类设计的耗时和通过率排序")}</label>
+                {available.length > 0 && <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={reserve} onChange={(e) => setReserve(e.target.checked)} />
+                  {t("允许按需下载并处理本次结果中其余 {n} 个未展开的仓库", { n: available.length })}</label>}
+                {extra.length > 0 && <p className="break-words text-xs text-muted">{available.map((r) => r.repo).join(" · ")}</p>}
+                {invalid && <p role="alert" className="text-warn">{t("目标和尝试上限需为 1 到 5000 的整数，目标不能超过上限。限时可留空，最多 10080 分钟。")}</p>}
+                {!invalid && !extra.length && picks.size < Number(target) && <p className="text-warn">{t("候选数量不足，候选用完即停止。")}</p>}
+              </div>}
+            </div>)}
+          {!stale && <div className="mt-3 space-y-3">{kept.map(card)}</div>}
+          {!stale && skipped.length > 0 && (
             <div className="mt-4">
               <button type="button" className="flex items-center gap-1.5 text-sm text-muted hover:text-fg" aria-expanded={showSkipped} onClick={() => setShowSkipped(!showSkipped)}>
                 {showSkipped ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
@@ -309,7 +364,7 @@ export default function Find() {
             </div>)}
         </section>)}
 
-      {picks.size > 0 && (
+      {(picks.size > 0 || extra.length > 0) && !stale && !busy && !unsupported && (
         <div className="sticky bottom-16 z-20 mt-6 md:bottom-4">
           <div className="card flex flex-wrap items-center gap-3 border-accent/50 p-3 shadow-lg md:p-4">
             <div className="min-w-0 flex-1">
@@ -323,7 +378,7 @@ export default function Find() {
             <select className="input w-auto" value={output} aria-label={t("数据集类型")} onChange={(e) => setOutput(e.target.value as Output)}>
               {(["graph", "image"] as const).map((o) => <option key={o} value={o}>{t(OUTPUT_LABEL[o])}</option>)}
             </select>
-            <button className="btn-primary px-5 py-2.5" disabled={starting} onClick={start}>
+            <button className="btn-primary px-5 py-2.5" disabled={starting || invalid || !!ferr} onClick={start}>
               {starting ? <Loader2 size={16} className="animate-spin" /> : <Play size={16} />}{starting ? t("提交中…") : t("开始处理")}
             </button>
           </div>

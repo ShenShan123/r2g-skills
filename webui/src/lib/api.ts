@@ -46,14 +46,19 @@ export type RepoHit = { repo: string; url: string; description: string; stars: n
   macro_evidence?: string | null };
 export type FilterReason = { criterion: "rtl_loc" | "cells" | "macros" | "testbench" | string; verdict: "pass" | "reject" | "unknown"; detail: string; basis?: string };
 /** One design of a fetched repository, with the measured values the filters read. */
-export type FoundDesign = { path: string; rel: string; files: number; lines: number; rtl_loc: number;
+export type FoundDesign = {
+  selectable?: boolean; path: string; rel: string; files: number; lines: number; rtl_loc: number;
+  macro_refs?: string[] | null; macro_layouts?: string[]; testbench_kind?: string | null;
+  testbench_status?: string; fit_rank?: number;
   has_testbench: boolean | null; testbench_files: string[]; platform_macros: string[];
   predicted_cells: number; predicted_cells_range: [number, number]; predicted_cells_likely?: [number, number];
   top_candidates: string[]; missing_modules: string[]; self_contained: boolean;
   filter: "pass" | "reject" | "unknown" | null; filter_reasons: FilterReason[] };
-export type Fetched = { repo: string; local_path: string; license: string; designs: FoundDesign[];
+export type Collection = { target: number; max_attempts: number; minutes_per_design?: number; history: boolean; repositories: string[] };
+export type MacroCatalog = { masters: number; layouts: number };
+export type Fetched = { catalog?: MacroCatalog; repo: string; local_path: string; license: string; designs: FoundDesign[];
   filters: Record<string, any>; matching: number };
-export type RtlSearch = { repos: RepoHit[]; filters: Record<string, any>; skipped_without_download: number; screened: number };
+export type RtlSearch = { catalog?: MacroCatalog; repos: RepoHit[]; filters: Record<string, any>; skipped_without_download: number; screened: number };
 
 /** An API error: the server's message (FastAPI `detail`, a string or a validation list) plus the status. */
 export class ApiError extends Error {
@@ -117,8 +122,8 @@ export const api = {
   inspect: (path: string) => post("/api/inspect", { path }).then(j<Inspect>),
   packageNow: (id: string) => post(`/api/jobs/${encodeURIComponent(id)}/package`).then(j<{ url: string; designs: number }>),
   createJob: (designs: any[], title = "", output: Output = "graph", params?: Record<string, any>, platform: Platform = "nangate45",
-    filters?: Record<string, any>) =>
-    post("/api/jobs", { designs, platform, output, title, params, filters }).then(j<{ job_id: string }>),
+    filters?: Record<string, any>, collection?: Collection) =>
+    post("/api/jobs", { designs, platform, output, title, params, filters, collection }).then(j<{ job_id: string }>),
   /** Search public repositories; with filters they are screened on their file listing, nothing downloaded. */
   rtlSearch: (keyword: string, filters?: Record<string, any>, count = 12, signal?: AbortSignal, platform: Platform = "nangate45") =>
     fetch("/api/rtl/search", { method: "POST", headers: { "Content-Type": "application/json" },

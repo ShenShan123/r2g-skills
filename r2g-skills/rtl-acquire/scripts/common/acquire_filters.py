@@ -75,6 +75,8 @@ class FilterSpec:
     macros: str = "any"
     min_macros: int | None = None
     max_macros: int | None = None
+    min_macro_types: int | None = None
+    macro_layout: str = "any"
     testbench: str = "any"
 
     # -- construction -----------------------------------------------------
@@ -88,13 +90,24 @@ class FilterSpec:
         if extra:
             raise ValueError("unknown filter field(s): %s (known: %s)"
                              % (", ".join(extra), ", ".join(sorted(known))))
-        ints = {k: _opt_int(data.get(k), k) for k in known if k not in ("macros", "testbench")}
+        ints = {k: _opt_int(data.get(k), k) for k in known if k not in ("macros", "testbench", "macro_layout")}
         macros = (data.get("macros") or "any")
         testbench = (data.get("testbench") or "any")
         if macros not in MACRO_MODES:
             raise ValueError("macros must be one of %s" % ", ".join(MACRO_MODES))
         if testbench not in TB_MODES:
             raise ValueError("testbench must be one of %s" % ", ".join(TB_MODES))
+        layout = data.get("macro_layout", "any")
+        if layout not in ("any", "gds"):
+            raise ValueError("macro_layout must be any or gds")
+        if ints["min_macro_types"] == 0:
+            raise ValueError("min_macro_types must be positive")
+        if ints["min_macro_types"] or layout == "gds":
+            if macros == "none":
+                raise ValueError("macro requirements contradict macros=none")
+            if ints["max_macros"] is not None and (ints["min_macro_types"] or 1) > ints["max_macros"]:
+                raise ValueError("macro types exceed instance limit")
+            macros = "required"
         # a count range implies the mode; a mode implies its count bound
         if macros == "any":
             if ints["max_macros"] == 0:
@@ -113,7 +126,7 @@ class FilterSpec:
                        ("min_macros", "max_macros")):
             if ints[lo] is not None and ints[hi] is not None and ints[lo] > ints[hi]:
                 raise ValueError("%s=%d is larger than %s=%d" % (lo, ints[lo], hi, ints[hi]))
-        return cls(macros=macros, testbench=testbench, **ints)
+        return cls(macros=macros, testbench=testbench, macro_layout=layout, **ints)
 
     @classmethod
     def from_args(cls, args) -> "FilterSpec":
@@ -125,6 +138,8 @@ class FilterSpec:
             "macros": getattr(args, "macros", None) or "any",
             "min_macros": getattr(args, "min_macros", None),
             "max_macros": getattr(args, "max_macros", None),
+            "min_macro_types": getattr(args, "min_macro_types", None),
+            "macro_layout": getattr(args, "macro_layout", None) or "any",
             "testbench": getattr(args, "testbench", None) or "any",
         })
 
@@ -147,6 +162,10 @@ class FilterSpec:
             out += ["--min-macros", str(self.min_macros)]
         if self.macros != "none" and self.max_macros is not None:
             out += ["--max-macros", str(self.max_macros)]
+        if self.min_macro_types:
+            out += ["--min-macro-types", str(self.min_macro_types)]
+        if self.macro_layout != "any":
+            out += ["--macro-layout", self.macro_layout]
         if self.testbench != "any":
             out += ["--testbench", self.testbench]
         return out
@@ -181,6 +200,10 @@ class FilterSpec:
             parts.append("no hard macros")
         elif self.macros_active:
             parts.append("hard macros %s" % _range_text(self.min_macros, self.max_macros))
+        if self.min_macro_types:
+            parts.append("at least %d distinct macro masters" % self.min_macro_types)
+        if self.macro_layout == "gds":
+            parts.append("physical GDS for each macro")
         if self.testbench_active:
             parts.append("testbench %s" % self.testbench)
         return "; ".join(parts) or "no filters"
@@ -208,6 +231,9 @@ def add_cli_args(parser) -> None:
     g.add_argument("--min-macros", type=int, default=None,
                    help="fewest hard-macro instances (implies --macros required)")
     g.add_argument("--max-macros", type=int, default=None)
+    g.add_argument("--min-macro-types", type=int, help="minimum distinct hard-macro masters after synthesis")
+    g.add_argument("--macro-layout", choices=("any", "gds"), default="any",
+                   help="gds requires a real layout for each retained hard-macro master")
     g.add_argument("--testbench", choices=TB_MODES, default="any",
                    help="any | required (a testbench that drives the design exists) | absent")
     g.add_argument("--filter-verify-predicted", action="store_true",
@@ -272,7 +298,37 @@ def bundle_rtl_loc(paths) -> int:
 _TB_DIR_PARTS = {"tb", "tbs", "testbench", "testbenches", "bench", "benches", "sim", "simulation",
                  "test", "tests", "verif", "verification", "dv", "cocotb", "formal"}
 _TB_NAME = re.compile(r"(^|[_\-.])(tb|testbench|test|bench|sim|tester)([_\-.]|$)|_tb\d*$|^tb\d*_", re.I)
-_TB_STIMULUS = re.compile(r"\$(finish|stop|display|monitor|dumpfile|dumpvars|fatal|error)\b|\binitial\b")
+# A simulation task in an error branch or a synthesizable RAM initializer
+# is not stimulus. Never use $error/$display alone to classify a wrapper.
+_TB_STIMULUS = re.compile(r"\$(?:finish|stop|dumpfile|dumpvars)\b|"
+                          r"\b(?:initial|always)\b[^;]*?#\s*(?:\d|\(|[A-Za-z_])|\bforever\s*#")
+
+
+def hdl_test_modules(text: str, named: bool = False) -> list[str]:
+    """Only match stimulus and an instance in the same module."""
+    body = _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub("", text))
+    body = re.sub(r'"(?:\\.|[^"\\])*"', '""', body)
+    candidates = []
+    for m in re.finditer(r"(?s)\bmodule\s+([\w$]+)\b(.*?)\bendmodule\b", body):
+        name, code = m.groups()
+        # A task/function may have inputs of its own, even in a portless bench.
+        outer = re.sub(r"(?s)\b(task|function)\b.*?\bend\1\b", "", code)
+        if (named or _TB_NAME.search(name) or _TB_STIMULUS.search(code)) and not re.search(
+                r"\b(?:input|inout|output)\b", outer):
+            candidates.append(code)
+    return candidates
+
+
+def driver_file(path: Path, *, named: bool = False, keep_top: str | None = None) -> bool:
+    """A separate HDL driver with a nonstandard file name, never a mixed bundle."""
+    try:
+        if path.stat().st_size > 2 << 20:
+            return False
+        text = path.read_text(errors="ignore")
+    except OSError:
+        return False
+    names = re.findall(r"\bmodule\s+([\w$]+)", _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub("", text)))
+    return bool(names) and keep_top not in names and len(hdl_test_modules(text, named=named)) == len(names)
 
 
 def is_testbench_path(rel: str) -> bool:
@@ -286,7 +342,7 @@ def is_testbench_path(rel: str) -> bool:
 
 
 def _instantiates(text: str, module: str) -> bool:
-    return re.search(r"(?<![\w$.`])%s\s*(#\s*\(|[A-Za-z_\\][\w$\[\]:]*\s*\()" % re.escape(module),
+    return re.search(r"(?<![\w$.`])%s(?![\w$])\s*(#\s*\(|[A-Za-z_\\][\w$\[\]:]*\s*\()" % re.escape(module),
                      text) is not None
 
 
@@ -302,7 +358,12 @@ class TestbenchIndex:
         if self.root is None or not self.root.is_dir():
             self.status = "not_scanned"
             return
-        for dirpath, dirnames, filenames in os.walk(self.root):
+        scanned = 0
+
+        def incomplete(_error=None):
+            self.status = "truncated"
+
+        for dirpath, dirnames, filenames in os.walk(self.root, onerror=incomplete):
             dirnames[:] = sorted(d for d in dirnames if d not in (".git", "node_modules", ".github"))
             for fn in sorted(filenames):
                 p = Path(dirpath) / fn
@@ -310,31 +371,35 @@ class TestbenchIndex:
                 is_hdl = suffix in (".v", ".sv")
                 if not (is_hdl or fn == "Makefile" or suffix in (".py", ".mk")):
                     continue
-                if len(self.entries) >= max_files:
+                scanned += 1
+                if scanned > max_files:
                     self.status = "truncated"
                     return
                 try:
-                    if p.stat().st_size > max_bytes:
+                    if p.is_symlink() or not p.is_file() or p.stat().st_size > max_bytes:
+                        incomplete()
                         continue
                     text = p.read_text(errors="ignore")
                 except OSError:
+                    incomplete()
                     continue
                 rel = str(p.relative_to(self.root))
                 if is_hdl:
-                    body = _LINE_COMMENT.sub("", _BLOCK_COMMENT.sub("", text))
                     named = is_testbench_path(rel)
-                    stimulus = bool(_TB_STIMULUS.search(body))
-                    if not (named or stimulus):
-                        continue            # plain design code can never be a testbench
-                    self.entries.append({"rel": rel, "path": str(p.resolve()), "kind": "hdl",
-                                         "text": body, "named": named, "stimulus": stimulus})
-                elif fn == "Makefile" or suffix == ".mk":
-                    if "TOPLEVEL" in text:
-                        self.entries.append({"rel": rel, "path": str(p.resolve()),
-                                             "kind": "make", "text": text})
-                elif "cocotb" in text:
-                    self.entries.append({"rel": rel, "path": str(p.resolve()),
-                                         "kind": "py", "text": text})
+                    for code in hdl_test_modules(text, named):
+                        self.entries.append({"rel": rel, "path": str(p.resolve()), "kind": "hdl",
+                                             "text": code, "named": named})
+                else:
+                    text = re.sub(r"(?m)#.*$", "", text)
+                    if fn == "Makefile" or suffix == ".mk":
+                        if not re.search(r"(?mi)(?:cocotb|^\s*(?:export\s+)?MODULE\s*[:?+]?=)", text):
+                            continue
+                        kind = "make"
+                    elif "cocotb" in text:
+                        kind = "py"
+                    else:
+                        continue
+                    self.entries.append({"rel": rel, "path": str(p.resolve()), "kind": kind, "text": text})
 
     def for_top(self, top: str, bundle_paths=()) -> dict:
         """Testbenches that DRIVE `top`.
@@ -353,7 +418,7 @@ class TestbenchIndex:
             out["status"] = "not_scanned"
             return out
         bundle = {str(Path(p).resolve()) for p in bundle_paths}
-        make_top = re.compile(r"(?m)^\s*(?:export\s+)?TOPLEVEL\s*[:?+]?=\s*%s\s*$" % re.escape(top))
+        make_top = re.compile(r"(?m)^\s*(?:export\s+)?(?:COCOTB_TOPLEVEL|TOPLEVEL)\s*[:?+]?=\s*%s\s*$" % re.escape(top))
         py_top = re.compile(r"(toplevel|hdl_toplevel)\s*=\s*[\"']%s[\"']" % re.escape(top))
         for e in self.entries:
             if e["path"] in bundle:
@@ -370,8 +435,8 @@ class TestbenchIndex:
             if hit:
                 out["files"].append(e["rel"])
                 out["kind"] = out["kind"] or ("hdl" if e["kind"] == "hdl" else "cocotb")
-        out["files"] = sorted(out["files"])[:20]
-        out["unrelated"] = sorted(out["unrelated"])[:20]
+        out["files"] = sorted(set(out["files"]))[:20]
+        out["unrelated"] = sorted(set(out["unrelated"]) - set(out["files"]))[:20]
         # a truncated scan that found nothing proves nothing
         out["has_testbench"] = True if out["files"] else (None if self.status == "truncated" else False)
         return out
@@ -664,10 +729,14 @@ def netlist_census(netlist, top: str | None, macro_names) -> dict:
         modules[name] = counts
     if not modules:
         raise ValueError("no module found in %s" % netlist)
-    if top is None or top not in modules:
+    if top is None:
         used = {m for c in modules.values() for m in c}
         roots = [n for n in modules if n not in used]
-        top = roots[0] if len(roots) == 1 else (top if top in modules else next(iter(modules)))
+        if len(roots) != 1:
+            raise ValueError("netlist has no unique root")
+        top = roots[0]
+    if top not in modules:
+        raise ValueError("requested top absent from netlist: %s" % top)
     memo: dict[str, dict[str, int]] = {}
 
     def leaves(name: str, stack: tuple[str, ...]) -> dict[str, int]:
@@ -802,17 +871,26 @@ def static_verdict(spec: FilterSpec, metrics: dict, predictor: CellPredictor | N
         refs = metrics.get("macro_refs")
         complete = metrics.get("closure_complete")
         if refs is None:
-            reasons.append(_one("macros", UNKNOWN, "platform macros not checked", basis="predicted"))
+            # No macro catalog for this platform: the binder (project.bind_macros,
+            # expand_candidates) binds nothing, so the netlist holds exactly 0 hard
+            # macros. UNKNOWN here filtered every macros=none design on such a
+            # platform before synthesis (review of the 2026-12-19 acquisition patch).
+            reasons.append(_one("macros", PASS if spec.macros == "none" else REJECT,
+                                "the platform has no bindable hard macro, so the netlist will "
+                                "hold 0 hard macros", basis="sound"))
         elif spec.macros == "none" and refs:
-            reasons.append(_one("macros", REJECT, "instantiates platform macro(s) %s"
+            # Unused memories and inactive generate branches may disappear.
+            reasons.append(_one("macros", UNKNOWN, "instantiates platform macro(s) %s"
                                 % ", ".join(refs[:4]), basis="predicted"))
         elif spec.macros == "none":
             # nothing undefined => nothing can be bound as a macro => exactly 0
             reasons.append(_one("macros", PASS if complete else UNKNOWN,
                                 "no platform macro instantiated", basis="sound" if complete else "predicted"))
-        elif not refs:
+        elif not refs and spec.macros == "required" and complete is not False:
             reasons.append(_one("macros", REJECT, "instantiates no platform macro, so the netlist "
                                 "will hold 0 hard macros", basis="sound"))
+        elif not refs:
+            reasons.append(_one("macros", UNKNOWN, "macro count not established", basis="predicted"))
         else:
             reasons.append(_one("macros", UNKNOWN, "instantiates %s; the count is exact after synthesis"
                                 % ", ".join(refs[:4]), basis="predicted"))
@@ -865,6 +943,12 @@ def presynth_decision(spec: FilterSpec, metrics: dict, predictor: CellPredictor 
     return {"action": "run", "basis": "predicted" if soft else None, "reasons": soft, "static": result}
 
 
+def priority(spec: FilterSpec, metrics: dict, predictor: CellPredictor | None = None) -> tuple[float, int]:
+    """Shared source priority. Equal cell fits prefer smaller bundles as a cheap proxy."""
+    loc = (metrics.get("rtl_loc") or 0) if spec.cells_active else 0
+    return fit_rank(spec, metrics, predictor), loc
+
+
 def fit_rank(spec: FilterSpec, metrics: dict, predictor: CellPredictor | None = None) -> float:
     """Lower runs first. 0 = everything measurable already fits.
 
@@ -883,6 +967,10 @@ def fit_rank(spec: FilterSpec, metrics: dict, predictor: CellPredictor | None = 
             rank += math.log10(typical / max(hi, 1))
     if spec.macros in ("required",) and not metrics.get("macro_refs"):
         rank += 3.0
+    if spec.min_macro_types and metrics.get("macro_refs"):
+        rank += max(0, spec.min_macro_types - len(set(metrics["macro_refs"])))
+    if spec.macro_layout == "gds" and metrics.get("macro_layouts") is not None:
+        rank += bool(set(metrics.get("macro_refs") or ()) - set(metrics["macro_layouts"]))
     if spec.macros == "none" and metrics.get("macro_refs"):
         rank += 3.0
     if spec.testbench == "required" and metrics.get("has_testbench") is False:
@@ -893,7 +981,8 @@ def fit_rank(spec: FilterSpec, metrics: dict, predictor: CellPredictor | None = 
 # ---------------------------------------------------------------- stage 3: netlist
 
 
-def post_synth_verdict(spec: FilterSpec, cells: int | None, macro_count: int | None) -> dict:
+def post_synth_verdict(spec: FilterSpec, cells: int | None, macro_count: int | None, *,
+                       masters=None, physical=None) -> dict:
     """The exact decision, on the synthesized netlist."""
     reasons: list[dict] = []
     if spec.cells_active:
@@ -913,6 +1002,24 @@ def post_synth_verdict(spec: FilterSpec, cells: int | None, macro_count: int | N
             reasons.append(_one("macros", REJECT, "%d hard macro(s), wanted %s"
                                 % (macro_count, "none" if spec.macros == "none"
                                    else _range_text(spec.min_macros, spec.max_macros)), basis="exact"))
+    if spec.min_macro_types or spec.macro_layout == "gds":
+        known = (isinstance(masters, dict) and all(type(v) is int and v > 0 for v in masters.values())
+                 and sum(masters.values()) == macro_count)
+        if spec.min_macro_types:
+            if not known:
+                reasons.append(_one("macro_types", UNKNOWN, "master census missing", basis="unverified"))
+            else:
+                reasons.append(_one("macro_types", PASS if len(masters) >= spec.min_macro_types else REJECT,
+                                    "%d distinct masters, wanted >=%d" % (len(masters), spec.min_macro_types),
+                                    basis="exact"))
+        if spec.macro_layout == "gds":
+            if not known or physical is None:
+                reasons.append(_one("macro_layout", UNKNOWN, "layout inventory missing", basis="unverified"))
+            else:
+                missing = set(masters) - set(physical)
+                reasons.append(_one("macro_layout", REJECT if missing else PASS,
+                                    "missing GDS: " + ", ".join(sorted(missing)) if missing else "all GDS present",
+                                    basis="exact"))
     return combine(reasons)
 
 
@@ -992,6 +1099,8 @@ def summarize_tree(entries, *, truncated: bool = False) -> dict:
     """
     design: list[tuple[str, int]] = []
     tb: list[str] = []
+    named_hdl_bytes = named_hdl_files = 0
+    unknown_sizes = False
     macro_hints: list[str] = []
     for path, size in entries:
         p = Path(path)
@@ -1001,9 +1110,18 @@ def summarize_tree(entries, *, truncated: bool = False) -> dict:
         suffix = p.suffix.lower()
         if suffix in (".lef", ".lib", ".gds") or re.search(r"(sram|fakeram|_ram_macro|^macros?\.s?v$)", p.name.lower()):
             macro_hints.append(path)
+        if p.name == "Makefile" or suffix == ".mk":
+            if any(part in _TB_DIR_PARTS for part in low_parts[:-1]):
+                tb.append(path)
+            continue
         if suffix not in HDL_SUFFIXES + (".py", ".cpp", ".cc"):
             continue
+        if suffix in HDL_SUFFIXES and not size:
+            unknown_sizes = True
         if is_testbench_path(path):
+            if suffix in HDL_SUFFIXES:
+                named_hdl_bytes += int(size or 0)
+                named_hdl_files += 1
             if suffix in HDL_SUFFIXES or "cocotb" in path.lower() or suffix == ".py":
                 tb.append(path)
             continue
@@ -1017,6 +1135,8 @@ def summarize_tree(entries, *, truncated: bool = False) -> dict:
             by_dir[str(anc)] = by_dir.get(str(anc), 0) + size
     return {
         "hdl_files": len(design), "hdl_bytes": sum(s for _, s in design),
+        "named_hdl_files": named_hdl_files, "named_hdl_bytes": named_hdl_bytes,
+        "unknown_sizes": unknown_sizes,
         "largest_file_bytes": max((s for _, s in design), default=0),
         "smallest_file_bytes": min((s for _, s in design if s > 0), default=0),
         "unit_bytes": sorted(set(by_dir.values()) | {s for _, s in design if s > 0}),
@@ -1037,9 +1157,11 @@ def prescreen_repo(spec: FilterSpec, tree: dict, predictor: CellPredictor | None
     lies in the wanted range (used only to order the clone queue).
     """
     reasons: list[dict] = []
-    lo_bpl, mid_bpl, hi_bpl = BYTES_PER_LOC
+    mid_bpl = BYTES_PER_LOC[1]
     truncated = tree.get("truncated")
-    if tree.get("hdl_files", 0) == 0 and not truncated:
+    if tree.get("hdl_files", 0) == 0 and tree.get("named_hdl_files"):
+        reasons.append(_one("rtl", UNKNOWN, "only verification-named HDL files", basis="predicted"))
+    elif tree.get("hdl_files", 0) == 0 and not truncated:
         reasons.append(_one("rtl", REJECT, "no HDL design file in the repository", basis="exact"))
         return {**combine(reasons), "fit": 0.0, "est_rtl_loc": 0}
     pred = predictor or CellPredictor()
@@ -1048,38 +1170,26 @@ def prescreen_repo(spec: FilterSpec, tree: dict, predictor: CellPredictor | None
     if spec.max_cells is not None:
         implied_hi = rtl_loc_bounds_for_cells(spec, pred)[1]
         max_loc = implied_hi if max_loc is None else min(max_loc, implied_hi)
-    total_loc_hi = tree["hdl_bytes"] / lo_bpl            # the whole repository as ONE design
-    smallest_loc_lo = tree["smallest_file_bytes"] / hi_bpl
     est_loc = int(tree["hdl_bytes"] / mid_bpl)
     if min_loc is not None or max_loc is not None:
         wanted = _range_text(min_loc, max_loc)
-        if min_loc is not None and total_loc_hi < min_loc and not truncated:
-            reasons.append(_one("rtl_loc", REJECT,
-                                "all %d HDL files together are about %d lines (at most %d), wanted %s"
-                                % (tree["hdl_files"], est_loc, int(total_loc_hi), wanted), basis="sound"))
-        elif max_loc is not None and smallest_loc_lo > max_loc and not truncated:
-            reasons.append(_one("rtl_loc", REJECT,
-                                "the smallest HDL file alone is at least %d lines, wanted %s"
-                                % (int(smallest_loc_lo), wanted), basis="sound"))
+        # One nonempty line requires at least one byte. Typical byte/line
+        # ratios and predicted cells never prove a repository cannot fit.
+        total_bytes = tree["hdl_bytes"] + tree.get("named_hdl_bytes", 0)
+        if spec.min_rtl_loc and total_bytes < spec.min_rtl_loc and not (truncated or tree.get("unknown_sizes")):
+            reasons.append(_one("rtl_loc", REJECT, "only %d HDL bytes, wanted %s lines"
+                                % (total_bytes, wanted), basis="sound"))
         else:
             reasons.append(_one("rtl_loc", UNKNOWN, "about %d lines of HDL in %d files; per-design "
                                 "lines are exact after download" % (est_loc, tree["hdl_files"]),
                                 basis="predicted"))
     if spec.testbench_active:
         n_tb = tree.get("testbench_file_count", 0)
-        if truncated:
-            reasons.append(_one("testbench", UNKNOWN, "file listing truncated", basis="predicted"))
-        elif spec.testbench == "required" and n_tb == 0:
-            reasons.append(_one("testbench", REJECT, "no testbench-like file anywhere in the "
-                                "repository", basis="sound"))
-        elif spec.testbench == "required":
-            reasons.append(_one("testbench", UNKNOWN, "%d testbench-like file(s); whether one drives "
-                                "the chosen design is exact after download" % n_tb, basis="predicted"))
-        elif n_tb == 0:
-            reasons.append(_one("testbench", PASS, "no testbench-like file", basis="sound"))
-        else:
-            reasons.append(_one("testbench", UNKNOWN, "%d testbench-like file(s); a design they do "
-                                "not drive still qualifies" % n_tb, basis="predicted"))
+        # Makefiles, Python runners and unnamed HDL drivers are invisible to a
+        # filename scan. Only use it to rank, for both required and absent.
+        detail = ("file listing truncated" if truncated else
+                  "%d name hints; check the selected top after download" % n_tb)
+        reasons.append(_one("testbench", UNKNOWN, detail, basis="predicted"))
     if spec.macros_active:
         hints = tree.get("macro_hints") or []
         reasons.append(_one("macros", UNKNOWN,
@@ -1092,7 +1202,7 @@ def prescreen_repo(spec: FilterSpec, tree: dict, predictor: CellPredictor | None
     else:
         fit = 1.0
     if spec.testbench == "required" and tree.get("testbench_file_count", 0) == 0:
-        fit = 0.0
+        fit *= 0.5
     if spec.macros == "required":
         fit *= 1.0 if tree.get("macro_hints") else 0.5
     elif spec.macros == "none" and tree.get("macro_hints"):

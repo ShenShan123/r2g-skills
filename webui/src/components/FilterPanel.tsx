@@ -9,12 +9,12 @@ export type TbMode = "any" | "required" | "absent";
 /** Text fields while editing (so a box can be empty); `cleanFilters` makes the request object. */
 export type Filters = {
   min_rtl_loc: string; max_rtl_loc: string; min_cells: string; max_cells: string;
-  macros: MacroMode; min_macros: string; max_macros: string; testbench: TbMode;
+  macros: MacroMode; min_macros: string; max_macros: string; min_macro_types: string; gds: boolean; testbench: TbMode;
 };
 export const NO_FILTERS: Filters = { min_rtl_loc: "", max_rtl_loc: "", min_cells: "", max_cells: "",
-  macros: "any", min_macros: "", max_macros: "", testbench: "any" };
+  macros: "any", min_macros: "", max_macros: "", min_macro_types: "", gds: false, testbench: "any" };
 
-const NUM_KEYS = ["min_rtl_loc", "max_rtl_loc", "min_cells", "max_cells", "min_macros", "max_macros"] as const;
+const NUM_KEYS = ["min_rtl_loc", "max_rtl_loc", "min_cells", "max_cells", "min_macros", "max_macros", "min_macro_types"] as const;
 const num = (s: string) => (s.trim() === "" ? undefined : Number(s));
 
 /** The first thing wrong with the values, in the user's language, or "". */
@@ -29,6 +29,8 @@ export function filterError(f: Filters): string {
     if (lo.trim() !== "" && hi.trim() !== "" && Number(lo) > Number(hi)) return t("{label}：最小值不能大于最大值", { label: t(label) });
   }
   if (f.macros === "required" && f.max_macros.trim() === "0") return t("「含硬宏」时数量上限不能是 0");
+  if (f.macros === "required" && (num(f.min_macro_types) === 0 ||
+      (num(f.min_macro_types) ?? 1) > (num(f.max_macros) ?? Infinity))) return t("种类数应大于零且不超过实例上限");
   return "";
 }
 
@@ -43,6 +45,8 @@ export function cleanFilters(f: Filters): Record<string, any> | undefined {
     const lo = num(f.min_macros), hi = num(f.max_macros);
     if (lo !== undefined && lo > 1) out.min_macros = lo;
     if (hi !== undefined) out.max_macros = hi;
+    if (num(f.min_macro_types)) out.min_macro_types = num(f.min_macro_types);
+    if (f.gds) out.macro_layout = "gds";
   }
   if (f.testbench !== "any") out.testbench = f.testbench;
   return Object.keys(out).length ? out : undefined;
@@ -72,6 +76,8 @@ export function filterChips(c?: Record<string, any> | null): string[] {
     const r = rangeText(c.min_macros && c.min_macros > 1 ? c.min_macros : undefined, c.max_macros);
     chips.push(r ? t("硬宏 {r} 个", { r }) : t("含硬宏"));
   }
+  if (c.min_macro_types) chips.push(t("至少 {n} 种硬宏", { n: c.min_macro_types }));
+  if (c.macro_layout === "gds") chips.push(t("真实 GDS"));
   if (c.testbench === "required") chips.push(t("带测试平台"));
   else if (c.testbench === "absent") chips.push(t("不带测试平台"));
   return chips;
@@ -155,16 +161,26 @@ export default function FilterPanel({ value, onChange, mode }: { value: Filters;
         <Row title={t("硬宏")} when={find
           ? t("按综合后网表里硬宏实例（如 SRAM 宏）的个数计。没有例化任何平台硬宏的设计，不用综合就能确定是 0 个。")
           : t("按综合后网表里硬宏实例（如 SRAM 宏）的个数计，在布局布线前检查。")}>
-          <Seg label={t("硬宏")} value={value.macros} onChange={(v) => set({ macros: v, ...(v === "required" ? {} : { min_macros: "", max_macros: "" }) })}
+          <Seg label={t("硬宏")} value={value.macros} onChange={(v) => set({ macros: v, ...(v === "required" ? {} : { min_macros: "", max_macros: "", min_macro_types: "", gds: false }) })}
             options={[["any", "不限"], ["none", "不含硬宏"], ["required", "含硬宏"]]} />
           {value.macros === "required" && (
             <div className="mt-2.5">
               <Range lo={value.min_macros} hi={value.max_macros} onLo={(v) => set({ min_macros: v })} onHi={(v) => set({ max_macros: v })}
                 label={t("硬宏数量")} unit={t("个硬宏实例")} />
+              <div className="mt-3 flex flex-wrap items-center gap-4 text-sm">
+                <label className="flex items-center gap-2">{t("最少种类")}
+                  <input className="input w-24" inputMode="numeric" placeholder="1" value={value.min_macro_types}
+                    onChange={(e) => set({ min_macro_types: e.target.value })} />
+                </label>
+                <label className="flex items-center gap-2">
+                  <input type="checkbox" checked={value.gds} onChange={(e) => set({ gds: e.target.checked })} />
+                  {t("每种硬宏都要有真实 GDS")}
+                </label>
+              </div>
             </div>)}
         </Row>
         <Row title={t("测试平台")} when={find
-          ? t("指仓库里有直接驱动该设计的测试平台（例化它的仿真文件，或以它为顶层的 cocotb）。仓库里一个测试文件都没有时，不用下载就能排除。")
+          ? t("按所选顶层核对仿真文件或 cocotb 配置。文件名只用于排序，未执行仿真。")
           : t("指源码目录或仓库里有直接驱动该设计的测试平台，综合前检查。")}>
           <Seg label={t("测试平台")} value={value.testbench} onChange={(v) => set({ testbench: v })}
             options={[["any", "不限"], ["required", "必须有"], ["absent", "不能有"]]} />

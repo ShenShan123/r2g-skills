@@ -10,6 +10,8 @@ file), and every script takes the same flags.
 | RTL size | `--min-rtl-loc N` `--max-rtl-loc N` | non-empty, comment-stripped lines of the design's own file bundle |
 | circuit size | `--min-cells N` `--max-cells N` | instances in the synthesized netlist |
 | hard macros | `--macros any\|none\|required` `--min-macros N` `--max-macros N` | instances of platform hard-macro masters in the synthesized netlist |
+| hard macro variety | `--min-macro-types N` | distinct instantiated masters after synthesis |
+| hard macro layout | `--macro-layout any\|gds` | GDS availability for every instantiated master |
 | testbench | `--testbench any\|required\|absent` | a testbench that drives THIS design's top |
 
 A hard macro is a LEF `MACRO` of `CLASS BLOCK` with a same-stem liberty in the
@@ -38,9 +40,9 @@ Standing defaults: the `filters` block of `references/candidate_policy.json`
 | Stage | Cost | Script | What is decided there |
 | --- | --- | --- | --- |
 | 0 query | none (rides the search) | `discover_repo_manifest_candidates.py` | repository size qualifiers (`size:`), so oversized and, with `--min-rtl-loc`, undersized repositories are never returned; under `--macros required`, the search asks for the platform's macro family by name (below) |
-| 1 file listing | one API call, no clone | same (`--prescreen-limit`, default 12) | total HDL too small for `--min-rtl-loc`; smallest HDL file already above `--max-rtl-loc`; no testbench-like file under `--testbench required`; no HDL at all. Such rows get `clone_decision=skip_filter` and `clone_repo_manifest.py` does not clone them |
-| 2 source | a clone, no synthesis | `discover_download_candidates.py`, `expand_candidates.py` plan pass | exact RTL lines; exact testbench; `--macros required` on a bundle that instantiates no platform macro (exactly 0, so no synthesis is needed); a cell range the line count rules out |
-| 3 netlist | one synthesis | `expand_candidates.py` | exact cell count, exact hard-macro instance count |
+| 1 file listing | one API call, no clone | repository discovery | A complete listing can exclude a repository without HDL or one whose total known HDL bytes cannot hold the minimum line count. Filename hints affect priority. |
+| 2 source | a clone, no synthesis | discovery and expansion | Count RTL lines, check top-specific driver evidence and look for platform macros. Rank candidates by fit. |
+| 3 netlist | one synthesis | expansion and job pipeline | Measure cells, hard-macro instances and distinct masters. Check requested layout files against the platform catalog. |
 
 Three verdicts: `pass`, `reject`, `unknown`. Unknown is never a pass. Every
 reason carries a `basis`:
@@ -103,7 +105,7 @@ the likely range and `low` become the corpus's own; `high` only ever widens.
 The accurate number is the netlist's: it costs one synthesis and is checked
 before any place-and-route. Bytes per RTL line, used by the file-listing
 stage, were measured on the same designs (23 / 44 / 79 at the 5th / 50th /
-95th percentile; the bounds used are 12 and 160).
+95th percentile). Byte-to-line ratios guide priority only.
 
 ## A filtered design is not a failure
 
@@ -113,13 +115,17 @@ design directories, so a filtered design appears in neither:
 - no `index.csv` row, no `<out_root>/<design>/` directory;
 - one row in the ledger `<out_root>/_filtered/filtered.csv` (`design, top,
   stage, basis, criterion, reason, rtl_loc, cells, macro_count, has_testbench,
-  source_path, filters, at`);
+  source_path, measurement_key, filters, at`);
 - for a design rejected after synthesis, its evidence (netlist, logs,
   `filter_meta.json`) under `<out_root>/_filtered/<design>/`;
 - `filter_summary.json` per round, with `synthesis_runs_avoided`.
 
-A later round with different filters reuses the ledger's exact numbers
-instead of synthesizing again. Accepted designs carry the measured values in
+A cached rejection can be reused when the platform, source identity, top,
+catalog metadata and candidate still match. Hidden includes or memory reads
+disable that shortcut. Use `--force` after a toolchain change.
+The source check reads current files on each filtered round.
+An earlier exact count may rule a design out without
+another synthesis run. Accepted designs carry the measured values in
 `index.csv` (`rtl_loc`, `macro_count`, `has_testbench`) and in
 `design_meta.json` (`acquisition_metrics`, `platform_macros`), which is what
 `promote_candidates.py` checks when given the same flags (`filtered_out` /
@@ -202,3 +208,52 @@ and nothing matched ends `done` with `result.no_match` ("No match"), not
 `failed`. `search_rtl` and `/api/rtl/search` take a `platform`, which selects
 the macro family searched for. The web UI's
 "Find RTL" page and the optional filter step on the start page set them.
+
+## Verified collection jobs
+
+Pass an optional collection object to start_job, start_batch or POST /api/jobs.
+For example, this object requests ten passing designs with at most 24 attempts.
+
+    {"target": 10, "max_attempts": 24, "minutes_per_design": 90, "history": true}
+
+The Web Find RTL page has the same controls. Normal submissions keep their
+existing behavior. The job stores the ordered reserve and admits only the
+missing number of designs, bounded by the worker and attempt limits. Failed
+and filtered attempts consume a slot in the attempt budget. A candidate whose
+testbench evidence already contradicts the testbench filter is never admitted:
+the source gate must reject it, so it is counted in result.collection.ineligible
+instead of spending an attempt. A graph or image
+delivery counts after signoff and dataset verification. Signoff-only jobs use
+the signoff verdict. Check result.collection.stop for target_reached,
+attempt_limit, pool_exhausted or cancelled. A partially successful job may
+finish with status done and still be below target.
+
+An optional repositories array accepts up to 30 explicit HTTPS project URLs
+on GitHub, GitLab or Gitee. The scheduler fetches one repository when the
+existing pool and active work are empty. The UI requires a separate opt-in.
+Each fetch uses the same ranked list as Find RTL, with up to 40 rows.
+Authorization to process repositories includes executing the usual local
+design flow. Check the license and trust the sources before opting in.
+
+The time budget starts when the design obtains a local execution slot. It
+bounds subprocess execution across stages. Queueing, cloning and packaging
+are outside this limit. Time between interruption and recovery counts toward
+a started deadline.
+
+Static testbench evidence links an HDL driver or a cocotb configuration to
+a specific top. No simulation is executed. A truncated scan cannot establish
+absence. A platform with no macro catalog binds no hard macro, so its netlist
+holds exactly 0: macros=none passes and a macro requirement is rejected, both
+before synthesis.
+A layout requirement checks for a library GDS file. Physical signoff is separate.
+
+The shared priority function ranks expected size fit first. Equal cell-count
+fits prefer smaller RTL bundles. Optionally, equally suitable candidates with
+enough history are ordered by median seconds divided by a smoothed pass rate.
+Feedback uses recent local collection jobs with matching platform, output and
+parameter overrides. Each source contributes once per group. Groups need five
+distinct sources, bucketed by powers of four in RTL lines and macro presence.
+A run stopped by its time limit counts as a failure at the time it used;
+filtered, restarted and internal-error runs are left out.
+Set history to false to bypass this adjustment. This ranking cannot certify a
+design or relax the acceptance filters.

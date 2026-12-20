@@ -67,8 +67,8 @@ if {{[llength [all_outputs]] > 0}} {{
 }}
 """
 
-_MODULE_RE = re.compile(r"^\s*module\s+([A-Za-z_][\w$]*)", re.M)
-_INST_RE = re.compile(r"^\s*([A-Za-z_][\w$]*)\s+(?:#\s*\(.*?\)\s*)?([A-Za-z_][\w$]*)\s*\(", re.M | re.S)
+_MODULE_RE = re.compile(r"\bmodule\s+(?:(?:automatic|static)\s+)?([A-Za-z_][\w$]*)")
+_INST_RE = re.compile(r"^\s*([A-Za-z_][\w$]*)\s+(?:#\s*\(.*?\)\s*)?([A-Za-z_][\w$]*)\s*(?:\[[^;\]]+\]\s*)?\(", re.M | re.S)
 _KEYWORDS = {"module", "input", "output", "inout", "wire", "reg", "logic", "assign", "always",
              "if", "else", "case", "for", "function", "task", "begin", "end", "initial",
              "generate", "localparam", "parameter", "integer", "genvar", "return"}
@@ -158,16 +158,19 @@ def _strip_param_overrides(text: str) -> str:
     return "".join(out)
 
 
-def module_candidates(files: list[Path]) -> tuple[list[str], list[str]]:
+def module_candidates(files: list[Path], *, skip_drivers: bool = False) -> tuple[list[str], list[str]]:
     """(uninstantiated modules, every defined module), in source order."""
+    from . import rtl_search
     defined, used = [], set()
     for f in files:
+        if skip_drivers and rtl_search.filters_mod().driver_file(f):
+            continue
         if f.suffix.lower() in (".vh", ".svh"):
             continue
         t = _strip_param_overrides(_strip_comments(f.read_text(errors="replace")))
         defined += _MODULE_RE.findall(t)
         for body in re.split(r"\bmodule\b", t)[1:]:
-            for typ, _inst in _INST_RE.findall(body.split("endmodule")[0]):
+            for typ, _inst in _INST_RE.findall(body.split("endmodule")[0].replace(";", ";\n")):
                 if typ not in _KEYWORDS:
                     used.add(typ)
     defined = list(dict.fromkeys(defined))
@@ -198,7 +201,7 @@ def infer_top(files: list[Path], hint: str | None = None) -> tuple[str, str]:
     If several are uninstantiated (e.g. an unused helper module in a library
     file) and exactly one is named like `hint` (the folder), take it and say
     so. Otherwise ambiguity is an error, never a guess."""
-    tops, defined = module_candidates(files)
+    tops, defined = module_candidates(files, skip_drivers=True)
     if not defined:
         raise ValueError("no module definition found in the HDL files")
     if len(tops) == 1:
@@ -266,7 +269,14 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
                 fixes.append({"recipe": "header_not_source", "file": str(f.relative_to(base)),
                               "detail": "清单把 %s 文件列成了源文件，它不是可单独编译的 Verilog，不编译" % f.suffix})
     else:
-        sources, fixes, missing = frontend.fix_sources(copied, base, rtl, original_paths=original_paths)
+        # A collocated simulation driver must remain available to acquisition
+        # without becoming a synthesis input. Explicit manifests win.
+        from . import rtl_search
+        rules = rtl_search.filters_mod()
+        hdl = {p for p in copied if p.suffix.lower() in (".v", ".sv")}
+        keep = {p for p in hdl if not rules.driver_file(original_paths[p], keep_top=top)}
+        sources, fixes, missing = frontend.fix_sources(
+            copied, base, rtl, only=keep if keep != hdl else None, original_paths=original_paths)
     if not sources:
         raise ValueError("no compilable Verilog/SystemVerilog source under %s" % src)
     inc_dirs = sorted({str(p.parent) for p in copied} | ({str(rtl)} if path_map else set()) |
@@ -290,6 +300,7 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
         "source": str(src),
         "source_path_map": path_map,
         "files": [str(p) for p in sources],
+        "filter_files": [str(p) for p in (listed or files)],
         "include_dirs": inc_dirs,
         "defines": manifest.get("defines") or [],
         "frontend_fixes": fixes,

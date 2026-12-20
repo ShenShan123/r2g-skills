@@ -568,7 +568,8 @@ def promote_one(design: str, *, out_root: Path, base_dir: Path, args,
         verdict = acquire_filters.combine(
             [r for r in source["reasons"] if r["criterion"] in ("rtl_loc", "testbench")]
             + acquire_filters.post_synth_verdict(
-                spec, m.get("cells_netlist"), m.get("macro_count"))["reasons"])
+                spec, m.get("cells_netlist"), m.get("macro_count"),
+                masters=m.get("macros"), physical=m.get("physical"))["reasons"])
         if verdict["verdict"] != acquire_filters.PASS:
             result["status"] = ("filtered_out" if verdict["verdict"] == acquire_filters.REJECT
                                 else "filter_unverified")
@@ -1060,6 +1061,15 @@ def promote_one(design: str, *, out_root: Path, base_dir: Path, args,
                 return _fail_after_init(result)
             extra["ADDITIONAL_LEFS"] = " ".join(catalog[n]["lef"] for n in bound_macros)
             extra["ADDITIONAL_LIBS"] = " ".join(catalog[n]["lib"] for n in bound_macros)
+            layout_files = [catalog[n]["gds"] for n in bound_macros if catalog[n].get("gds")]
+            if spec and spec.macro_layout == "gds":
+                missing_gds = [n for n in m.get("macros", {}) if not catalog.get(n, {}).get("gds")]
+                if missing_gds:
+                    result.update(status="platform_macro_unavailable",
+                                  reason="missing GDS on promotion platform for " + ", ".join(missing_gds))
+                    return _fail_after_init(result)
+            if layout_files:
+                extra["ADDITIONAL_GDS"] = " ".join(layout_files)
             result["platform_macros"] = bound_macros
         config_text = render_config_mk(
             (assets / "config-template.mk").read_text(encoding="utf-8"),
