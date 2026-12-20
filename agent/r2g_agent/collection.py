@@ -93,7 +93,7 @@ def estimates(rows):
         group = info.get("acquisition_group")
         elapsed = info.get("elapsed_seconds")
         if (not key or not group or row["status"] not in ("passed", "failed") or info.get("filtered")
-                or not elapsed or elapsed <= 0 or info.get("restarts")
+                or not elapsed or elapsed <= 0 or info.get("restarts") or info.get("resumed_after_start")
                 or str(info.get("reason", "")).startswith("内部错误")):
             continue
         groups[tuple(group)].setdefault(key, (elapsed, row["status"] == "passed"))

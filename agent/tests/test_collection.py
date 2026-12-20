@@ -328,3 +328,50 @@ def test_a_candidate_the_testbench_gate_must_reject_is_never_admitted(pipe, tmp_
     assert fetched == ["https://github.com/org/b"]
     assert [d["name"] for d in job["designs"]] == ["b_top"]               # the bare copy never ran
     assert collection.state(job)["ineligible"] == 1
+
+
+def test_only_ineligible_candidates_finish_without_fake_failures(pipe, tmp_path):
+    jid = pipe.submit([source(tmp_path, "bare")], output="signoff",
+                      filters={"testbench": "required"}, collection=dict(target=1, max_attempts=1))
+    pipe._replenish(jid)
+    assert pipe.finalize_if_done(jid)
+    job = pipe.store.job(jid)
+    assert job["result"]["collection"]["stop"] == "pool_exhausted"
+    assert job["result"]["collection"]["ineligible"] == 1
+    assert job["result"]["collection"]["attempts"] == 0
+    assert job["status"] == "done" and job["result"]["no_match"]
+    assert job["result"]["failed"] == job["result"]["filtered"] == 0
+
+
+def test_graceful_recovery_retains_deadline_but_excludes_downtime_from_history(pipe, tmp_path):
+    jid = pipe.submit([source(tmp_path, "a")], output="signoff",
+                      collection=dict(target=1, max_attempts=1, minutes_per_design=1))
+    pipe._replenish(jid)
+    since = time.time() - 120
+    pipe.store.set_design(jid, "a", status="running", detail={
+        "owner": "999999999:1", "slot_started": since, "graceful_stop": True})
+    pipe.recover(resume=True)
+    detail = pipe.store.design(jid, "a")["detail"]
+    assert detail["restarts"] == 0 and detail["slot_started"] == since
+    with pytest.raises(pipeline.DesignBudgetExpired):
+        pipe._sh(jid, "a", "synth", ["unused"], tmp_path)
+    pipe.store.set_design(jid, "a", status=FAILED, detail={"budget_expired": True})
+    records = [pipe.store.design(jid, "a")]
+    group = detail["acquisition_group"]
+    records.extend(dict(status=PASSED, detail=dict(acquisition_key=str(n),
+                        acquisition_group=group, elapsed_seconds=10)) for n in range(4))
+    assert not collection.estimates(records)
+
+
+def test_ineligible_pool_does_not_hide_a_failed_reserve_download(pipe, tmp_path, monkeypatch):
+    def fail(*args):
+        raise OSError("fixture")
+    monkeypatch.setattr(rtl_search, "fetch", fail)
+    jid = pipe.submit([source(tmp_path, "bare")], output="signoff",
+                      filters={"testbench": "required"}, collection=dict(
+                          target=1, max_attempts=1, repositories=["https://github.com/org/missing"]))
+    pipe._replenish(jid)
+    assert pipe.finalize_if_done(jid)
+    job = pipe.store.job(jid)
+    assert job["status"] == FAILED and not job["result"].get("no_match")
+    assert job["spec"]["collection"]["fetch_errors"] == 1

@@ -124,6 +124,33 @@ try:
             tx.wait_for()
             assert tx.is_enabled() and tm.is_disabled()
             print("PASS catalog restrictions, stale query guard and per-top TB evidence")
+            rtl_search.macro_catalog = lambda _: {}
+            page.goto(base + "/find?lang=zh")
+            page.get_by_role("button", name="不含硬宏", exact=True).click()
+            page.get_by_label("搜索关键词").fill("counter")
+            page.get_by_role("button", name="搜索", exact=True).click()
+            with page.expect_response(lambda r: r.url.endswith("/api/rtl/fetch")) as res:
+                page.get_by_role("button", name="查看设计").first.click()
+            tx.check()
+            assert start.is_enabled()
+            assert page.get_by_label("按通过数量自动补充").is_visible()
+            assert not page.get_by_text("证据不足").count()
+            assert not page.get_by_role("alert").count()
+            page.get_by_role("button", name="含硬宏", exact=True).click()
+            page.get_by_role("button", name="搜索", exact=True).click()
+            page.get_by_text(re.compile("当前工艺库无法满足")).wait_for()
+            assert not start.count()
+            result = page.request.post(base + "/api/jobs", data={
+                "designs": [{"path": res.value.json()["local_path"], "top": "timer"}],
+                "filters": {"testbench": "required"}, "collection": {"target": 1, "max_attempts": 1},
+            })
+            assert result.ok, result.text()
+            jid = result.json()["job_id"]
+            page.goto(base + "/jobs/" + jid + "?lang=zh")
+            page.get_by_text("派发前已排除 1 个，不占尝试次数").wait_for()
+            page.get_by_text("没有设计符合筛选条件（1 个已筛除）").wait_for()
+            assert pipe.store.job(jid)["result"]["no_match"] and runs == ["tx", "rx"]
+            print("PASS empty macro catalog and empty eligible pool")
             page.set_viewport_size({"width": 390, "height": 844})
             page.goto(base + "/find?lang=en")
             page.locator('input[maxlength="200"]').fill("uart")

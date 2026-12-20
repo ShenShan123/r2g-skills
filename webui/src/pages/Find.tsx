@@ -45,7 +45,7 @@ function DesignRow({ d, repo, picked, onPick, onTop }: { d: FoundDesign; repo: s
   const why = (c: string) => d.filter_reasons.find((r: FilterReason) => r.criterion === c);
   const usable = d.self_contained && d.top_candidates.length > 0;
   const rejected = d.filter === "reject";
-  const unverified = why("testbench")?.verdict === "unknown" || (d.macro_refs === null && !!why("macros"));
+  const unverified = why("testbench")?.verdict === "unknown" || why("macros")?.verdict === "unknown" && d.macro_refs === null;
   const can = d.selectable ?? (usable && !rejected && !unverified);
   const cells = why("cells");
   return (
@@ -65,7 +65,7 @@ function DesignRow({ d, repo, picked, onPick, onTop }: { d: FoundDesign; repo: s
           <Metric verdict={why("testbench")?.verdict} title={d.testbench_files.join("\n") || undefined}
             text={d.has_testbench === true ? t("有测试平台") : d.has_testbench === false ? t("无测试平台") : t("测试平台未知")} />
           <Metric verdict={why("macros")?.verdict} title={t("硬宏数量以综合后网表为准")}
-            text={d.macro_refs === null ? t("平台宏库不可用") : d.platform_macros.length ? t("例化硬宏 {names}", { names: d.platform_macros.join(", ") }) : t("未例化硬宏")} />
+            text={d.macro_refs === null ? t("无可绑定的平台硬宏") : d.platform_macros.length ? t("例化硬宏 {names}", { names: d.platform_macros.join(", ") }) : t("未例化硬宏")} />
           {!!d.platform_macros.length && d.macro_layouts && (
             <Metric text={t("带 GDS 的种类 {n}/{total}", { n: d.macro_layouts.length, total: d.platform_macros.length })} />)}
           <Metric verdict={cells?.verdict === "reject" ? "reject" : undefined}
@@ -259,7 +259,7 @@ export default function Find() {
   const available = kept.filter((r) => !fetched[r.url]);
   const extra = collect && reserve ? available.map((r) => r.url) : [];
   const catalog = result?.catalog ?? Object.values(fetched).find((r) => r.data)?.data?.catalog;
-  const unsupported = !stale && !!catalog && (clean?.macros !== undefined && !catalog.masters ||
+  const unsupported = !stale && !!catalog && (clean?.macros === "required" && !catalog.masters ||
     clean?.macro_layout === "gds" && !catalog.layouts || (clean?.min_macro_types ?? 0) >
       (clean?.macro_layout === "gds" ? catalog.layouts : catalog.masters));
   const validCount = (x: string, max: number) => /^\d+$/.test(x) && Number(x) >= 1 && Number(x) <= max;

@@ -222,7 +222,9 @@ missing number of designs, bounded by the worker and attempt limits. Failed
 and filtered attempts consume a slot in the attempt budget. A candidate whose
 testbench evidence already contradicts the testbench filter is never admitted:
 the source gate must reject it, so it is counted in result.collection.ineligible
-instead of spending an attempt. A graph or image
+instead of spending an attempt. If this leaves an empty pool with no download
+errors, the job reports no_match with zero attempts. The job page shows the
+pre-dispatch exclusion count separately from dispatched attempts. A graph or image
 delivery counts after signoff and dataset verification. Signoff-only jobs use
 the signoff verdict. Check result.collection.stop for target_reached,
 attempt_limit, pool_exhausted or cancelled. A partially successful job may
@@ -253,7 +255,8 @@ enough history are ordered by median seconds divided by a smoothed pass rate.
 Feedback uses recent local collection jobs with matching platform, output and
 parameter overrides. Each source contributes once per group. Groups need five
 distinct sources, bucketed by powers of four in RTL lines and macro presence.
-A run stopped by its time limit counts as a failure at the time it used;
-filtered, restarted and internal-error runs are left out.
+A run stopped by its time limit counts as a failure at the time it used.
+Filtered runs, internal errors and runs resumed after obtaining a slot are
+excluded. An orderly shutdown also leaves downtime in the deadline clock.
 Set history to false to bypass this adjustment. This ranking cannot certify a
 design or relax the acceptance filters.

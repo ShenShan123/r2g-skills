@@ -96,6 +96,8 @@ export default function JobDetail() {
   const passed = ds.filter((d) => d.status === "passed").length;
   const failed = ds.filter((d) => viewStatus(d) === "failed").length;
   const filtered = ds.filter((d) => viewStatus(d) === "filtered").length;
+  const ineligible = job.result?.collection?.ineligible ?? collection?.ineligible ?? 0;
+  const excluded = filtered + ineligible;
   const cancelled = ds.filter((d) => d.status === "cancelled").length;
   const running = ds.filter((d) => d.status === "running").length;
   const pending = ds.filter((d) => d.status === "pending").length;
@@ -137,6 +139,8 @@ export default function JobDetail() {
           <strong className="text-accent">{t("有效交付 {n}/{total}", { n: passed, total: collection.target })}</strong>
           <span>{t("已尝试 {n}/{total}", { n: ds.length, total: collection.max_attempts })}</span>
           <span className="text-muted">{t("已去重 {n} 个，已读取 {m} 个候补仓库", { n: collection.duplicates, m: collection.fetched })}</span>
+          {ineligible > 0 && <span className="text-muted">
+            {t("派发前已排除 {n} 个，不占尝试次数", { n: ineligible })}</span>}
           {job.result?.collection?.stop && <span className="chip bg-panel2">
             {t(({ target_reached: "已达到目标", pool_exhausted: "候选已用完", attempt_limit: "已达尝试上限",
               cancelled: "已停止" } as Record<string, string>)[job.result.collection.stop] ?? job.result.collection.stop)}</span>}
@@ -152,9 +156,9 @@ export default function JobDetail() {
               {now && running > 0 && !stopping && <div className="mt-1 truncate text-sm text-muted">{now.design ?? ""} {tb(now.message)}</div>}
             </>) : (
             <>
-              <div className="font-semibold">{job.status === "cancelled" ? t("任务已停止：{n} 个设计已取消", { n: cancelled }) : passed ? t("完成：{n}/{total} 个设计通过", { n: passed, total: ds.length }) : failed === 0 && filtered ? t("没有设计符合筛选条件（{n} 个已筛除）", { n: filtered }) : t("没有设计通过（{n}/{total} 失败）", { n: failed, total: ds.length })}</div>
+              <div className="font-semibold">{job.status === "cancelled" ? t("任务已停止：{n} 个设计已取消", { n: cancelled }) : passed ? t("完成：{n}/{total} 个设计通过", { n: passed, total: ds.length }) : (job.result?.no_match || (failed === 0 && filtered)) ? t("没有设计符合筛选条件（{n} 个已筛除）", { n: excluded }) : t("没有设计通过（{n}/{total} 失败）", { n: failed, total: ds.length })}</div>
               <div className="mt-1 text-sm text-muted">
-                {job.status === "cancelled" ? t("已完成的结果和报告保留。") : passed ? (signoffOnly ? t("通过的设计都已签核（DRC、LVS 干净）。") : t("通过的设计都已签核（DRC、LVS 干净）并通过数据集校验，已打包。")) : failed === 0 && filtered ? t("它们在综合前或布局布线前就停止了，没有占用后续算力。可以放宽条件后重新提交。") : t("点开失败的设计查看原因，或让 agent 帮你分析。")}
+                {job.status === "cancelled" ? t("已完成的结果和报告保留。") : passed ? (signoffOnly ? t("通过的设计都已签核（DRC、LVS 干净）。") : t("通过的设计都已签核（DRC、LVS 干净）并通过数据集校验，已打包。")) : (job.result?.no_match || (failed === 0 && filtered)) ? t("它们在综合前或布局布线前就停止了，没有占用后续算力。可以放宽条件后重新提交。") : t("点开失败的设计查看原因，或让 agent 帮你分析。")}
                 {passed > 0 && failed > 0 && !signoffOnly && t(" {n} 个失败的设计不在数据集里。", { n: failed })}{t(" 用时 {m} 分钟。", { m: minutes })}
               </div>
             </>)}

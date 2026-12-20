@@ -392,6 +392,7 @@ class Pipeline:
             try:
                 acquisition.reserve_repo(spec, self.store)
             except (ValueError, OSError, RuntimeError, subprocess.SubprocessError, KeyError, TypeError) as exc:
+                cfg["fetch_errors"] = cfg.get("fetch_errors", 0) + 1
                 self.store.event(jid, None, "job", "warn", "候补仓库读取失败，已跳过", {"error": type(exc).__name__})
         start = state["attempts"]
         ws = r2g_home() / "workspace" / jid
@@ -449,7 +450,12 @@ class Pipeline:
         n_filtered = sum(1 for d in j["designs"]
                          if d["status"] == FAILED and (d.get("detail") or {}).get("filtered"))
         n_failed = sts.count(FAILED) - n_filtered
-        clean_no_match = bool(not n_ok and n_filtered and not n_failed and not sts.count(CANCELLED))
+        # A pool exhausted entirely by the source gate has no design rows.
+        # Preserve download failures and cancellations as distinct outcomes.
+        excluded_only = (collection and collection["stop"] == "pool_exhausted" and not sts
+                         and collection["ineligible"] and not j["spec"]["collection"].get("fetch_errors"))
+        clean_no_match = bool(excluded_only or
+                              (not n_ok and n_filtered and not n_failed and not sts.count(CANCELLED)))
         status = CANCELLED if self.store.cancel_requested(jid) else (
             "done" if n_ok or clean_no_match else FAILED)
         result = {"passed": n_ok, "total": len(sts), "failed": n_failed, "filtered": n_filtered}
@@ -549,8 +555,12 @@ class Pipeline:
                                           detail={"failed_stage": d["stage"], "reason": msg})
                     self.store.event(jid, d["name"], d["stage"], "fail", msg)
                     continue
-                self.store.set_design(jid, d["name"], status="pending", stage="prepare",
-                                      detail={"restarts": restarts, "graceful_stop": None})
+                update = {"restarts": restarts, "graceful_stop": None}
+                if det.get("slot_started"):
+                    # Preserve the original deadline. Wall time after recovery
+                    # includes downtime even after an orderly shutdown.
+                    update["resumed_after_start"] = True
+                self.store.set_design(jid, d["name"], status="pending", stage="prepare", detail=update)
                 self.store.event(jid, d["name"], "prepare", "warn",
                                  "服务重启后从头重新运行" if d["status"] == RUNNING else "服务重启后继续排队")
                 top = det["requested_top"] if "requested_top" in det else det.get("top")
