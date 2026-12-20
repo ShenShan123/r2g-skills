@@ -211,12 +211,19 @@ class ShortCard(EngineerMemory):
         actual=executed_move(result)
         if actual:self.reference_attempted.add(actual)
 
-    def binding(self, option):
+    def option_bindings(self, options):
+        """One fresh proof per menu operation. Never cache across a model or tool call."""
+        if not options:
+            return []
+        from repair_context import capture
         project = self.base.project
         config = (project/'constraints/config.mk').read_text()
-        from repair_context import capture
-        return digest([self.last['judged_run'], config, self.manifest, option,
-                       capture(project,self.last)['proof']])
+        proof = capture(project, self.last)['proof']
+        return [(o, digest([self.last['judged_run'], config, self.manifest, o, proof]))
+                for o in options]
+
+    def binding(self, option):
+        return self.option_bindings([option])[0][1]
 
     def agent_context(self, observation, gateway):
         self.offer = None

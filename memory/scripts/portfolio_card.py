@@ -222,21 +222,23 @@ class PortfolioCard(DynamicCard):
         return self.menu[0] if self.menu else None
 
     def bind_offer(self,o):
+        return self._offer(o,self.binding(o))
+
+    def _offer(self,o,token):
         move=identity(o)
-        token=self.binding(o)
         return dict(tool_id='engineer-reference@'+token[:16],token=token,card=o,
                     identity=move,state_key=self.presentation_key(move))
 
     def rebound_option(self):
         self.next_option()
-        hits=[o for o in self.menu if self.binding(o)==self.offer['token']]
+        hits=[o for o,token in self.option_bindings(self.menu) if token==self.offer['token']]
         return hits[0] if len(hits)==1 else None
 
     def present_menu(self,observation):
         cards=[]
         self.offers={}
-        for o in self.menu:
-            offer=self.bind_offer(o)
+        for o,token in self.option_bindings(self.menu):
+            offer=self._offer(o,token)
             a=args(o)
             card=dict(id=o['id'],tool_id=offer['tool_id'],source='engineer_experience',
                        authority='optional_reference',set=a['set'],unset=[],rerun_from=a['rerun_from'],

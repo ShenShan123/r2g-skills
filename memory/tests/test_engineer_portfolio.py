@@ -144,15 +144,24 @@ def test_bind_policy_before_writing_snapshot(tmp_path, monkeypatch, policy):
         assert writes == [tmp_path / '.tehm-store']
 
 
-def test_dual_menu_rebind_and_reject_tamper(tmp_path):
+def test_dual_menu_rebind_and_reject_tamper(tmp_path, monkeypatch):
     from types import SimpleNamespace
     from t2_tehm_agent_memory import digest
     m = PortfolioCard.__new__(PortfolioCard)
     m.base = SimpleNamespace(project=tmp_path)
     m.event = lambda *args: None
     m.adder_evidence = {}
-    m.binding = digest
-    m.presentation_key = lambda x: x
+    m.last = {'judged_run':'run'}
+    m.manifest = {'platform':'sky130hd'}
+    (tmp_path/'constraints').mkdir()
+    config = tmp_path/'constraints/config.mk'
+    config.write_text('initial')
+    calls = []
+    proof = {'run':'run', 'hashes':{'sta':'a'}}
+    def capture(project, last):
+        calls.append(last['judged_run'])
+        return {'proof':proof.copy()}
+    monkeypatch.setattr('repair_context.capture', capture)
     m.menu = []
     for name, key in [('a', 'ADDER_MAP_FILE'), ('b', 'ABC_CLOCK_PERIOD_IN_PS')]:
         args = dict(rerun_from='synth', set={key: '' if name == 'a' else '4500'}, unset=[])
@@ -160,6 +169,20 @@ def test_dual_menu_rebind_and_reject_tamper(tmp_path):
                            proposed_operation=dict(arguments=args)))
     obs = {'available_repair_actions': []}
     payload = m.present_menu(obs)
+    assert calls==['run']
+    for offer in m.offers.values():
+        assert offer['token']==digest(['run','initial',m.manifest,offer['card'],proof])
+    m.next_option = lambda: None
+    assert m.rebound_option()==m.offer['card']
+    assert len(calls)==2
+    proof['hashes']={'sta':'changed'}
+    assert m.rebound_option() is None
+    proof['hashes']={'sta':'a'}
+    config.write_text('changed')
+    assert m.rebound_option() is None
+    config.write_text('initial')
+    assert m.rebound_option()==m.offer['card']
+    assert len(calls)==5
     m.request_receipt = {'context_sha256': sha256(payload).hexdigest()}
     selected = obs['available_repair_actions'][1]['tool_id']
     assert m.focus(dict(operation='tool', arguments=dict(tool_id=selected)))['card']['id'] == 'b'
