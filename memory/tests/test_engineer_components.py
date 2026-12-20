@@ -142,3 +142,51 @@ def test_booth_validation_is_factorial():
     assert v=={'base':{},'map_off':{'ADDER_MAP_FILE':''},'booth':{'R2G_USE_BOOTH':'1'},
                'booth_remap':{'R2G_USE_BOOTH':'1','ADDER_MAP_FILE':''}}
     assert not any(list(violations(edit)) for edit in v.values())
+
+
+def test_booth_recovery_needs_bound_operands_and_area(tmp_path):
+    import engineering_pack as pack
+    from engineer_trials import booth_shapes, CANONICAL
+    raw=r"""  cell $mul $unit
+    parameter \A_WIDTH 4
+    parameter \B_WIDTH 5
+    parameter \Y_WIDTH 8
+    connect \A \left
+    connect \B \right
+  end"""
+    assert booth_shapes(raw)==[[4,5,8]]
+    for bad in (raw.replace('WIDTH 4','WIDTH 3'),raw.replace('WIDTH 8','WIDTH 7'),
+                raw.replace(r'\left',"4'0010"),raw.replace(r'\A_WIDTH',r'\B_WIDTH'),
+                raw.replace(r'\B ',r'\C ')):
+        assert not booth_shapes(bad)
+    src=tmp_path/CANONICAL
+    src.parent.mkdir()
+    src.write_text(raw)
+    proof={'hashes':{CANONICAL:hashlib.sha256(src.read_bytes()).hexdigest()}}
+    facts={'booth_shapes_preopt':booth_shapes(raw),'fa_pre_mapped':True,'fa_sum_arcs':3}
+    conf={MAP:'platform'}
+    def eligible(f=facts,c=conf,excess=12):
+        return pack.booth_parent(f,dict(stdcell_excess=excess),c.get,tmp_path,proof)
+    assert eligible()
+    assert not eligible(excess=0)
+    assert not eligible(dict(facts,fa_pre_mapped=False))
+    assert not eligible(c=dict(conf,R2G_USE_BOOTH='1'))
+    assert not eligible(c=dict(conf,SWAP_ARITH_OPERATORS='1'))
+    src.write_text(raw+'\n')
+    assert not eligible()
+
+
+def test_joint_booth_has_no_timing_credit_without_parent():
+    from trial_selection import factors
+    from engineering_pack import PACK, forecast
+    spec=PACK['actions']['remap_booth']
+    o=dict(id='remap_booth',pack=PACK['version'],proposed_operation={'arguments':{'set':spec['set']}},
+           _binding=dict(operand_source='digest',tradeoff=dict(wns_gain=1,stdcell_excess=12)))
+    ctx=dict(facts=dict(booth_shapes_preopt=[[4,5,8]],logic_ns=5,fa_sum_ns=2),deficit_ns=2)
+    assert factors(o,ctx)['score']==.5
+    assert forecast(o,{})['joint_outcome']=='UNKNOWN'
+    for k in ('wns_gain','stdcell_excess'):
+        trade={**o['_binding']['tradeoff'],k:0}
+        assert factors(dict(o,_binding=dict(operand_source='digest',tradeoff=trade)),ctx)['score']==0
+    ctx['facts'].pop('booth_shapes_preopt')
+    assert factors(o,ctx)['score']==0

@@ -43,6 +43,14 @@ def factors(option, context):
         if joint and edit.get('GPL_TIMING_DRIVEN')=='0':
             risk=max(risk,share)
         kind='resize'
+    elif (option.get('id')=='remap_booth' and mapped and edit.get('R2G_USE_BOOTH')=='1'
+            and binding.get('operand_source') and facts.get('booth_shapes_preopt')
+            and direct and _number(trade.get('stdcell_excess'))):
+        # Score only the measured parent timing opportunity. No credit for
+        # assumed Booth improvement, no presumption that a product is critical.
+        fit=min(1.,sums/gap) if gap else 0.
+        relevance=min(1.,direct/gap) if gap else 0.
+        kind='arithmetic_area'
     elif 'R2G_FA_MODE' in edit or 'SWAP_ARITH_OPERATORS' in edit:
         fit=min(1.,sums/gap) if gap else share
         relevance=min(1.,direct/gap) if mapped and gap and direct else share

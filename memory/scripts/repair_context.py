@@ -102,7 +102,7 @@ def capture(project, verdict, *, snapshot=None):
                 facts.update(mapped_with=parent['receipt']['abc_script'],
                              abc_target_ps=parent['receipt']['ps'],abc_inherited=True)
             else:
-                for k in ('abc','fa_pre_mapped','preopt_mul_operands_not_path_proof'):
+                for k in ('abc','fa_pre_mapped','preopt_mul_operands_not_path_proof','booth_shapes_preopt'):
                     facts.pop(k,None)
                 facts['abc_inherited']='UNKNOWN'
     out.update(facts=facts, path=path, deficit_ns=-observed['setup_wns'])

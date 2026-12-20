@@ -3,7 +3,7 @@ import json,math,re
 from pathlib import Path
 from hashlib import sha256
 from engineer_executor import VERSION
-from engineer_trials import remaining_edits
+from engineer_trials import remaining_edits, booth_shapes, CANONICAL
 from t2a_envelope import check_config,effective_config
 
 PACK=json.loads(Path(__file__).with_name('engineering_pack.json').read_bytes())
@@ -92,6 +92,8 @@ def donor_summary(history):
 def forecast(option, history, deficit_ns=None):
     # Do not treat a donor range as a target prediction, or add two relative growth ratios.
     out={'expected_extra_um2':'UNKNOWN'}
+    if option['id']=='remap_booth':
+        out['joint_outcome']='UNKNOWN'
     if option['id']=='remap_defer_resize':
         observed=option['_binding']['pressure']
         out.update(current_gpl_delta_um2=observed['gpl_delta_um2'],
@@ -119,6 +121,21 @@ def forecast(option, history, deficit_ns=None):
                 out['resize_proxy_um2']=round(g['placement_proxy_um2'],1)
                 out['downstream_growth_um2']=g.get('downstream_um2','UNKNOWN')
     return out
+
+def booth_parent(f,trade,live,path,proof):
+    """Keep the measured timing lever, vary the product implementation only."""
+    if (not number(trade.get('stdcell_excess')) or trade['stdcell_excess']<=0
+            or not f.get('fa_pre_mapped') or f.get('fa_sum_arcs',0)<2
+            or not f.get('booth_shapes_preopt') or not live('ADDER_MAP_FILE')
+            or live('R2G_USE_BOOTH') or live('SWAP_ARITH_OPERATORS')):
+        return False
+    source=path/CANONICAL
+    if not source.is_file() or not source.resolve().is_relative_to(path.resolve()):
+        return False
+    raw=source.read_bytes()
+    return (sha256(raw).hexdigest()==proof['hashes'].get(CANONICAL)
+            and booth_shapes(raw.decode(errors='replace'))==f['booth_shapes_preopt'])
+
 
 def bound_trials(m, combos):
     ctx=m.base.repair_context or {}
@@ -186,6 +203,8 @@ def bound_trials(m, combos):
         t=b.get('tradeoff') or {}
         if not b.get('trial_run') or not number(t.get('wns_gain')) or t['wns_gain']<=0:continue
         if logic:yield from make('remap_delay_target',b)
+        if parent.get('run_tag')==run and booth_parent(f,t,live,path,proof):
+            yield from make('remap_booth',dict(b,operand_source=proof['hashes'][CANONICAL]))
         budget=t.get('placement_budget') or {}
         if (broad and parent.get('kind')!='remap_tradeoff' and budget.get('coverage')==1
                 and (t.get('growth') or {}).get('stage')=='placement'

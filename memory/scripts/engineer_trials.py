@@ -26,10 +26,31 @@ def multiplier_inventory(text):
     return counts
 
 
+CANONICAL='results/1_1_yosys_canonicalize.rtlil'
+
+
+def booth_shapes(text):
+    """Yosys booth eligibility only, before folding. Never claim path membership."""
+    shapes=set()
+    for cell in re.findall(r'^  cell \$mul .*?^  end$',text,re.M|re.S):
+        if not multiplier_inventory(cell)['variable']:
+            continue
+        params=re.findall(r'^    parameter \\([ABY])_WIDTH (\d+)$',cell,re.M)
+        if sorted(x for x,_ in params)!=['A','B','Y']:
+            continue
+        widths=dict(params)
+        a,b,y=(int(widths[k]) for k in 'ABY')
+        if min(a,b)>=4 and y>=8:
+            shapes.add((a,b,y))
+    return [list(x) for x in sorted(shapes)]
+
+
 def read_facts(read, facts):
-    raw=read('results/1_1_yosys_canonicalize.rtlil')
+    raw=read(CANONICAL)
     if raw:
         counts=multiplier_inventory(raw)
+        if counts['variable'] and (shapes:=booth_shapes(raw)):
+            facts['booth_shapes_preopt']=shapes
         if sum(counts.values()):
             facts['preopt_mul_operands_not_path_proof']=counts
     receipts=read('executor.jsonl')
