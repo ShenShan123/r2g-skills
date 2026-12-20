@@ -11,6 +11,15 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
+def card_review(events):
+    """Proposal, choice and measured execution are different events."""
+    choices=[{k:e.get(k) for k in ('sequence','slot','skill','binding','choice')}
+             for e in events if e.get('type')=='engineering_card_choice']
+    transitions=[{k:e.get(k) for k in ('sequence','consent','prior','parent','goal')}
+                 for e in events if e.get('type')=='engineering_goal_transition']
+    return dict(choices=choices, transitions=transitions)
+
+
 def collect(path, control):
     if not path.is_file() or not path.stat().st_size:
         return dict(status='WAITING', comparable=False)
@@ -60,7 +69,7 @@ def collect(path, control):
                           violations=obs.get('area_violations')))
     return dict(status=status,comparable=not checks,issues=checks,wns=wns,
                 minutes=round(r['wall_s']/60,1) if r.get('wall_s') else None,
-                routes=dict(routes),steps=steps,reason=r.get('reason'),**costs)
+                routes=dict(routes),steps=steps,card_review=card_review(events),reason=r.get('reason'),**costs)
 
 
 def render(target, previous, baseline):
@@ -93,6 +102,16 @@ def render(target, previous, baseline):
                 notes.append(f"- {name} 相比 {label}，"+'，'.join(delta)+'。')
         if now.get('routes'):
             notes.append(f"- {name} 的选择记录为 "+'、'.join(f'{k} {v} 次' for k,v in now['routes'].items())+'。')
+        review=now.get('card_review',{})
+        cards=review.get('choices',[])
+        if cards:
+            for skill in sorted({x['skill'] for x in cards}):
+                counts=Counter(x['choice'] for x in cards if x['skill']==skill)
+                notes.append(f"- {name} 的 {skill} 在 {sum(counts.values())} 条模型决策中出现，"
+                             +'、'.join(f'{k} {v} 次' for k,v in sorted(counts.items()))
+                             +'。动作相同不证明模型依赖了该经验。')
+        for tr in review.get('transitions',[]):
+            notes.append(f"- {name} 在第 {tr['sequence']} 步依据 {tr['consent']} 转向 {tr['goal']}。实际执行和验收另计。")
     md+=['','## 新版减对照','']+(notes or ['待新版完成签核及核账后计算。'])
     folder=target/'review'
     folder.mkdir(exist_ok=True)

@@ -28,8 +28,22 @@ def test_terminal_only(tmp_path):
         path.write_text(json.dumps({**r,**delta}))
         return collect(path,control)
     assert check()['comparable']
+    event=dict(type='engineering_card_choice',skill='joint',sequence=1,slot=2,choice='not_selected')
+    ledger.write_text(ledger.read_text()+json.dumps(event)+'\n')
+    r['ledger_sha256']=sha256(ledger.read_bytes()).hexdigest()
+    assert check()['card_review']['choices'][0]['skill']=='joint'
     assert not check(pair_ready=False)['comparable']
     assert not check(status='TECHNICAL_STOP')['comparable']
     assert not check(ledger_sha256='x')['comparable']
     assert not check(token_usage={'measurement_complete':False})['comparable']
     assert not check(final=dict(judged_run='new',accepted=False))['comparable']
+
+
+def test_card_review_preserves_exposure_and_consent_without_assuming_execution():
+    from engineer_portfolio_review import card_review
+    rows=card_review([dict(type='engineering_menu',offered=['hidden']),
+                      dict(type='engineering_card_choice',skill='one',slot=1,choice='not_selected'),
+                      dict(type='engineering_card_choice',skill='two',slot=2,choice='matching_edit'),
+                      dict(type='engineering_goal_transition',goal='area_recovery',consent='setup_then_area')])
+    assert [(r['skill'],r['choice']) for r in rows['choices']]==[('one','not_selected'),('two','matching_edit')]
+    assert rows['transitions'][0]['consent']=='setup_then_area'
