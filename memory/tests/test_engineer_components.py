@@ -82,3 +82,21 @@ def test_combo_preserves_bound_requirements_and_declines_stale_confirmation(tmp_
     assert pack.args(option)['set']=={'TNS_END_PERCENT':'5','ENABLE_PLACE_REPAIR_TIMING':'1'}
     ef.write_text('{}')
     assert not list(pack.bound_trials(m,[]))
+
+
+def test_mapping_screen():
+    from mapping_screen import variants
+    from engineer_executor import violations
+    edits=variants()
+    assert len(edits)==len(set(map(lambda e:json.dumps(e,sort_keys=True),edits.values())))==8
+    assert edits['base']=={} and all(not list(violations(e)) for e in edits.values())
+    assert not any(ABC in edit for edit in edits.values())
+
+
+def test_swap_warning_overrides_reported_count(tmp_path):
+    import pytest
+    from engineer_executor import audit
+    p=tmp_path/'2_1_floorplan.log'
+    p.write_text('[INFO RSZ-0160] 5 swaps\n[WARNING ODB-0454] rejected')
+    with pytest.raises(ValueError,match='swap rejected'):
+        audit('floorplan',{'SWAP_ARITH_OPERATORS':'1'},tmp_path,tmp_path)

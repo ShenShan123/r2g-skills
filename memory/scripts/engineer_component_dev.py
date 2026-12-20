@@ -138,7 +138,7 @@ def create_cell(source, manifest, start, name, edit, cpus):
     return {k:v['value'] for k,v in receipt['effective'].items()}
 
 
-def prepare(previous, toolroot, env_file, first_cpu):
+def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
     rev = validate_code()
     inputs = ROOT/'inputs'
     for folder in ('inputs','work','episodes','receipts','preflight'):
@@ -153,9 +153,13 @@ def prepare(previous, toolroot, env_file, first_cpu):
     require(set(sum(slots,[])) <= os.sched_getaffinity(0), 'CPU unavailable')
     jobs = []
     prior_jobs = read(previous/'registration.json')['jobs']
-    for design, turn, extra in STATES:
+    states=STATES
+    if mapping:
+        from mapping_screen import variants
+        states=[('C00924',3,None)]
+    for design, turn, extra in states:
         prior, = [j for j in prior_jobs if j['id']==design and j['label']=='SHORT_CARD']
-        pin = Path(prior['checker'])
+        pin = Path(prior['checker']) if 'checker' in prior else previous/'inputs/checker.json'
         if not (inputs/'checker.json').exists():
             shutil.copyfile(pin,inputs/'checker.json')
         require(digest(pin)==digest(inputs/'checker.json'), 'Checker mismatch')
@@ -171,7 +175,11 @@ def prepare(previous, toolroot, env_file, first_cpu):
         old = {k:v['value'] for k,v in read(effective)['effective'].items()}
         require(old[MAP] and old['ABC_AREA']=='1' and old[ABC]==cfg.get(ABC,executor.period(m)), 'Wrong state')
         save(inputs/(design+'.json'), dict(source=str(snap), observation=obs, proof=proof, area=m['area']))
-        for label, edit in cells(m,old[ABC],extra).items():
+        if mapping:
+            require(old[ABC]=='4500' and old['ENABLE_PLACE_REPAIR_TIMING']=='1'
+                    and old['TNS_END_PERCENT']=='5','Wrong retained state')
+        cases=variants() if mapping else cells(m,old[ABC],extra)
+        for label, edit in cases.items():
             name = design+'--'+label
             actual = create_cell(src,m,cfg,name,edit,slots[0])
             expected = {k:edit.get(k, old.get(k)) for k in set(m['allowlist']) | {MAP,ABC,'ABC_AREA'}}
@@ -184,7 +192,7 @@ def prepare(previous, toolroot, env_file, first_cpu):
     for job in jobs:
         p = ROOT/'episodes'/job['name']
         files += [p/'manifest.json',p/'constraints/config.mk',*(p/r for r in read(p/'manifest.json')['immutable']['files'])]
-    reg = dict(revision=rev, jobs=jobs, slots=slots, learning=False, paper_data=False,
+    reg = dict(revision=rev, jobs=jobs, slots=slots, screening_only=mapping, learning=False, paper_data=False,
                pins={str(p.relative_to(ROOT)):digest(p) for p in files})
     save(ROOT/'registration.json', reg)
     (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
@@ -210,6 +218,8 @@ def audit_run(project, job):
     synth, = [e for e in map(json.loads,(run/'executor.jsonl').read_text().splitlines()) if e['stage']=='synth']
     require(synth['ps']==int(expected[ABC]), 'Unbound ABC target')
     script = 'abc_area.script' if expected['ABC_AREA']=='1' else 'abc_speed.script'
+    if expected.get('SWAP_ARITH_OPERATORS')=='1':
+        script='abc_speed_gia_only.script'
     require(synth['abc_script']==script, 'Wrong ABC script')
     yosys = (run/'logs/1_2_yosys.log').read_text(errors='replace')
     mapped = bool(expected[MAP])
@@ -233,9 +243,18 @@ def worker(index, lane):
         env = settings(project,cpus,job['label'])
         runtime.event(harness,project,'attempt_start',dict(arm=job['label'],id=project.name,online_request_cap=0))
         log = project/'eval_arm.log'
+        if reg.get('screening_only'):
+            env['ORFS_STAGES']='synth floorplan'
         row['flow_rc'] = harness.run(['bash',harness.FLOW/'run_orfs.sh',project,'sky130hd'],env,log,28800)
         require(row['flow_rc']==0,'Flow incomplete, inspect native logs')
         row['execution'] = audit_run(project,job)
+        if reg.get('screening_only'):
+            from mapping_screen import measure
+            run,=(project/'backend').glob('RUN_*')
+            stages=list(map(json.loads,(run/'stage_log.jsonl').read_text().splitlines()))
+            require([(v['stage'],v['status']) for v in stages]==[('synth',0),('floorplan',0)],'Stages drifted')
+            row.update(status='SCREENED',screen=measure(run))
+            return
         row['ppa_rc'] = harness.run(['python3',SKILL/'scripts/extract/extract_ppa.py',
                                      project,project/'reports/ppa.json'],env,log,600)
         terminal = verdict.terminal_verdict(harness,project,env)
@@ -291,11 +310,16 @@ def report(reg, active):
                     costs.get('tool_calls','—'),costs.get('known_tokens','—'),
                     round(row['wall_s']/60,2) if 'wall_s' in row else '—']))+'|')
     finished = [r for r in rows.values() if 'ended' in r]
+    valid=measured
+    if reg.get('screening_only'):
+        from mapping_screen import render
+        lines=render(rows.values())
+        valid=lambda row:row.get('status')=='SCREENED'
     phase = 'RUNNING'
     if not active and len(finished)==len(rows):
-        phase = 'COMPLETE' if all(map(measured,finished)) else 'COMPLETE_WITH_GAPS'
+        phase = 'COMPLETE' if all(map(valid,finished)) else 'COMPLETE_WITH_GAPS'
     save(ROOT/'state.json',dict(phase=phase,pid=os.getpid(),registered=len(rows),active=active,
-         finished=len(finished),measured=sum(map(measured,finished)),updated=time.time()))
+         finished=len(finished),measured=sum(map(valid,finished)),updated=time.time()))
     (ROOT/'results.tmp').write_text('\n'.join(lines)+'\n')
     (ROOT/'results.tmp').replace(ROOT/'results.md')
 
@@ -333,6 +357,7 @@ if __name__=='__main__':
     prep = commands.add_parser('prepare')
     for arg in ('previous','toolroot','env_file'):
         prep.add_argument(arg,type=Path)
+    prep.add_argument('--mapping-screen',action='store_true')
     prep.add_argument('--first-cpu',type=int,default=80)
     commands.add_parser('run')
     child = commands.add_parser('worker')
@@ -340,7 +365,7 @@ if __name__=='__main__':
     child.add_argument('lane',type=int)
     args = parser.parse_args()
     if args.mode=='prepare':
-        prepare(args.previous.resolve(),args.toolroot.resolve(),args.env_file.resolve(),args.first_cpu)
+        prepare(args.previous.resolve(),args.toolroot.resolve(),args.env_file.resolve(),args.first_cpu,mapping=args.mapping_screen)
     elif args.mode=='run':
         dispatch()
     else:
