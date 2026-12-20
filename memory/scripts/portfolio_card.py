@@ -11,7 +11,7 @@ from trial_selection import describe
 
 import portfolio_evidence as evidence
 
-VERSION = 'portfolio-v6'
+VERSION = 'portfolio-v7'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
       'left_um2 is the remaining allowance. Donor growth uses initial floorplan, not current area. '
       'With local_trials>0 optionally set local_goal to area_recovery or setup_progress. '

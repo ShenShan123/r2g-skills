@@ -71,3 +71,17 @@ def test_rollback_feedback_scoped_to_validated_state(monkeypatch):
     for key,value in [('a',['x']),('b',[]),(None,[])]:
         PortfolioCard.bind_repair_context(m,dict(setup=True,proof=dict(key=key)),{})
         assert m.state_warnings==value
+
+
+def test_joint_card_uses_only_scoped_independent_donor_outcomes():
+    from engineering_pack import forecast
+    hist=dict(donor,independent_donor_designs=3,strict_pass=2,area_limit_rejection=1,
+              setup_wns_gain_ns_range=[.68,.77])
+    card={'id':'remap_defer_resize','_binding':{'pressure':{'gpl_delta_um2':50.}}}
+    info=forecast(card,hist,3.0)
+    assert info['joint_outcome']=='UNKNOWN' and 'donor_pass' not in info
+    assert info['remap_alone_other_designs']['strict_pass']==2
+    assert info['remap_alone_other_designs']['area_rejects']==1
+    for bad in ({'strict_pass':True},{'area_limit_rejection':2},{'independent_donor_designs':1},
+                {'setup_wns_gain_ns_range':[.7,None]}):
+        assert 'remap_alone_other_designs' not in forecast(card,dict(hist,**bad))

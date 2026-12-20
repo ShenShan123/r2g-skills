@@ -72,13 +72,33 @@ def short_list(rows):
     return evidence
 
 
+def donor_summary(history):
+    """Never label a joint action with a single-component success count."""
+    if not isinstance(history,dict):
+        return
+    counts=[history.get(k) for k in ('independent_donor_designs','strict_pass','area_limit_rejection')]
+    n,ok,reject=counts
+    if (not all(type(x) is int and x>=0 for x in counts) or n<2 or ok+reject>n):
+        return
+    gain=history.get('setup_wns_gain_ns_range')
+    growth=history.get('stdcell_growth_pct_vs_initial_floorplan_range')
+    if not all(isinstance(r,list) and len(r)==2 and all(map(number,r)) and r[0]<=r[1]
+               for r in (gain,growth)):
+        return
+    return dict(designs=n,strict_pass=ok,area_rejects=reject,wns_gain_ns=gain,
+                growth_pct_vs_initial=growth)
+
+
 def forecast(option, history, deficit_ns=None):
     # Do not treat a donor range as a target prediction, or add two relative growth ratios.
     out={'expected_extra_um2':'UNKNOWN'}
     if option['id']=='remap_defer_resize':
         observed=option['_binding']['pressure']
         out.update(current_gpl_delta_um2=observed['gpl_delta_um2'],
-                   scope='Current netlist only. Savings and combined timing unknown.')
+                   joint_outcome='UNKNOWN')
+        donors=donor_summary(history)
+        if donors:
+            out['remap_alone_other_designs']=donors
     if option['id']=='sky130hd_adder_mapping':
         ranges=history.get('stdcell_growth_pct_vs_initial_floorplan_range')
         gains=history.get('setup_wns_gain_ns_range')

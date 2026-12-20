@@ -103,7 +103,7 @@ def test_signature_matches_written_body_and_detects_tampering(tmp_path):
         m.consume(sent,tmp_path/'payload')
 
 
-@pytest.mark.parametrize('version',['portfolio-v5','portfolio-v6'])
+@pytest.mark.parametrize('version',['portfolio-v5','portfolio-v6','portfolio-v7'])
 def test_runtime_opt_in_preserves_delegation_instructions(tmp_path,monkeypatch,version):
     manifest=tmp_path/'manifest.json'
     manifest.write_text('{}')

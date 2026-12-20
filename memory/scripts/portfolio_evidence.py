@@ -8,7 +8,7 @@ from bound_signoff import read_transition
 from effective_actions import active, INVALID
 from engineer_executor import ABC
 from engineer_options import priority
-from engineering_pack import PACK, args, number, short_list, family
+from engineering_pack import PACK, args, number, short_list, family, donor_summary
 from t2a_envelope import check_config, effective_config
 
 
@@ -82,7 +82,8 @@ def coupled_trial(memory, parents):
                     authority='optional_reference',verified_success_on_target=False,test_only=True,
                     run_tag=tag,pack=PACK['version'],
                     _binding=dict(current=proof['config_sha256'],proof=proof['hashes'],
-                                  placement_log=sha256(raw_log).hexdigest(),pressure=risk),
+                                  placement_log=sha256(raw_log).hexdigest(),pressure=risk,
+                                  donors=donor_summary(memory.adder_evidence)),
                     proposed_operation=dict(operation='repair',arguments=dict(
                         set=edit,unset=[],rerun_from=spec['stage'],rationale=spec['when'])))
     except INVALID:
