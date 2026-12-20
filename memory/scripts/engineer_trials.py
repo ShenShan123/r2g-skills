@@ -26,10 +26,31 @@ def multiplier_inventory(text):
     return counts
 
 
+CANONICAL='results/1_1_yosys_canonicalize.rtlil'
+
+
+def booth_shapes(text):
+    """Yosys booth eligibility only, before folding. Never claim path membership."""
+    shapes=set()
+    for cell in re.findall(r'^  cell \$mul .*?^  end$',text,re.M|re.S):
+        if not multiplier_inventory(cell)['variable']:
+            continue
+        params=re.findall(r'^    parameter \\([ABY])_WIDTH (\d+)$',cell,re.M)
+        if sorted(x for x,_ in params)!=['A','B','Y']:
+            continue
+        widths=dict(params)
+        a,b,y=(int(widths[k]) for k in 'ABY')
+        if min(a,b)>=4 and y>=8:
+            shapes.add((a,b,y))
+    return [list(x) for x in sorted(shapes)]
+
+
 def read_facts(read, facts):
-    raw=read('results/1_1_yosys_canonicalize.rtlil')
+    raw=read(CANONICAL)
     if raw:
         counts=multiplier_inventory(raw)
+        if counts['variable'] and (shapes:=booth_shapes(raw)):
+            facts['booth_shapes_preopt']=shapes
         if sum(counts.values()):
             facts['preopt_mul_operands_not_path_proof']=counts
     receipts=read('executor.jsonl')
@@ -50,11 +71,44 @@ def read_facts(read, facts):
             facts['dp_wns_ns']=slacks[0]
 
 
+def remaining_edits(required, cfg, live):
+    """Omit satisfied settings only when the bound run confirms them."""
+    pending = {}
+    for key, value in required.items():
+        actual = live(key)
+        if actual == value:
+            if key in cfg and cfg[key] != value:
+                return {}
+        elif cfg.get(key) == value:
+            return {}
+        else:
+            pending[key] = value
+    return pending
+
+
+def confirmed_values(project, proof, raw):
+    run = Path(project) / 'backend' / proof['run']
+    try:
+        payload = (run / 'effective-config.json').read_bytes()
+        if (sha256(raw).hexdigest() != proof['config_sha256'] or
+                sha256(payload).hexdigest() != proof['hashes']['effective-config.json']):
+            return {}
+        data = json.loads(payload)
+        if data['status'] != 'PASS' or data['errors']:
+            return {}
+        return {k: v['value'] for k, v in data['effective'].items()
+                if v.get('origin') in ('file', 'command line')}
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return {}
+
+
 def trials(project,manifest,context,combos,retained,*,snapshot=None,adaptive=False):
     if manifest.get('engineer_executor')!=VERSION or not context or not context.get('setup'):
         return
     run=context['proof']['run']
-    cfg=envelope.effective_config((Path(snapshot or project)/'constraints/config.mk').read_text())
+    raw=(Path(snapshot or project)/'constraints/config.mk').read_bytes()
+    cfg=envelope.effective_config(raw.decode())
+    values=confirmed_values(project,context['proof'],raw)
     facts=context['facts']
     entries={e['id']:e for e in json.loads(CATALOG.read_text())['skills']
              if e.get('executor')==VERSION and e.get('status')=='reference_only' and
@@ -64,10 +118,13 @@ def trials(project,manifest,context,combos,retained,*,snapshot=None,adaptive=Fal
     def make(name,why,bind):
         entry=entries[name]
         action=entry['action']
-        edits=action['config_edits']
-        if (not set(edits)<=set(manifest['allowlist']) or any(cfg.get(k)==v for k,v in edits.items())
+        required=action['config_edits']
+        edits=remaining_edits(required,cfg,values.get)
+        if (not edits or not set(required)<=set(manifest['allowlist'])
                 or not envelope.check_config(manifest,{**cfg,**edits},project=project)['ok']):
             return
+        if edits != required:
+            bind=dict(bind,required_settings=required,effective_config=context['proof']['hashes']['effective-config.json'])
         yield dict(id=name,authority='optional_reference',run_tag=run,source_ids=entry['source_ids'],
             verified_success_on_target=False,current_match=why,risk=entry['risk'],test_only=True,
             _binding=bind,proposed_operation={'operation':'repair','arguments':dict(

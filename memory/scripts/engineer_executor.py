@@ -99,6 +99,7 @@ def audit(stage, cfg, logs, objects):
             require('R2G_BOOTH_REQUESTED' in text and 'Executing BOOTH pass' in text,'Booth pass absent')
             out['booth_pass']=True
     elif stage == 'floorplan' and cfg.get('SWAP_ARITH_OPERATORS')=='1':
+        require('ODB-0454' not in log('2_1_floorplan.log'),'Operator swap rejected by OpenDB')
         n = re.findall(r'\[INFO RSZ-0160\]\s+(\d+)',log('2_1_floorplan.log'))
         out['arithmetic_swaps']=int(n[0]) if len(n)==1 else 'UNKNOWN'
     elif stage == 'place' and (cfg.get('GPL_KEEP_OVERFLOW') or cfg.get('GPL_TIMING_DRIVEN')=='0'):

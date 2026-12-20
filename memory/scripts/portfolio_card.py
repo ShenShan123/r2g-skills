@@ -1,26 +1,33 @@
 """Optional paired experiment references. No change to native execution authority."""
 import json
 from hashlib import sha256
-from engineering_pack import args,area_view,bound_trials,forecast,near_pair,family,number
+from engineering_pack import args,area_view,bound_trials,forecast,family,number
 from engineer_options import key,priority
 from dynamic_card import DynamicCard
 from engineer_delegation import Delegation
 from engineer_memory import EngineerMemory
 from t2_agent_dispatch import IntegrityStop
-from trial_selection import rank,describe
+from trial_selection import describe
 
-VERSION='portfolio-v4'
-HELP=(' Pick either live ID, adapt it or propose your own solution. used_growth_pct is already consumed. '
+import portfolio_evidence as evidence
+
+VERSION = 'portfolio-v7'
+CROSS_GOAL='setup_then_area'
+HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
       'left_um2 is the remaining allowance. Donor growth uses initial floorplan, not current area. '
       'With local_trials>0 optionally set local_goal to area_recovery or setup_progress. '
-      'Omit goal for a measured follow-up after a launched action. No grant by default.')
+      'Optional local_goal="setup_then_area", local_trials=2 permits one setup trial after retained '
+      'progress, then one area compensation only if timing improves but cell area fails. '
+      'Both spend that same grant. A direct area rejection permits just the compensation. '
+      'No grant by default. Avoid mixing unrelated edits.')
 
 def parse_goal(content):
     try:d=json.loads(content)
     except (ValueError,TypeError):return content,None
     a=d.get('arguments') if isinstance(d,dict) else None
     if not isinstance(a,dict) or 'local_goal' not in a:return content,None
-    if (a['local_goal'] not in ('area_recovery','setup_progress') or
+    if (a['local_goal'] not in ('area_recovery','setup_progress',CROSS_GOAL) or
+            (a['local_goal']==CROSS_GOAL and a.get('local_trials')!=2) or
             type(a.get('local_trials'))!=int or not 1<=a['local_trials']<=10):
         return content,None  # strict decoder rejects unconsumed fields
     goal=a.pop('local_goal')
@@ -45,11 +52,14 @@ def eligible_for_goal(option,goal,parent):
 class GoalDelegation(Delegation):
     goal=None
     parent=None
+    cross=False
+
     def narrow(self,x):
         obs=x.get('attempt_observation') or {}
         rejected=x.get('rolled_back') is True
         retained=(x.get('partial_continuation') or {}).get('retained') is True
-        if (x.get('flow_launched') is not True or x.get('flow_rc')!=0
+        if (type(x.get('rolled_back')) is not bool or
+                x.get('flow_launched') is not True or x.get('flow_rc')!=0
                 or obs.get('status')!='MEASURED_SIGNOFF' or not obs.get('run')
                 or obs['run']!=(x.get('verdict') or {}).get('judged_run')
                 or (x.get('verdict') or {}).get('accepted') is not False):
@@ -62,9 +72,15 @@ class GoalDelegation(Delegation):
     def observe_online(self,row,n,reference):
         self.goal=self.parent=None
         requested=row.get('local_goal')
+        self.cross=requested==CROSS_GOAL and type(n) is int and n==2
         x=row.get('execution') or {}
         allowed=self.narrow(x) if n else None
-        if n and (not allowed or (requested and requested!=allowed)):
+        if self.cross:
+            if allowed=='area_recovery' and self.improved_over_area(x):
+                n=1
+            elif allowed!='setup_progress' or not self.kept_setup(x):
+                allowed=None
+        if n and (not allowed or (requested and requested!=allowed and not self.cross)):
             self.log('engineering_goal_not_bound',sequence=row['sequence'],requested_goal=requested,
                      requested_trials=n,authorized=0,observed=allowed)
             n=0
@@ -76,17 +92,55 @@ class GoalDelegation(Delegation):
             self.log('engineering_goal_bound',goal=self.goal,parent=self.parent,requested_goal=requested)
         else:self.goal=self.parent=None
 
+    @staticmethod
+    def kept_setup(x):
+        part=x.get('partial_continuation') or {}
+        return (part.get('setup_advanced') is True and
+                part.get('post_run')==(x.get('attempt_observation') or {}).get('run'))
+
+    @staticmethod
+    def improved_over_area(x):
+        # Preliminary permission only. The candidate builder must independently
+        # re-open the measured rejection, its parent, and the restored state.
+        step=x.get('step_assessment') or {}
+        diff=step.get('delta') or {}
+        obs=x.get('attempt_observation') or {}
+        return (step.get('effect')=='area_rejected'
+                and all(number(diff.get(k)) and diff[k]>0 for k in ('setup_wns','setup_tns'))
+                and number(diff.get('setup_violations')) and diff['setup_violations']<=0
+                and obs.get('hold_check')=='pass'
+                and not set(obs.get('failed_checks') or [])-{'A6_setup','A2_drc_full_deck'}
+                and (x.get('journal_ref') or {}).get('action_id') and
+                (x.get('attempt_evidence') or {}).get('run')==obs.get('run'))
+
+    def advance(self,row):
+        x=row['execution']
+        row['local_goal']=self.goal
+        if not self.pending:
+            return
+        observed=self.narrow(x)
+        if self.cross:
+            if (self.goal=='setup_progress' and observed=='area_recovery'
+                    and self.improved_over_area(x)):
+                prior=self.parent
+                self.goal='area_recovery'
+                self.parent=x['attempt_observation']['run']
+                self.pending=min(self.pending,1,self.left)
+                self.log('engineering_goal_transition',prior=prior,parent=self.parent,
+                         goal=self.goal,consent=CROSS_GOAL,sequence=row['sequence'])
+            else:
+                self.cancel('no_authorized_area_transition')
+        elif self.goal=='setup_progress' and observed=='setup_progress':
+            self.parent=x['attempt_observation']['run']
+        elif x.get('rolled_back') is not True:
+            self.cancel('goal_met_or_live_state_changed')
+
     def trial(self,*a,**kw):
         row=super().trial(*a,**kw)
         if row:
-            x=row['execution']
-            row['local_goal']=self.goal
-            if self.pending:
-                if self.goal=='setup_progress' and self.narrow(x)=='setup_progress':
-                    self.parent=x['attempt_observation']['run']
-                elif x.get('rolled_back') is not True:
-                    self.cancel('goal_met_or_live_state_changed')
+            self.advance(row)
         return row
+
 
 class PortfolioCard(DynamicCard):
     portfolio_policy=VERSION
@@ -95,6 +149,32 @@ class PortfolioCard(DynamicCard):
         self.engineering_delegation=GoalDelegation(self)
         self.menu=[]
         self.offers={}
+        self.failed_mappings={}
+        self.state_warnings=[]
+
+    def coupled_trial(self, parents):
+        return evidence.coupled_trial(self, parents)
+
+    def bind_repair_context(self,context,verdict):
+        super().bind_repair_context(context,verdict)
+        self.state_warnings=[]
+        if not self.failed_mappings or not (context or {}).get('setup'):
+            return
+        try:
+            p=self.base.project
+            state=evidence.active(p,p,context['proof'])
+            self.state_warnings=self.failed_mappings.get(state,[])
+        except evidence.INVALID:
+            pass
+
+    def observe_decision(self,row):
+        super().observe_decision(row)
+        item=evidence.failed_mapping(self.base.project,row.get('execution'))
+        if item:
+            bucket=self.failed_mappings.setdefault(item['state'],[])
+            bucket.append(item)
+            self.event('engineering_failed_mapping',dict(**item,advisory_only=True,
+                       summary=evidence.warning(bucket),write_back=False))
 
     def next_option(self,*,record=False):
         self.menu=[]
@@ -106,26 +186,37 @@ class PortfolioCard(DynamicCard):
             details['offered_skills']=[o['card']['id'] for o in self.offers.values()]
         super().record_route(route,**details)
 
-    def add_trials(self,combos,retained):
-        return bound_trials(self,combos,retained)
+    def add_trials(self, combos):
+        return bound_trials(self, combos)
 
-    def compare(self,offered,untried,record):
-        ctx=self.base.repair_context
-        b=self.engineering_delegation
+    def compare(self, offered, ranked_trials, record):
+        b = self.engineering_delegation
         pool=[]
         for o in offered:
             if args(o) and identity(o) not in self.reference_attempted:
-                pool.append((o,priority(o)))
-        for o,s in rank(untried,ctx):
-            pool.append((o,s['score']))
+                pool.append((o, priority(o), 'history'))
+        for o, s in ranked_trials:
+            pool.append((o, s['score'], 'trial'))
         if b.goal:
-            pool=[(o,s) for o,s in pool if eligible_for_goal(o,b.goal,b.parent)]
-        rows=sorted(pool,key=lambda z:(-z[1],len(args(z[0])['set']),z[0]['id']))
-        self.menu=[o if o.get('pack') else describe(o) for o in near_pair(rows)]
-        if b.goal:self.menu=self.menu[:1]
+            pool = [row for row in pool if eligible_for_goal(row[0], b.goal, b.parent)]
+        # A retained step can expose the same edit through both catalogues.
+        # Preserve the more specific, already bound offer and count the edit once.
+        unique = {}
+        for row in pool:
+            move = identity(row[0])
+            if move not in unique or (unique[move][1] <= 0 < row[1]):
+                unique[move] = row
+        failures = getattr(self,'state_warnings',[])
+        rows = [(o,evidence.discount(o,s,failures),source) for o,s,source in unique.values()]
+        selected = evidence.suggestions(rows)
+        if b.goal:
+            # Never compare scores across lanes or leave the delegated scope.
+            selected = selected[:1]
+        self.menu = [o if o.get('pack') else describe(o) for o in selected]
         if record:
             self.event('engineering_menu',dict(
-                candidates=[dict(skill=o['id'],score=s,mechanism=family(args(o)['set'])) for o,s in rows],
+                candidates=[dict(skill=o['id'], score=s, score_source=source,
+                                 mechanism=family(args(o)['set'])) for o,s,source in rows],
                 offered=[o['id'] for o in self.menu],goal=b.goal,
                 evidence_level='trial_only',automatic_execution=False))
         return self.menu[0] if self.menu else None
@@ -150,7 +241,8 @@ class PortfolioCard(DynamicCard):
             card=dict(id=o['id'],tool_id=offer['tool_id'],source='engineer_experience',
                        authority='optional_reference',set=a['set'],unset=[],rerun_from=a['rerun_from'],
                        why=o.get('difference',o['current_match']),risk=o['risk'],
-                       area=forecast(o,self.adder_evidence))
+                       area=forecast(o, self.adder_evidence,
+                                     (getattr(self.base, 'repair_context', None) or {}).get('deficit_ns')))
             if offer['tool_id'] in self.offers:raise IntegrityStop('Duplicate menu binding')
             if cards and len(json.dumps(cards+[card],sort_keys=True,separators=(',',':')).encode())>1600:
                 self.event('engineering_secondary_omitted',dict(reason='card_bytes',skill=o['id']))
@@ -164,10 +256,15 @@ class PortfolioCard(DynamicCard):
     def agent_context(self,observation,gateway):
         self.offers={}
         self.engineering_delegation.goal=self.engineering_delegation.parent=None
+        self.engineering_delegation.cross=False
         ctx=self.base.repair_context or {}
         if ctx.get('setup') and self.last.get('envelope',{}).get('status')=='PASS':
             observation['area_budget']=area_view(self.last['envelope']['area']['metrics'])
-        return super().agent_context(observation,gateway)
+        text=super().agent_context(observation,gateway)
+        note=evidence.warning(getattr(self,'state_warnings',[]))
+        if note:
+            observation['local_mapping_feedback']=note
+        return text
 
     def consume(self,messages,prefix):
         if not self.offers:return super().consume(messages,prefix)
@@ -180,6 +277,25 @@ class PortfolioCard(DynamicCard):
             raise IntegrityStop('Changed engineering menu')
         return EngineerMemory.consume(self,messages,prefix)
 
+    def log_choices(self,row,error):
+        # The focused card may be the second one. Count each displayed slot once.
+        a=(row.get('decision') or {}).get('arguments') or {}
+        for slot,(tool,offer) in enumerate(self.offers.items(),1):
+            edits=args(offer['card'])['set']
+            if error:
+                choice='unresolved'
+            elif row.get('declined_tool_id')==tool:
+                choice='declined'
+            elif a.get('tool_id')==tool:
+                choice='adapted_tool' if a.get('overrides') else 'tool'
+            elif all(k in (a.get('set') or {}) and str(a['set'][k])==str(v) for k,v in edits.items()):
+                choice='matching_edit'
+            else:
+                choice='not_selected'
+            self.event('engineering_card_choice',dict(sequence=row['sequence'],slot=slot,
+                skill=offer['card']['id'],binding=offer['token'],choice=choice,
+                causal_use='UNKNOWN',write_back=False))
+
     def focus(self,decision):
         # One canonical offer for verification, override handling, billing and attribution.
         a=decision['arguments']
@@ -188,7 +304,12 @@ class PortfolioCard(DynamicCard):
             self.offer=self.offers[tool]
         elif decision['operation']=='repair':
             edit=a.get('set') or {}
-            hits=[v for v in self.offers.values() if args(v['card'])['rerun_from']==a.get('rerun_from')
-                and all(k in edit and str(edit[k])==str(vv) for k,vv in args(v['card'])['set'].items())]
-            if len(hits)==1:self.offer=hits[0]
+            matches = [v for v in self.offers.values() if all(
+                k in edit and str(edit[k]) == str(value)
+                for k, value in args(v['card'])['set'].items())]
+            same_stage = [v for v in matches if args(v['card'])['rerun_from'] == a.get('rerun_from')]
+            hits = same_stage or matches
+            # Focus only identifies the reference. The verifier checks the actual edit.
+            if len(hits) == 1:
+                self.offer = hits[0]
         return self.offer

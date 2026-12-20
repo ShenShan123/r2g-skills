@@ -1,0 +1,312 @@
+"""Frozen paired SKY130HD DEV runner, no imports from previous experiment trees.
+
+In a fresh tools/freeze_runtime.py export:
+  python3.11 -B code/memory/scripts/engineer_portfolio_dev.py prepare PREVIOUS TOOLS [--evidence FILE]
+  python3.11 -B code/memory/scripts/engineer_portfolio_dev.py run
+Only run admits paid decisions. No retries, write-back or shared mutable memory.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import urllib.request
+
+from engineer_component_dev import (CODE, ROOT, SKILL, create_cell, digest, executor,
+                                    harness, ledger_cost, read, read_transition, require,
+                                    resolve_area_reference, runtime, save, settings,
+                                    validate_code, verdict)
+from dynamic_card import VERSION as DYNAMIC
+from engineer_binding import bind_memory
+from engineer_delegation import LIMIT, POLICY
+from portfolio_card import VERSION as PORTFOLIO
+from skill_observation import observation_for, select
+from t2_agent_dispatch import episode_budget
+from t2_agent_request_resume import install_online
+from t2_agent_runtime import run as run_agent
+from t2a_batch import mark_engineer_restore
+
+HOST = 'api.deepseek.com'
+INPUTS = ROOT/'inputs'
+EVIDENCE = 'R2G_ENGINEER_COMPONENT_EVIDENCE'
+PHASE_BUDGET = dict(caps={}, halt_on_unknown_usage=False, reserve={})
+
+
+def gate_check(code):
+    """A gate that would use an absent or standalone fallback is not a DEV gate."""
+    flow = code/'r2g-skills/signoff-loop/scripts/flow'
+    gate = code/'r2g-skills/def-graph/scripts/flow/signoff_gate.py'
+    for path in (gate, flow/'run_strict_signoff.sh',flow/'stage_artifacts.py',flow/'effective_stages.py'):
+        require(path.is_file(), 'Missing signoff dependency: '+str(path))
+    subprocess.run(['python3','-B','-c',
+                    "import runpy,sys; g=runpy.run_path(sys.argv[1]); "
+                    "sys.exit(int(g['_EFFECTIVE_STAGES'] is None))",str(gate)],check=True,timeout=15)
+
+
+def configure():
+    # Preserve the original worker's endpoint-specific direct HTTPS route.
+    values = [v for v in os.getenv('no_proxy',os.getenv('NO_PROXY','')).split(',') if v]
+    os.environ['no_proxy'] = os.environ['NO_PROXY'] = ','.join(dict.fromkeys(values+[HOST]))
+    require(urllib.request.proxy_bypass(HOST), 'Missing direct HTTPS binding')
+    install_online()
+    policy = runtime.configure_online(harness)
+    require(harness.LLM_ENDPOINT=='https://'+HOST+'/chat/completions' and
+            harness.LLM_API_MODEL=='deepseek-flash' and policy['total_online_requests']==3
+            and policy['transport_retries']==0, 'Provider policy drift')
+    return policy
+
+
+def check_baseline(previous):
+    reg = read(previous/'registration.json')
+    require(digest(previous/'registration.json')==(previous/'freeze.sha256').read_text().strip(),
+            'Previous registration hash mismatch')
+    require(len(reg['jobs'])==2 and {j['id'] for j in reg['jobs']}=={'C00924','C00382'}
+            and all(j['label']=='SHORT_CARD' for j in reg['jobs']), 'Wrong paired tasks')
+    require(reg['platform']=='sky130hd' and reg['clock_ns']==5 and reg['model']=='deepseek-flash'
+            and not reg['write_back'] and not reg['paper_data'] and reg['implicit_retries']==0
+            and reg['max_requests_per_episode']==3 and reg['max_engineer_trials']==LIMIT==10,
+            'Wrong prior evaluation contract')
+    return reg
+
+
+def prepare(previous, tools, evidence, first_cpu):
+    require(CODE.name=='code' and (ROOT/'snapshot.json').is_file(),'Use a fresh Git export')
+    require(not (ROOT/'registration.json').exists(), 'Already registered')
+    revision = validate_code()
+    gate_check(CODE)
+    old = check_baseline(previous)
+    online = configure()
+    for name in ('inputs','episodes','receipts','work','preflight','online-phase','logs','ledgers','controls'):
+        (ROOT/name).mkdir()
+    env_file = previous/'code/r2g-skills/signoff-loop/references/env.local.sh'
+    checker = Path(old['jobs'][0]['checker'])
+    require(all(Path(j['checker'])==checker for j in old['jobs']), 'Checker mismatch')
+    for src, dest in [(env_file,INPUTS/'env.local.sh'),(checker,INPUTS/'checker.json')]+[
+            (previous/'controls'/(j['id']+'.json'),ROOT/'controls'/(j['id']+'.json')) for j in old['jobs']]:
+        shutil.copyfile(src,dest)
+        require(digest(dest)==old['runtime_pins'][str(src)],'Changed prior data '+str(src))
+    save(INPUTS/'budget.json',episode_budget())
+    save(INPUTS/'online-budget.json',PHASE_BUDGET)
+    if evidence:
+        require(isinstance(read(evidence),dict),'Expected a JSON evidence object')
+        shutil.copyfile(evidence, INPUTS/'component-evidence.json')
+    history = Path(old['history'])
+    external = {str(previous/'registration.json'):digest(previous/'registration.json')}
+    for path in history.rglob('*'):
+        if path.is_file():
+            external[str(path)] = old['source_pins'][str(path)]
+    for path, sha in old['source_pins'].items():
+        if Path(path).is_relative_to(tools):
+            external[path] = sha
+    for path,sha in external.items():
+        require(digest(Path(path))==sha,'Source drift: '+path)
+    subprocess.run([sys.executable, '-B', CODE/'memory/scripts/engineer_orfs/prepare_overlay.py',
+                    tools/'OpenROAD-flow-scripts-clean/flow', ROOT/'orfs',
+                    tools/'tehm-toolchain/yosys/bin/yosys-abc'],check=True)
+    slots = [list(range(n,n+8)) for n in (first_cpu,first_cpu+8)]
+    require(set(sum(slots,[]))<=os.sched_getaffinity(0),'CPU set unavailable')
+    jobs=[]
+    for job, cpus in zip(old['jobs'],slots):
+        src = Path(job['template'])
+        require(digest(src/'manifest.json')==old['source_pins'][str(src/'manifest.json')],'Task drift')
+        manifest = read(src/'manifest.json')
+        manifest['allowlist'].update(job['allowlist'])
+        executor.configure(manifest)
+        name = job['id']+'--SHORT_CARD'
+        cfg = create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
+        require(cfg['ABC_AREA']=='1' and cfg[executor.ABC]=='5000' and cfg['ADDER_MAP_FILE'],
+                'Expected initial mapped SKY130HD state')
+        project = ROOT/'episodes'/name
+        paths = [project/'manifest.json',project/'constraints/config.mk',
+                 *(project/r for r in manifest['immutable']['files'])]
+        jobs.append(dict(id=job['id'],name=name,label=job['label'],cpus=cpus,
+                         pins={str(p):digest(p) for p in paths}))
+    files = [ROOT/'snapshot.json',ROOT/'orfs/flow/Makefile',*INPUTS.iterdir(),*(ROOT/'controls').iterdir()]
+    files.extend(p for p in (ROOT/'orfs/flow/scripts').rglob('*') if p.is_file())
+    reg = dict(revision=revision,jobs=jobs,history=str(history),history_isolation=old['history_isolation'],
+               evidence=old['evidence'],component_evidence=digest(INPUTS/'component-evidence.json') if evidence else None,
+               platform='sky130hd',clock_ns=5,paper_data=False,write_back=False,model=harness.LLM_API_MODEL,
+               max_requests_per_episode=3,max_engineer_trials=LIMIT,delegation_policy=POLICY,
+               dynamic_policy=DYNAMIC,portfolio_policy=PORTFOLIO,online=online,
+               pins={**external,**{str(p):digest(p) for p in files}})
+    save(ROOT/'registration.json',reg)
+    (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
+    print('FROZEN_READY',revision,PORTFOLIO,digest(ROOT/'registration.json'),flush=True)
+
+
+def registration(index=None):
+    path = ROOT/'registration.json'
+    require(CODE.name=='code' and (ROOT/'snapshot.json').is_file(),'Run a Git export only')
+    require(digest(path)==(ROOT/'registration.sha256').read_text().strip(),'Registration drift')
+    reg = read(path)
+    require(validate_code()==reg['revision'] and reg['portfolio_policy']==PORTFOLIO,'Runtime drift')
+    gate_check(CODE)
+    require(configure()==reg['online'],'Online policy drift')
+    for pins in [reg['pins']]+[j['pins'] for i,j in enumerate(reg['jobs']) if index is None or i==index]:
+        for name, sha in pins.items():
+            require(digest(Path(name))==sha,'Input drift: '+name)
+    return reg
+
+
+def online_settings(project, job, reg):
+    for key in list(os.environ):
+        if key.startswith(('R2G_', 'TEHM_')) or key in ('FROM_STAGE','ORFS_STAGES','WORK_HOME'):
+            del os.environ[key]
+    os.environ.update(R2G_PHASE_LEDGER=str(ROOT/'online-phase/resource_ledger.jsonl'),
+                      R2G_PHASE_BUDGET_FILE=str(INPUTS/'online-budget.json'),R2G_REQUIRE_LLM_BUDGET='1')
+    if reg['component_evidence']:
+        path = INPUTS/'component-evidence.json'
+        require(digest(path)==reg['component_evidence'],'Evidence drift')
+        os.environ[EVIDENCE]=str(path)
+    env = settings(project,job['cpus'],'base')
+    os.environ['R2G_ACTION_ID']=env['R2G_ACTION_ID']=job['name']+':initial'
+    return env
+
+
+def signature(row):
+    return dict(id=row['id'],area=row['fresh_area'],arcs=row['initial_sum_arcs'],
+                executor=[[e['stage'],e.get('abc_script'),e.get('ps'),e.get('cts_input')]
+                          for e in row['initial_executor']],
+                signoff={k:v for k,v in row['qualification_observation'].items() if k!='run_tag'})
+
+
+def qualify(project, first, manifest, row):
+    obs,_ = read_transition(project,first,verify_drc=True)
+    require(obs['status']=='MEASURED_SIGNOFF','Not a measured initial signoff: '+str(obs))
+    if (set(obs['failed_checks'])-{'A6_setup','A2_drc_full_deck'} or 'A6_setup' not in obs['failed_checks']
+            or obs['setup_wns']>=0 or obs['setup_tns']>=0 or obs['area_violations']
+            or first['final_clk_period']!=5 or first['envelope']['status']!='PASS'):
+        return False
+    initial = observation_for(project,first)
+    card = select(project,manifest,initial,first,allow_other_known_failures=True) or {}
+    stages = project/'backend'/first['judged_run']/'executor.jsonl'
+    row.update(qualification_observation=initial, eligible_reference=card.get('id'),
+               initial_sum_arcs=card.get('observed_full_adder_sum_arcs'),
+               initial_executor=list(map(json.loads,stages.read_text().splitlines())))
+    control = ROOT/'controls'/(row['id']+'.json')
+    row['control_input_sha256']=digest(control)
+    return signature(row)==read(control)
+
+
+def settle(row, project):
+    src=project/'reports/resource_ledger.jsonl'
+    dst=ROOT/'ledgers'/(project.name+'.jsonl')
+    shutil.copyfile(src,dst)
+    events=list(map(json.loads,dst.read_text().splitlines()))
+    usage=runtime.request_token_totals(events)
+    audit=runtime.accounting_check(events,list((project/'backend').glob('RUN_*')))
+    charges=sum(e.get('type')=='engineering_trial_charge' for e in events)
+    row.update(ledger=str(dst),ledger_sha256=digest(dst),costs=ledger_cost(src),token_usage=usage,
+               accounting=audit,engineer_charges=charges)
+    if not audit['passed'] or not usage['measurement_complete'] or usage['llm_requests']>3 or charges>LIMIT:
+        row.update(underlying_status=row['status'],status='ACCOUNTING_FAILURE')
+
+
+def worker(index):
+    require((ROOT/'dispatch.started').is_file(),'Dispatcher must start first')
+    reg=registration(index)
+    job=reg['jobs'][index]
+    project=ROOT/'episodes'/job['name']
+    dest=ROOT/'receipts'/(project.name+'.json')
+    dest.touch(exist_ok=False)
+    row=dict(job,status='RUNNING',project=str(project),started=time.time(),pid=os.getpid())
+    save(dest,row)
+    try:
+        os.sched_setaffinity(0,job['cpus'])
+        env=online_settings(project,job,reg)
+        runtime.event(harness,project,'attempt_start',dict(id=job['id'],arm=job['label'],online_request_cap=3))
+        log=project/'eval_arm.log'
+        manifest=read(project/'manifest.json')
+        row['initial_rc']=harness.run(['bash',harness.FLOW/'run_orfs.sh',project,'sky130hd'],env,log,28800)
+        require(row['initial_rc']==0,'Initial ORFS flow incomplete')
+        row['fresh_area']={k:v['ref'] for k,v in resolve_area_reference(manifest)['area'].items()}
+        harness.run(['python3',SKILL/'scripts/extract/extract_ppa.py',project,project/'reports/ppa.json'],env,log,600)
+        first=verdict.terminal_verdict(harness,project,env)
+        row['initial']=first
+        row['pair_ready']=qualify(project,first,manifest,row)
+        if not row['pair_ready']:
+            row.update(status='QUALIFICATION_BLOCKED',reason='Different starting state from paired control')
+            return
+        runtime.event(harness,project,'pilot_qualification',dict(case=job['id'],label=job['label'],
+                      signoff=row['qualification_observation'],eligibility=row['eligible_reference']))
+        save(dest,row)
+        memory=bind_memory(harness,project,env,reg['history'],reg['evidence'],portfolio_policy=PORTFOLIO)
+        key=harness.llm_key(Path.home()/'.llm_env')
+        row['agent_run']=run_agent(harness,project,'TM0',env,key,first,mark_engineer_restore,memory)
+        final=verdict.terminal_verdict(harness,project,env)
+        row.update(status=verdict.terminal_status(final),final=final)
+        if row['status'] in ('ACCEPTED','NOT_ACCEPTED') and final.get('final_layout'):
+            obs,proof=read_transition(project,final,verify_drc=True)
+            row.update(final_observation=obs,final_proof=proof)
+            require(obs['status']=='MEASURED_SIGNOFF','Final run lacks bound signoff')
+    except Exception as exc:
+        row.update(status='TECHNICAL_STOP',reason=f'{type(exc).__name__}: {exc}')
+    finally:
+        try:
+            settle(row,project)
+        except Exception as exc:
+            row.update(underlying_status=row['status'],status='ACCOUNTING_FAILURE',accounting_error=str(exc))
+        row.update(ended=time.time(),wall_s=time.time()-row['started'])
+        save(dest,row)
+
+
+def dispatch():
+    reg=registration()
+    require(not (ROOT/'dispatch.started').exists() and not list((ROOT/'receipts').glob('*.json')),
+            'Already started')
+    with socket.create_connection((HOST,443),timeout=12) as raw:
+        with ssl.create_default_context().wrap_socket(raw,server_hostname=HOST) as tls:
+            print('Verified TLS',tls.version(),flush=True)
+    (ROOT/'dispatch.started').touch(exist_ok=False)
+    workers={}
+    for i,job in enumerate(reg['jobs']):
+        with (ROOT/'logs'/(job['name']+'.log')).open('x') as log:
+            workers[job['name']]=subprocess.Popen([sys.executable,'-B',__file__,'worker',str(i)],
+                                                  stdout=log,stderr=subprocess.STDOUT)
+    rows=[]
+    while workers:
+        for name,p in list(workers.items()):
+            if p.poll() is None:
+                continue
+            del workers[name]
+            path=ROOT/'receipts'/(name+'.json')
+            row=read(path) if path.exists() and path.stat().st_size else {'name':name}
+            if 'ended' not in row:
+                project=ROOT/'episodes'/name
+                row.update(status='TECHNICAL_WORKER_EXIT',exit_code=p.returncode,ended=time.time())
+                if (project/'reports/resource_ledger.jsonl').exists():
+                    settle(row,project)
+                save(path,row)
+            rows.append({k:row.get(k) for k in ('name','status','reason','initial','costs','token_usage',
+                                                'engineer_charges','final_observation','wall_s')})
+        save(ROOT/'comparison.json',dict(paper_data=False,portfolio_policy=PORTFOLIO,rows=rows))
+        save(ROOT/'state.json',dict(phase='RUNNING' if workers else 'ENDED',pid=os.getpid(),
+             active={name:p.pid for name,p in workers.items()},registered=len(reg['jobs']),finished=len(rows)))
+        if workers:
+            time.sleep(20)
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    sub=parser.add_subparsers(dest='mode',required=True)
+    prep=sub.add_parser('prepare')
+    prep.add_argument('previous',type=Path)
+    prep.add_argument('tools',type=Path)
+    prep.add_argument('--evidence',type=Path)
+    prep.add_argument('--first-cpu',type=int,default=64)
+    sub.add_parser('run')
+    child=sub.add_parser('worker')
+    child.add_argument('index',type=int,choices=(0,1))
+    cli=parser.parse_args()
+    os.umask(0o027)
+    if cli.mode=='prepare':
+        prepare(cli.previous.resolve(),cli.tools.resolve(),cli.evidence,cli.first_cpu)
+    elif cli.mode=='run':
+        dispatch()
+    else:
+        worker(cli.index)

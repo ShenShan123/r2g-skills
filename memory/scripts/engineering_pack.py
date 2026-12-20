@@ -3,6 +3,7 @@ import json,math,re
 from pathlib import Path
 from hashlib import sha256
 from engineer_executor import VERSION
+from engineer_trials import remaining_edits, booth_shapes, CANONICAL
 from t2a_envelope import check_config,effective_config
 
 PACK=json.loads(Path(__file__).with_name('engineering_pack.json').read_bytes())
@@ -51,9 +52,55 @@ def near_pair(rows):
             return result+[o]
     return result
 
-def forecast(option,history):
+def short_list(rows):
+    """Compare like scores only. A second mechanism remains advisory."""
+    lanes = {}
+    for option, score, source in rows:
+        lanes.setdefault(source, []).append((option, score))
+    for lane in lanes.values():
+        lane.sort(key=lambda row: (-row[1], len(args(row[0])['set']), row[0]['id']))
+    evidence = near_pair(lanes.get('history', []))
+    trials = lanes.get('trial', [])
+    if not evidence:
+        return near_pair(trials)
+    first = family(args(evidence[0])['set'])
+    if first:
+        other = near_pair([(o, s) for o, s in trials
+                           if family(args(o)['set']) not in (None, first)])
+        if other:
+            return [evidence[0], other[0]]
+    return evidence
+
+
+def donor_summary(history):
+    """Never label a joint action with a single-component success count."""
+    if not isinstance(history,dict):
+        return
+    counts=[history.get(k) for k in ('independent_donor_designs','strict_pass','area_limit_rejection')]
+    n,ok,reject=counts
+    if (not all(type(x) is int and x>=0 for x in counts) or n<2 or ok+reject>n):
+        return
+    gain=history.get('setup_wns_gain_ns_range')
+    growth=history.get('stdcell_growth_pct_vs_initial_floorplan_range')
+    if not all(isinstance(r,list) and len(r)==2 and all(map(number,r)) and r[0]<=r[1]
+               for r in (gain,growth)):
+        return
+    return dict(designs=n,strict_pass=ok,area_rejects=reject,wns_gain_ns=gain,
+                growth_pct_vs_initial=growth)
+
+
+def forecast(option, history, deficit_ns=None):
     # Do not treat a donor range as a target prediction, or add two relative growth ratios.
     out={'expected_extra_um2':'UNKNOWN'}
+    if option['id']=='remap_booth':
+        out['joint_outcome']='UNKNOWN'
+    if option['id']=='remap_defer_resize':
+        observed=option['_binding']['pressure']
+        out.update(current_gpl_delta_um2=observed['gpl_delta_um2'],
+                   joint_outcome='UNKNOWN')
+        donors=donor_summary(history)
+        if donors:
+            out['remap_alone_other_designs']=donors
     if option['id']=='sky130hd_adder_mapping':
         ranges=history.get('stdcell_growth_pct_vs_initial_floorplan_range')
         gains=history.get('setup_wns_gain_ns_range')
@@ -61,6 +108,9 @@ def forecast(option,history):
             out.update(donor_growth_pct_from_initial=ranges,donor_gain_ns=gains,
                        donor_pass=history.get('strict_pass'),donor_total=history.get('independent_donor_designs'),
                        donor_area_rejects=history.get('area_limit_rejection'))
+            if number(deficit_ns) and deficit_ns > 0:
+                out['donor_best_as_pct_of_gap'] = round(100 * gains[1] / deficit_ns, 1)
+                out['scope'] = 'donor edit alone, not a prediction for combined edits'
     t=option.get('_binding',{}).get('tradeoff',{})
     if t and number(t.get('stdcell_excess')):
         out['rejected_parent_excess_um2']=round(t['stdcell_excess'],1)
@@ -72,7 +122,22 @@ def forecast(option,history):
                 out['downstream_growth_um2']=g.get('downstream_um2','UNKNOWN')
     return out
 
-def bound_trials(m,combos,retained):
+def booth_parent(f,trade,live,path,proof):
+    """Keep the measured timing lever, vary the product implementation only."""
+    if (not number(trade.get('stdcell_excess')) or trade['stdcell_excess']<=0
+            or not f.get('fa_pre_mapped') or f.get('fa_sum_arcs',0)<2
+            or not f.get('booth_shapes_preopt') or not live('ADDER_MAP_FILE')
+            or live('R2G_USE_BOOTH') or live('SWAP_ARITH_OPERATORS')):
+        return False
+    source=path/CANONICAL
+    if not source.is_file() or not source.resolve().is_relative_to(path.resolve()):
+        return False
+    raw=source.read_bytes()
+    return (sha256(raw).hexdigest()==proof['hashes'].get(CANONICAL)
+            and booth_shapes(raw.decode(errors='replace'))==f['booth_shapes_preopt'])
+
+
+def bound_trials(m, combos):
     ctx=m.base.repair_context or {}
     man=m.manifest
     run=(ctx.get('proof') or {}).get('run')
@@ -107,7 +172,11 @@ def bound_trials(m,combos,retained):
             vals=[int(v) for v in man['allowlist'].get(abc,{}).get('values',[]) if str(v).isdigit() and 0<int(v)<current]
             if not vals:return
             edit[abc]=str(max(vals))
-        if (not set(edit)<=set(man['allowlist']) or any(cfg.get(k)==v or live(k)==v for k,v in edit.items())
+        required=edit
+        edit=remaining_edits(required,cfg,live)
+        if edit and edit!=required:
+            binding=dict(binding,required_settings=required,effective_config=proof['hashes']['effective-config.json'])
+        if (not edit or not set(required)<=set(man['allowlist'])
                 or not check_config(man,{**cfg,**edit},project=project)['ok']):return
         yield dict(id=name,source_ids=item['sources'],risk=item['risk'],current_match=item['when'],
             authority='optional_reference',verified_success_on_target=False,test_only=True,
@@ -125,13 +194,17 @@ def bound_trials(m,combos,retained):
         yield from make('cts_residual_margin',init)
     if broad and number(dp) and dp<0 and f.get('early_timing_to_cts') is False:
         yield from make('focus_place_endpoints',init)
-    if logic and not combos and run not in retained:
+    # Retained progress is still eligible for the next lower allowed target.
+    # Binding uses the actual ABC script, not an inferred period from STA.
+    if logic and not combos:
         yield from make('area_map_delay_step',init)
     for parent,_ in combos:
         b=parent['_binding']
         t=b.get('tradeoff') or {}
         if not b.get('trial_run') or not number(t.get('wns_gain')) or t['wns_gain']<=0:continue
         if logic:yield from make('remap_delay_target',b)
+        if parent.get('run_tag')==run and booth_parent(f,t,live,path,proof):
+            yield from make('remap_booth',dict(b,operand_source=proof['hashes'][CANONICAL]))
         budget=t.get('placement_budget') or {}
         if (broad and parent.get('kind')!='remap_tradeoff' and budget.get('coverage')==1
                 and (t.get('growth') or {}).get('stage')=='placement'

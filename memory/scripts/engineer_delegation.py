@@ -30,6 +30,21 @@ def unpack(content):
     del args['local_trials']
     return json.dumps(obj),n
 
+def composite_overlap(offer, decision, execution):
+    """Report actual parameter overlap only. This confers no execution authority."""
+    if (not offer or decision.get('operation') != 'repair'
+            or execution.get('flow_launched') is not True):
+        return False
+    template = offer['card']['proposed_operation']['arguments']
+    required = template.get('set') or {}
+    actual = execution.get('effective_delta') or {}
+    proposed = decision.get('arguments', {}).get('set') or {}
+    if not required or template.get('unset') or not required.keys() < actual.keys():
+        return False
+    return all(k in proposed and str(proposed[k]) == str(v) == str(actual[k])
+               for k, v in required.items())
+
+
 class Delegation:
     def __init__(self,memory):
         self.m=memory
@@ -75,6 +90,8 @@ class Delegation:
                 (decision.get('operation')=='tool' and (decision.get('arguments') or {}).get('tool_id')==reference['tool_id'])
                 or m.uses_offer(decision)):
             self.charge(self.origin,'model_chosen_reference')
+        elif not row.get('declined_tool_id') and composite_overlap(reference, decision, x):
+            self.charge(self.origin, 'model_composite_overlap')
         if x.get('flow_launched'):
             from adaptive_repair import executed_move
             actual=executed_move(x)

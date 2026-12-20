@@ -122,15 +122,23 @@ class ShortCard(EngineerMemory):
                                   combos,retained,**({'adaptive':True} if getattr(type(self),'dynamic_policy',None) else {})))
         trial_options.extend(placement_options)
         if hasattr(self,'add_trials'):
-            trial_options.extend(self.add_trials(combos,retained))
+            trial_options.extend(self.add_trials(combos))
         if link:
             for opt in trial_options:
                 opt['_binding']={**opt['_binding'],'recovery':link}
+        offered=list(self.presentations(options))
+        if hasattr(self,'coupled_trial') and not combos:
+            eligible=[o for o in offered if o['id']=='sky130hd_adder_mapping' and
+                      o.get('proposed_operation') and not self.unavailable_reference(
+                          key(o['proposed_operation']['arguments']['rerun_from'],
+                              o['proposed_operation']['arguments']['set']))]
+            extra=self.coupled_trial(eligible)
+            if extra:
+                trial_options.append(extra)
         untried=[o for o in trial_options if key(o['proposed_operation']['arguments']['rerun_from'],
               o['proposed_operation']['arguments']['set']) not in self.reference_attempted]
         # Form related options before filtering. A declined parent must
         # not suppress different compensations or public repair operations.
-        offered=list(self.presentations(options))
         untried=list(self.presentations(untried))
         def log(rows):
             setup=(getattr(self.base,'repair_context',None) or {}).get('setup')
@@ -140,10 +148,14 @@ class ShortCard(EngineerMemory):
                     'reason':'no_supported_gain' if rows else ('already_attempted_or_shown' if options else 'no_applicable_reference')})
             self.event('engineering_skill_ranking', {'run':self.last['judged_run'], 'candidates':rows})
         selected=select_next(offered,self.reference_attempted,self.advice_shown,log=log if record else None)
-        from trial_selection import choose,describe
-        choice,ranking=choose(untried,selected,getattr(self.base,'repair_context',None))
-        if hasattr(self,'compare'):
-            choice=self.compare(offered,untried,record)
+        from trial_selection import choose, describe, rank
+        context = getattr(self.base, 'repair_context', None)
+        if hasattr(self, 'compare'):
+            ranked = rank(untried, context)
+            ranking = [dict(id=option['id'], **score) for option, score in ranked]
+            choice = self.compare(offered, ranked, record)
+        else:
+            choice, ranking = choose(untried, selected, context)
         if record and ranking:
             self.event('engineering_trial_ranking',{'run':self.last['judged_run'],
                 'candidates':ranking,'selected':choice['id'] if choice else None,
@@ -416,10 +428,13 @@ class ShortCard(EngineerMemory):
             template=self.offer['identity']
             exact_execution=actual==template
             adapted=not exact_execution and (selected or self.uses_offer(decision))
+            from engineer_delegation import composite_overlap
+            composite = not adapted and composite_overlap(self.offer, decision, result)
             self.event('engineering_action_identity',{
                 'sequence':row.get('sequence'),'reference':template,'executed':actual,
                 'relation':'unknown' if not actual else 'exact' if exact_execution else
-                           'variant' if adapted else 'other',
+                           'variant' if adapted else 'composite' if composite else 'other',
+                'causal_use': 'UNKNOWN',
                 'requested_stage':result.get('requested_stage') or args.get('rerun_from'),
                 'executed_stage':result.get('rerun_from'),
                 'effective_delta':result.get('effective_delta'),'write_back':False})
@@ -432,5 +447,5 @@ class ShortCard(EngineerMemory):
                     'strict_accepted':bool((result.get('verdict') or {}).get('accepted')),
                     'partial_retained':bool((result.get('partial_continuation') or {}).get('retained')),
                     'status':result['status'],'extra_online_requests':0,'write_back':False})
-            else:
+            elif not composite:
                 self.record_bypass(row, result)

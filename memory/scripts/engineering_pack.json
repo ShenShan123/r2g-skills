@@ -1,10 +1,12 @@
 {
-  "version":"open-engineering-v4",
+  "version":"open-engineering-v7",
   "authority":"optional_reference",
   "platform":"sky130hd",
   "automatic_execution":false,
   "checks":["effective config and actual tool command","setup and hold","stdcell, core and die vs original floorplan","full signoff, rollback and recovery verification"],
   "sources":{
+    "booth":"https://github.com/YosysHQ/yosys/blob/main/passes/techmap/booth.cc",
+    "adder":"https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/discussions/3366",
     "rsz":"https://openroad.readthedocs.io/en/latest/main/openroad/rsz/README.html",
     "gpl":"https://openroad.readthedocs.io/en/latest/main/openroad/gpl/README.html",
     "tuning":"https://raw.githubusercontent.com/The-OpenROAD-Project/OpenROAD-flow-scripts/master/flow/scripts/variables.yaml",
@@ -19,6 +21,8 @@
     "grt":"https://openroad.readthedocs.io/en/latest/main/openroad/grt/README.html"
   },
   "actions":{
+    "remap_booth":{"when":"Remap improved setup but exceeded cell area. Keep remap and try radix-4 Booth on variable products to reduce area.","set":{"ADDER_MAP_FILE":"","R2G_USE_BOOTH":"1"},"stage":"synth","sources":["booth","adder","variables"],"risk":"Product path and combined gain unknown. Check signed equivalence, routed timing and area."},
+    "remap_defer_resize":{"when":"Target SUM delay by remapping. Keep timing weights but defer resize retention to limit cell growth.","set":{"ADDER_MAP_FILE":"","GPL_KEEP_OVERFLOW":"0.0"},"stage":"synth","sources":["gpl","place","variables","adder"],"risk":"Downstream buffering can return. Check WNS, DRC and area."},
     "area_map_delay_step":{"when":"Active area script, logic outside the adder chain, and an allowed tighter ABC target.","set":{"ABC_CLOCK_PERIOD_IN_PS":"next_lower"},"stage":"synth","sources":["abc","variables","gcd"],"risk":"Mapping delay is a target only. Recheck area and routed slack."},
     "focus_place_endpoints":{"when":"Detailed placement already violates setup. Early repair is off and CTS targeted all endpoints.","set":{"ENABLE_PLACE_REPAIR_TIMING":"1","TNS_END_PERCENT":"5"},"stage":"place","sources":["variables","rsz","tuning","util"],"risk":"A narrower repair scope may leave more failing endpoints or increase TNS."},
     "cts_residual_margin":{"when":"Post-CTS setup still fails with a measured zero margin and the limiting path contains clock buffers.","set":{"SETUP_SLACK_MARGIN":"0.2"},"stage":"cts","sources":["rsz","util"],"risk":"Extra upsizing may cost area or hurt hold. A margin is not a predicted WNS gain."},
