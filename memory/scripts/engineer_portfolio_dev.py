@@ -205,6 +205,11 @@ def settle(row, project):
                accounting=audit,engineer_charges=charges)
     if not audit['passed'] or not usage['measurement_complete'] or usage['llm_requests']>3 or charges>LIMIT:
         row.update(underlying_status=row['status'],status='ACCOUNTING_FAILURE')
+    from experience_audit import summarize
+    summary=summarize(events,row)
+    if summary is not None:
+        row['experience_omission']=summary
+        save(project/'reports/experience_omission.json',summary)
 
 
 def worker(index):

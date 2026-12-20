@@ -131,6 +131,8 @@ class Delegation:
         token=m.binding(card)
         m.offer=dict(tool_id='engineer-reference@'+token[:16],token=token,card=card,
                      identity=move,state_key=m.presentation_key(move))
+        from experience_audit import current
+        if current():current().offer(card,m.offer['tool_id'])
         self.pending-=1
         self.charge(sequence,'delegated_local')
         if getattr(m,'dynamic_policy',None):

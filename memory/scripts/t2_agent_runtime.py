@@ -329,6 +329,17 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
 
 
 def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_refused_tool=None):
+    args=(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refused_tool)
+    if arm!='TM0' or not getattr(memory,'portfolio_policy',None):
+        return _run(*args)
+    from experience_audit import watch, VERSION as audit_version
+    with watch(lambda kind,data:T.event(H,Path(project),kind,data)) as audit:
+        report=_run(*args,audit=audit)
+        report['experience_audit']=audit_version
+        return report
+
+
+def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refused_tool,audit=None):
     if arm not in D.ARMS:
         raise ValueError('Unregistered arm')
     if arm!='NB' and memory is None:
@@ -376,6 +387,8 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
         if generation_limit is not None and generation_requests >= generation_limit:
             stop_reason = 'registered_repair_request_cap_reached'
             break
+        if audit:
+            audit.begin(len(records)+1,last)
         # Bind one observation before any local/selector/online consumer.
         repair_state=changed_path=None
         if tracked and last.get('final_layout'):
@@ -436,6 +449,7 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                 T.event(H,project,'repair_route',{'choice':'local_experience','arm':arm,
                     'candidate':action['id'],'model_requests_used':3-gateway.remaining(),
                     'evidence_authority':'native_candidate_gates; fresh target verification required'})
+                if audit:audit.end(row)
                 records.append(row);T.event(H,project,'memory_candidate',row)
                 if not result['rolled_back'] and result.get('verdict'):last=result['verdict']
                 transcript.append({'role':'user','content':json.dumps(F.history_row(row),sort_keys=True)})
@@ -443,6 +457,7 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
         if delegation and delegation.pending:
             local=delegation.trial(execute_candidate,H,project,env,manifest,last,repair_state,len(records)+1,failed)
             if local:
+                if audit:audit.end(local)
                 records.append(local)
                 T.event(H,project,'engineering_local_candidate',local)
                 x=local['execution']
@@ -451,6 +466,7 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                 transcript.append({'role':'user','content':json.dumps(F.history_row(local),sort_keys=True)})
                 continue
         if gateway.remaining()==0:
+            if audit:audit.abort_scan()
             stop_reason='online_allowance_spent';break
         observation=H.observation(project)
         if repair_state is not None:
@@ -498,7 +514,9 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
             # The method must implement this policy boundary. An old PromptMemory
             # or a stub is intentionally not accepted as a complete native adapter.
             try:context=memory.agent_context(observation,gateway)
-            except D.OnlineAllowanceSpent:stop_reason='online_allowance_spent';break
+            except D.OnlineAllowanceSpent:
+                if audit:audit.end(interruption='online_allowance_spent')
+                stop_reason='online_allowance_spent';break
             exposed=bool(context or getattr(memory,'offer',None))
             if arm=='TM0' and (exposed or memory_exposed or not cold_parity):
                 observation['experience_mode']='experience_assisted' if exposed else 'no_experience'
@@ -551,9 +569,12 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                 generation_requests += 1
                 content,usage=gateway.call(messages,project/f'agent-decision-{sequence}',
                                            purpose='planning',candidate_generating=True)
-        except D.OnlineAllowanceSpent:stop_reason='online_allowance_spent';break
+        except D.OnlineAllowanceSpent:
+            if audit:audit.end(interruption='online_allowance_spent')
+            stop_reason='online_allowance_spent';break
         if memory is not None and hasattr(memory,'consume'):
             memory.consume(messages,project/f'agent-decision-{sequence}')
+            if audit:audit.step.consumed=True
         offered=memory.offer if delegation else None
         goal=None
         payload=content
@@ -602,6 +623,7 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
             row.update(status='REJECTED_DECISION',reason=error)
         elif decision['operation']=='stop':
             row.update(status='AGENT_STOP',reason=decision['arguments']['reason'])
+            if audit:audit.end(row)
             records.append(row);T.event(H,project,'agent_decision',row)
             stop_reason='agent_stop';break
         elif decision['operation']=='catalogue':
@@ -669,6 +691,7 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
             delegation.observe_online(row,consent,offered)
         if memory is not None and hasattr(memory,'observe_decision'):
             memory.observe_decision(row)
+        if audit:audit.end(row)
         records.append(row);T.event(H,project,'agent_decision',row)
         # Preserve task-local feedback; no external-memory writeback occurs here.
         transcript.append({'role':'user','content':json.dumps(F.history_row(row),sort_keys=True)})

@@ -38,6 +38,10 @@ def collect(path, control):
     if not raw or sha256(raw).hexdigest()!=r.get('ledger_sha256') or not (r.get('accounting') or {}).get('passed'):
         checks.append('ledger')
     events=[json.loads(s) for s in raw.splitlines() if s]
+    from experience_audit import summarize
+    summary=summarize(events,r)
+    if summary!=r.get('experience_omission') or (summary and not summary['complete']):
+        checks.append('omission')
     routes=Counter(e['route'] for e in events if e.get('type')=='dynamic_route')
     usage=r.get('token_usage') or {}
     if (not usage.get('measurement_complete') or costs.get('unknown_requests')!=0
@@ -69,7 +73,47 @@ def collect(path, control):
                           violations=obs.get('area_violations')))
     return dict(status=status,comparable=not checks,issues=checks,wns=wns,
                 minutes=round(r['wall_s']/60,1) if r.get('wall_s') else None,
-                routes=dict(routes),steps=steps,card_review=card_review(events),reason=r.get('reason'),**costs)
+                routes=dict(routes),steps=steps,experience_omission=summary,card_review=card_review(events),reason=r.get('reason'),**costs)
+
+
+
+def omission_table(rows):
+    audits=[(name,group['新 TEHM'].get('experience_omission')) for name,group in rows.items()]
+    if not any(a for _,a in audits):
+        return []
+    md=['','## 经验遗漏检查','',
+        '每轮按经验身份去重，参数化工程师候选按绑定动作细分。跨轮累计机会次数。纯文本参考命中另记，不与动作重复相加。',
+        '直接执行资格与待授权建议分列。展示需消费凭证，自写相同编辑单列。只有明确调用并启动 flow 才计执行。',
+        '改善要求签核实测且保留进展。终验仅计同一运行通过严格验收的末步。中断行只列已观测数量，缺失记录不补零。',
+        '', '|设计|轮次|检索|直接合格|待授权|过滤|展示|模型未选|主动拒绝|自行同改|执行|改善|终验通过|过滤原因|',
+        '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|']
+    for name,audit in audits:
+        if not audit or audit.get('counts') is None:
+            md.append(f'|{name}|缺记录|'+'—|'*12)
+            continue
+        for turn in [*audit['rounds'],audit]:
+            label=str(turn.get('sequence','合计'))
+            if turn.get('interrupted') or turn.get('complete') is False:
+                label+='（不完整）'
+            values=[name,label]+[str(turn['counts'][k]) for k in (
+                'retrieved','local_eligible','reference_candidates','filtered','shown',
+                'not_selected','declined','matching_edit_only','executed','improved','final_accepted')]
+            values.append('、'.join(f'{k} × {v}' for k,v in sorted(turn['filters'].items())) or '—')
+            md.append('|'+'|'.join(values)+'|')
+    md+=['','同故障历史只用于诊断覆盖。仍需核验参数、独立来源及当前风险才能直接执行。',
+         '', '|设计|轮次|故障|同类历史|已准入|完整任务见证|纯参考命中|直接检查|工程师检查|路由说明|',
+         '|---|---|---|---:|---:|---:|---:|---|---|---|']
+    for name,audit in audits:
+        for t in (audit or {}).get('rounds',[]):
+            h=t.get('history') or {}
+            fields=[name,str(t['sequence'])]+[str(h.get(key,'—')) for key in
+                ('signature','matching_units','admitted','whole_task_witnesses')]
+            channels=t['channels']
+            refs=t['counts']['reference_hits']
+            fields+=[str(refs) if refs or channels['reference']=='checked' else '—',
+                     channels['native'],channels['engineer'],'、'.join(t['notes']) or '—']
+            md.append('|'+'|'.join(fields)+'|')
+    return md
 
 
 def render(target, previous, baseline):
@@ -113,6 +157,7 @@ def render(target, previous, baseline):
         for tr in review.get('transitions',[]):
             notes.append(f"- {name} 在第 {tr['sequence']} 步依据 {tr['consent']} 转向 {tr['goal']}。实际执行和验收另计。")
     md+=['','## 新版减对照','']+(notes or ['待新版完成签核及核账后计算。'])
+    md+=omission_table(rows)
     folder=target/'review'
     folder.mkdir(exist_ok=True)
     for name,text in [('paired_effect.md','\n'.join(md)+'\n'),('paired_effect.json',json.dumps(rows,indent=2)+'\n')]:

@@ -197,6 +197,7 @@ class PortfolioCard(DynamicCard):
                 pool.append((o, priority(o), 'history'))
         for o, s in ranked_trials:
             pool.append((o, s['score'], 'trial'))
+        initial_pool=pool
         if b.goal:
             pool = [row for row in pool if eligible_for_goal(row[0], b.goal, b.parent)]
         # A retained step can expose the same edit through both catalogues.
@@ -222,6 +223,9 @@ class PortfolioCard(DynamicCard):
             selected = selected[:1]
         self.menu = [o if o.get('pack') else describe(o) for o in selected]
         if record:
+            from experience_audit import current
+            if current():
+                current().rank(initial_pool,rows,self.menu,b.goal,lambda o:eligible_for_goal(o,b.goal,b.parent))
             self.event('engineering_menu',dict(
                 candidates=[dict(skill=o['id'], score=s, score_source=source,stage_adjustment=stages.get(identity(o)),
                                  mechanism=family(args(o)['set'])) for o,s,source in rows],
@@ -245,6 +249,7 @@ class PortfolioCard(DynamicCard):
     def present_menu(self,observation):
         cards=[]
         self.offers={}
+        from experience_audit import current
         for o,token in self.option_bindings(self.menu):
             offer=self._offer(o,token)
             a=args(o)
@@ -255,8 +260,10 @@ class PortfolioCard(DynamicCard):
                                      (getattr(self.base, 'repair_context', None) or {}).get('deficit_ns')))
             if offer['tool_id'] in self.offers:raise IntegrityStop('Duplicate menu binding')
             if cards and len(json.dumps(cards+[card],sort_keys=True,separators=(',',':')).encode())>1600:
+                if current():current().engineer(o)['filter']='card_bytes'
                 self.event('engineering_secondary_omitted',dict(reason='card_bytes',skill=o['id']))
                 break
+            if current():current().offer(o,offer['tool_id'])
             self.offers[offer['tool_id']]=offer
             cards.append(card)
         self.offer=next(iter(self.offers.values()))

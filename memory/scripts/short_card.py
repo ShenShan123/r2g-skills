@@ -52,10 +52,15 @@ class ShortCard(EngineerMemory):
         plan = super().diagnose(apply)
         if not plan or apply is not None:
             return plan
+        from experience_audit import current
+        audit=current() if not getattr(self,'bound_selection',None) else None
+        if audit:audit.native_plan(plan)
         remaining = []
         for candidate in plan.get('strategies') or []:
             move = key(candidate.get('rerun_from'),candidate.get('config_edits') or {})
             if move in self.reference_attempted:
+                if audit and str(candidate.get('source','')).startswith('tehm'):
+                    audit.add('native',candidate['id'])['filter']='already_tried'
                 self.event('engineering_repeat_withdrawn', {'id':candidate['id']})
                 continue
             remaining.append(candidate)
@@ -76,6 +81,8 @@ class ShortCard(EngineerMemory):
             if args and (declined or friction):
                 identity=self.presentation_key(key(args['rerun_from'],args['set']))
                 if identity in declined:
+                    from experience_audit import current
+                    if current() and current().collecting:current().engineer(option)['filter']='previously_declined'
                     continue
                 count=friction.get(identity,0)
                 if count:
@@ -91,7 +98,12 @@ class ShortCard(EngineerMemory):
         self.offer=None
 
     def next_option(self, *, record=False):
+        from experience_audit import current
+        audit=current() if record else None
+        if current():current().collecting=record
         if self.no_memory() or self.base.procedure_route_blocked():
+            if audit:
+                audit.channels['engineer']='disabled_or_unbound' if self.no_memory() else 'router_veto_or_abstention'
             return None
         options = list(candidates(self.base.project, self.manifest, self.last, history=self.adder_evidence))
         from trial_phases import compensation,structure_seed
@@ -135,6 +147,7 @@ class ShortCard(EngineerMemory):
             extra=self.coupled_trial(eligible)
             if extra:
                 trial_options.append(extra)
+        if audit:audit.inventory(options,trial_options,self.reference_attempted,self.advice_shown)
         untried=[o for o in trial_options if key(o['proposed_operation']['arguments']['rerun_from'],
               o['proposed_operation']['arguments']['set']) not in self.reference_attempted]
         # Form related options before filtering. A declined parent must
@@ -166,6 +179,11 @@ class ShortCard(EngineerMemory):
                 advice=explore(untried,self.base.repair_context,self.advice_shown)
                 if advice:
                     move=advice.pop('exposure_key')
+                    if audit:
+                        for item in audit.items.values():
+                            if item['kind']=='engineer' and item['action']==move:
+                                item.pop('filter',None)
+                                item['advisory_only']=True
                     if record:
                         self.event('engineering_uncertain_advice',dict(skill=advice['id'],
                             move=move,automatic_execution=False,delegable=False,write_back=False))
@@ -260,6 +278,12 @@ class ShortCard(EngineerMemory):
                 rendered = context.encode()
                 self.advice_shown.add(option['id'])
                 self.advisory = option['id']
+                from experience_audit import current
+                if current():
+                    for item in current().items.values():
+                        if item['kind']=='engineer' and item['id']==self.advisory and not item['action']:
+                            item.pop('filter',None)
+                            item['advisory_only']=True
                 if option.get('authority')=='advice_only':
                     self.advice_identity=key(option['restart'],option['proposed_knobs'])
         elif self.abstain and (not getattr(self,"independent_history",False) or not delegation.left):
@@ -277,9 +301,13 @@ class ShortCard(EngineerMemory):
                 if (len(blocks)==1 and not repeats and len(context.encode())<=1600 and
                         (blocks[0].get('examples') or not self.reference_attempted)):
                     self.native_reference = True
+                    from experience_audit import current
+                    if current():current().reference_rendered=True
                     return context
                 self.base.guidance_active=False
                 context = ''
+                from experience_audit import current
+                if current():current().notes.add('reference_repeat' if repeats else 'single_card_budget')
                 self.event('native_reference_not_rendered',{'reason':'already_tried_or_declined' if repeats else 'single_card_budget'})
         self.request_receipt = {
             'selected_skill': option['id'] if option else None,
