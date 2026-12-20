@@ -15,6 +15,7 @@ such a design can be placed, routed and signed off:
     leave a half-written checkout that later reads as "0 designs".
 """
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -103,8 +104,20 @@ def test_a_bundled_simulation_model_does_not_hide_the_macro(tmp_path, orfs):
     _w(src / "memtop.v", MEM_TOP.replace("  fakeram45_256x16 m2 (.clk(clk), .rd_out(), .addr_in(1'b0), .we_in(1'b0));\n", ""))
     _w(src / "sram_model.v", "module fakeram45_64x32(output reg [1:0] rd_out, input addr_in, input we_in, input clk);\n"
                              "  always @(posedge clk) rd_out <= 2'b0;\nendmodule\n")
+    _w(src / "glue.v", "module glue(input a, output b); assign b = a; endmodule\n"
+                       "module fakeram45_256x16(output reg [1:0] rd_out, input addr_in, input we_in, input clk);\n"
+                       "  always @(posedge clk) rd_out <= 2'b0;\nendmodule\n")
     meta = proj.create(src, tmp_path / "p", "nangate45", top="memtop")
     assert list(meta["macros"]) == ["fakeram45_64x32"]
+    # ... which means the model must not reach Yosys: it would be elaborated in
+    # place of the liberty black box (a real sky130 accelerator: 730 cells, 0 macros)
+    files = [Path(f).name for f in meta["files"]]
+    assert "sram_model.v" not in files and "memtop.v" in files and "glue.v" in files
+    cfg = (tmp_path / "p" / "constraints" / "config.mk").read_text()
+    assert "sram_model.v" not in cfg.split("VERILOG_FILES")[1].splitlines()[0]
+    assert [f["recipe"] for f in meta["frontend_fixes"]] == ["macro_model_not_synthesized"]
+    # a model of a macro the design does not instantiate is left alone
+    assert "fakeram45_256x16" in Path(next(f for f in meta["files"] if f.endswith("glue.v"))).read_text()
 
 
 # ----------------------------------------------------------------- sizing
@@ -256,6 +269,30 @@ def test_a_failed_download_leaves_nothing_behind(tmp_path, monkeypatch):
     assert not dest.exists() and list(dest.parent.iterdir()) == []   # no checkout, no .part directory
 
 
+def test_a_download_that_times_out_leaves_nothing_behind(tmp_path, monkeypatch):
+    def run(cmd, **kw):
+        (Path(cmd[-1]) / ".git").mkdir(parents=True)             # 100 MB of objects on the real thing
+        raise subprocess.TimeoutExpired(cmd, kw.get("timeout"))
+    monkeypatch.setattr(rtl_search.subprocess, "run", run)
+    dest = tmp_path / "srcs" / "o__r"
+    with pytest.raises(RuntimeError) as e:
+        rtl_search._clone("https://github.com/o/r", dest)
+    assert "克隆超时" in str(e.value) and list(dest.parent.iterdir()) == []
+
+
+def test_a_dead_servers_partial_download_is_swept(tmp_path, monkeypatch):
+    dest = tmp_path / "srcs" / "o__r"
+    dead = subprocess.Popen(["true"]); dead.wait()
+    gone = dest.with_name("o__r.part-%d-1" % dead.pid)
+    mine = dest.with_name("o__r.part-%d-1" % os.getpid())        # another request of this server: still running
+    other = dest.with_name("o__rx.part-%d-1" % dead.pid)         # a different repository
+    for d in (gone, mine, other):
+        (d / ".git").mkdir(parents=True)
+    _fake_git(monkeypatch, files=1)
+    rtl_search._clone("https://github.com/o/r", dest)
+    assert sorted(p.name for p in dest.parent.iterdir()) == sorted(["o__r", mine.name, other.name])
+
+
 def test_a_half_written_checkout_is_never_reused(tmp_path, monkeypatch):
     dest = tmp_path / "srcs" / "o__r"
     (dest / ".git").mkdir(parents=True)                          # an abandoned earlier request
@@ -282,3 +319,23 @@ def test_search_accepts_only_a_known_platform(monkeypatch):
     assert client.post("/api/rtl/search", json={"keyword": "uart", "platform": "sky130hd"}).status_code == 200
     assert seen["platform"] == "sky130hd"
     assert client.post("/api/rtl/search", json={"keyword": "uart", "platform": "nope"}).status_code == 400
+
+
+# ----------------------------------------------------------------- recovered macro-placer error
+
+def test_a_recovered_macro_placer_error_is_not_reported_as_the_failure(tmp_path):
+    """macro_place_fallback.tcl catches a failed rtl_macro_placer and places the
+    macros in rows; OpenROAD's "[ERROR MPL-0045]" is in the log all the same."""
+    logs = tmp_path / "backend" / "RUN_1" / "logs" / "sky130hd"
+    logs.mkdir(parents=True)
+    recovered = ("[ERROR MPL-0045] Cannot find a balanced partitioning for the clusters.\n"
+                 "r2g: rtl_macro_placer stopped: MPL-0045\n"
+                 "r2g: MACRO PLACEMENT FALLBACK -- 2 macros placed in rows (shelf packing), not by rtl_macro_placer\n")
+    (logs / "2_2_floorplan_macro.log").write_text(recovered)
+    assert Pipeline._last_error(tmp_path) == "见日志"                 # nothing failed here
+    (logs / "2_2_floorplan_macro.log").write_text(recovered + "[ERROR PDN-0185] Insufficient width to add straps\n")
+    assert Pipeline._last_error(tmp_path).startswith("[ERROR PDN-0185]")
+    (logs / "2_2_floorplan_macro.log").write_text(recovered.replace(
+        "r2g: MACRO PLACEMENT FALLBACK -- 2 macros placed in rows (shelf packing), not by rtl_macro_placer",
+        "r2g: no fallback placement: the macros do not fit"))
+    assert Pipeline._last_error(tmp_path).startswith("[ERROR MPL-0045]")   # not recovered: still the reason

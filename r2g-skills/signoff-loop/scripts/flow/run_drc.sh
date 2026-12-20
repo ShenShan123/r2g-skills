@@ -330,6 +330,122 @@ if [[ -f "$LYRDB" && $DRC_STATUS -ne 124 && $DRC_STATUS -ne 137 ]]; then
   grep -c "<value>" "$LYRDB" > "$OUT_DIR/6_drc_count.rpt" 2>/dev/null || true
 fi
 
+# ── Hard macros that ship a layout of their own (2026-12-19) ────────────────
+# The deck is written for logic. An SRAM's interior breaks it by design -- the
+# bitcell rules are tighter than the logic rules and a general deck does not
+# carry them -- so a 1.2k-cell design around one platform SRAM read 54,823
+# markers, every one inside the macro. Counting them fails every macro design
+# for something it does not own; dropping "whatever lies inside the macro"
+# would hide what the design does to it. What the design owns is the
+# DIFFERENCE: the same deck is run on the layout with everything but the macro
+# instances removed (macro_only_gds.py), and a marker present in both runs --
+# same rule, same geometry in top-cell coordinates -- is the macro's own. Every
+# other marker stays, including one the design merely reshapes, so the
+# comparison can only over-count against the design. macro_overlap.py then adds
+# what no deck rule states: design metal lying on macro metal that is not a pin
+# (rule r2g.macro_overlap). 6_drc.lyrdb becomes the design-owned report; the
+# untouched one is kept as 6_drc_raw.lyrdb and the counts ride the verdict as
+# `macro_interior`. If any step fails the raw verdict stands.
+# R2G_MACRO_DRC=raw turns this off. Abstract macros (no GDS) never reach here.
+# See references/signoff-contract.md "Hard macros" + failure-patterns.md
+# "Hard-macro designs".
+MACRO_DRC_JSON=""
+if [[ -f "$LYRDB" && -s "$OUT_DIR/6_drc_count.rpt" && "${R2G_MACRO_DRC:-design}" != "raw" ]]; then
+  _FLOW_SCRIPTS="$(dirname "${BASH_SOURCE[0]}")"
+  _MI=$(python3 "$_FLOW_SCRIPTS/macro_support.py" has-macros --config "$CONFIG_MK" \
+    --platform-dir "$PLATFORM_DIR_DRC" --platform "$PLATFORM" 2>/dev/null || true)
+  IFS=$'\t' read -r _MI_MASTERS _MI_PAIRS _MI_LAYERS < <(printf '%s' "$_MI" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except ValueError:
+    d = {}
+rows = [r for r in d.get("table", []) if r.get("gds")]
+print("\t".join([",".join(r["master"] for r in rows),
+                 ",".join("%s=%s" % (r["master"], r["lef"]) for r in rows),
+                 ",".join("%s=%s" % kv for kv in d.get("layers", {}).items())]))' 2>/dev/null || true) || true
+  if [[ -n "${_MI_MASTERS:-}" ]]; then
+    _MO_GDS="$OUT_DIR/6_drc_macro_only.gds"
+    _MO_LYRDB="$OUT_DIR/6_drc_macro_baseline.lyrdb"
+    _MO_OVL="$OUT_DIR/6_drc_macro_overlap.json"
+    rm -f "$_MO_GDS" "$_MO_LYRDB" "$_MO_OVL" "$OUT_DIR/6_drc_raw.lyrdb" "$OUT_DIR/6_drc_design.lyrdb"
+    echo "Hard macros with their own layout: $_MI_MASTERS — running the macro-only baseline"
+    set +e +o pipefail
+    r2g_bounded_run "$DRC_TIMEOUT" "${DRC_KILL_GRACE:-60}" "$OUT_DIR/6_drc_macro_only.log" \
+      "$KLAYOUT_CMD" -zz -r "$_FLOW_SCRIPTS/macro_only_gds.py" -rd in_gds="$DRC_GDS" \
+      -rd out_gds="$_MO_GDS" -rd masters="$_MI_MASTERS" -rd top="$DESIGN_NAME"
+    if [[ -s "$_MO_GDS" ]]; then
+      r2g_bounded_run "$DRC_TIMEOUT" "${DRC_KILL_GRACE:-60}" "$OUT_DIR/6_drc_macro_baseline.log" \
+        "$KLAYOUT_CMD" -zz -rd in_gds="$_MO_GDS" -rd report_file="$_MO_LYRDB" -r "$DRC_DECK"
+      if [[ -n "${_MI_LAYERS:-}" ]]; then
+        r2g_bounded_run "$DRC_TIMEOUT" "${DRC_KILL_GRACE:-60}" "$OUT_DIR/6_drc_macro_overlap.log" \
+          "$KLAYOUT_CMD" -zz -r "$_FLOW_SCRIPTS/macro_overlap.py" -rd in_gds="$DRC_GDS" \
+          -rd top="$DESIGN_NAME" -rd macros="$_MI_PAIRS" -rd layers="$_MI_LAYERS" -rd out_json="$_MO_OVL"
+      fi
+    fi
+    set -e -o pipefail
+    if [[ -s "$_MO_LYRDB" && -s "$_MO_OVL" ]]; then
+      MACRO_DRC_JSON=$(python3 "$_FLOW_SCRIPTS/macro_support.py" drc-diff --design "$LYRDB" \
+        --baseline "$_MO_LYRDB" --overlaps "$_MO_OVL" --out "$OUT_DIR/6_drc_design.lyrdb" 2>/dev/null || true)
+    fi
+    # Second look, flat, at what the first pass left with the design: the deep
+    # (hierarchical) baseline can miss a macro's own marker that the design run
+    # reports once a via sits on the macro (macro_support.drc_windows). Only the
+    # macro-only shapes inside small windows around those markers are checked.
+    if [[ "$MACRO_DRC_JSON" == *'"design_markers"'* && "$MACRO_DRC_JSON" != *'"design_markers": 0,'* \
+          && -s "$OUT_DIR/6_drc_design.lyrdb" && -s "$_MO_GDS" ]]; then
+      _MW_JSON="$OUT_DIR/6_drc_macro_windows.json"
+      _MW_GDS="$OUT_DIR/6_drc_macro_windows.gds"
+      _MW_LYRDB="$OUT_DIR/6_drc_macro_windows.lyrdb"
+      rm -f "$_MW_JSON" "$_MW_GDS" "$_MW_LYRDB"
+      if python3 "$_FLOW_SCRIPTS/macro_support.py" drc-windows --design "$OUT_DIR/6_drc_design.lyrdb" \
+           --out "$_MW_JSON" 2>/dev/null | grep -q '"windows": [1-9]'; then
+        set +e +o pipefail
+        r2g_bounded_run "$DRC_TIMEOUT" "${DRC_KILL_GRACE:-60}" "$OUT_DIR/6_drc_macro_windows.log" \
+          "$KLAYOUT_CMD" -zz -r "$_FLOW_SCRIPTS/macro_window_gds.py" -rd in_gds="$_MO_GDS" \
+          -rd top="$DESIGN_NAME" -rd windows="$_MW_JSON" -rd out_gds="$_MW_GDS"
+        [[ -s "$_MW_GDS" ]] && r2g_bounded_run "$DRC_TIMEOUT" "${DRC_KILL_GRACE:-60}" \
+          "$OUT_DIR/6_drc_macro_windows_drc.log" \
+          "$KLAYOUT_CMD" -zz -rd in_gds="$_MW_GDS" -rd report_file="$_MW_LYRDB" -r "$DRC_DECK"
+        set -e -o pipefail
+        if [[ -s "$_MW_LYRDB" ]]; then
+          _SECOND=$(python3 "$_FLOW_SCRIPTS/macro_support.py" drc-diff --design "$OUT_DIR/6_drc_design.lyrdb" \
+            --baseline "$_MW_LYRDB" --out "$OUT_DIR/6_drc_design.lyrdb" 2>/dev/null || true)
+          if [[ "$_SECOND" == *'"design_markers"'* ]]; then
+            MACRO_DRC_JSON=$(python3 - "$MACRO_DRC_JSON" "$_SECOND" <<'PYEOF'
+import json, sys
+a, b = json.loads(sys.argv[1]), json.loads(sys.argv[2])
+by = dict(a.get("macro_markers_by_rule", {}))
+for k, v in b.get("macro_markers_by_rule", {}).items():
+    by[k] = by.get(k, 0) + v
+a["macro_markers"] += b["macro_markers"]
+a["design_markers"] = b["design_markers"]
+a["violations"] = b["design_markers"] + a.get("macro_overlaps", 0)
+a["macro_markers_by_rule"] = by
+a["flat_recheck"] = {"rechecked": b["raw_markers"], "set_aside": b["macro_markers"],
+                     "by_rule": b.get("macro_markers_by_rule", {})}
+print(json.dumps(a))
+PYEOF
+)
+          fi
+        fi
+        rm -f "$_MW_GDS"
+      fi
+    fi
+    if [[ "$MACRO_DRC_JSON" == *'"design_markers"'* && -s "$OUT_DIR/6_drc_design.lyrdb" ]]; then
+      mv -f "$LYRDB" "$OUT_DIR/6_drc_raw.lyrdb"
+      mv -f "$OUT_DIR/6_drc_design.lyrdb" "$LYRDB"
+      grep -c "<value>" "$LYRDB" > "$OUT_DIR/6_drc_count.rpt" 2>/dev/null || echo 0 > "$OUT_DIR/6_drc_count.rpt"
+      echo "Macro interior set aside: $MACRO_DRC_JSON"
+    else
+      echo "WARNING: the macro-only baseline did not complete — the raw DRC verdict stands" >&2
+      MACRO_DRC_JSON='{"status": "baseline_failed"}'
+      rm -f "$OUT_DIR/6_drc_design.lyrdb"
+    fi
+    rm -f "$_MO_GDS"
+  fi
+fi
+
 GDS_SHA_POST="$(sha256sum "$DRC_GDS" 2>/dev/null | cut -d' ' -f1 || true)"
 DIGEST_SET_POST="$(_r2g_digest_set)"
 IMPLICIT_REBUILD=0
@@ -347,6 +463,11 @@ if [[ "$OUT_DIR" != "$DRC_DIR" ]]; then
   cp "$DRC_LOG" "$DRC_DIR/6_drc.log" 2>/dev/null || true
   [[ -f "$LYRDB" ]] && cp "$LYRDB" "$DRC_DIR/" 2>/dev/null || true
   [[ -f "$OUT_DIR/6_drc_count.rpt" ]] && cp "$OUT_DIR/6_drc_count.rpt" "$DRC_DIR/" 2>/dev/null || true
+  for _f in 6_drc_raw.lyrdb 6_drc_macro_baseline.lyrdb 6_drc_macro_overlap.json \
+            6_drc_macro_windows.json 6_drc_macro_windows.lyrdb; do
+    rm -f "$DRC_DIR/$_f"
+    [[ -f "$OUT_DIR/$_f" ]] && cp "$OUT_DIR/$_f" "$DRC_DIR/" 2>/dev/null || true
+  done
 else
   cp "$DRC_LOG" "$DRC_DIR/6_drc.log" 2>/dev/null || true
 fi
@@ -477,6 +598,26 @@ with open(path, "w") as f:
     json.dump(d, f, indent=2)
     f.write("\n")
 PYEOF
+
+# What was set aside as the macros' own, on the verdict itself (never implicit).
+if [[ -n "$MACRO_DRC_JSON" && -f "$DRC_DIR/drc_result.json" ]]; then
+  python3 - "$DRC_DIR/drc_result.json" "$MACRO_DRC_JSON" "${_MI_MASTERS:-}" <<'PYEOF' || true
+import json, sys
+path, info, masters = sys.argv[1:4]
+try:
+    d = json.load(open(path))
+    m = json.loads(info)
+except Exception:
+    sys.exit(0)
+m.pop("out", None)
+m["masters"] = [x for x in masters.split(",") if x]
+m["method"] = "macro_only_baseline"
+d["macro_interior"] = m
+with open(path, "w") as f:
+    json.dump(d, f, indent=2)
+    f.write("\n")
+PYEOF
+fi
 
 # Frozen-layout override (RMD-P0-01): the checker itself cannot rebuild, so a
 # changed digest set means the run mutated mid-check — the verdict grades

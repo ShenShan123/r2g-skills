@@ -501,3 +501,35 @@ def test_extended_checks_survives_missing_backend(mini, monkeypatch):
     fails = _run(vgd.extended_checks, mini["tmp"], "mini",
                  mini["feat"], mini["lab"], mini["views"], mini["tensors"]["b"])
     assert any("6_final.def present" in f for f in fails), fails
+
+
+# --- (A0) SPEF de-escape join floor: one-pin nets are not counted (2026-12-19) ---------
+def _esc_nets(n_multi, n_single, n_flat=5):
+    names = ([f"h0_a\\[{i}\\]" for i in range(n_multi)]
+             + [f"u_sram.dout\\[{i}\\]" for i in range(n_single)]
+             + [f"flat_{i}" for i in range(n_flat)])
+    pins = [2] * n_multi + [1] * n_single + [3] * n_flat
+    return pd.DataFrame({"net_name": names, "pin_count": pins})
+
+
+def test_escape_join_ignores_one_pin_nets_without_parasitics():
+    # a hard macro's unused outputs: one pin, no wire, no *D_NET — they never join and
+    # used to false-fail the floor (338/503 on a two-SRAM sky130 design)
+    net = _esc_nets(n_multi=30, n_single=40)
+    gt = {nm: 1.0 for nm, pc in zip(net["net_name"], net["pin_count"]) if pc >= 2}
+    assert vgd.escape_join_rate(net, gt) == (30, 30)
+
+
+def test_escape_join_still_catches_a_dropped_multi_pin_subset():
+    # negative control: the escaping regression the floor exists for drops multi-pin
+    # escaped nets, and that must still read below 0.8
+    net = _esc_nets(n_multi=30, n_single=40)
+    gt = {nm: 1.0 for nm in list(net["net_name"])[:10]}
+    em, n = vgd.escape_join_rate(net, gt)
+    assert (em, n) == (10, 30) and em / n < 0.8
+
+
+def test_escape_join_skips_designs_with_too_few_multi_pin_escaped_nets():
+    # many escaped names but under 20 that carry a wire: skipped, not judged on one-pin nets
+    net = _esc_nets(n_multi=10, n_single=100)
+    assert vgd.escape_join_rate(net, {}) is None

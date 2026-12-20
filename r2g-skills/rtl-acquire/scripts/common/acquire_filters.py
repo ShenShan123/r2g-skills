@@ -567,6 +567,61 @@ def bundle_macro_refs(paths, catalog: dict) -> list[str]:
     return sorted(found - own)
 
 
+def _mask_comments(text: str) -> str:
+    """`text` with comments blanked out, every other character where it was."""
+    blank = lambda m: re.sub(r"[^\n]", " ", m.group(0))
+    return _LINE_COMMENT.sub(blank, _BLOCK_COMMENT.sub(blank, text))
+
+
+def without_macro_models(paths, catalog: dict, bound, out_dir=None) -> tuple[list[Path], list[dict]]:
+    """The source list to synthesize once the bundle's own models of the macros
+    it is bound to are taken out: (paths, [{file, macros, action}]).
+
+    bundle_macro_refs decides that a design which instantiates a catalog macro
+    and carries a module of the same name with the macro's pins MEANS the hard
+    macro -- the module is a simulation model. Synthesis has to agree. Handed the
+    model, Yosys elaborates it in place of the liberty black box and the design
+    comes out with no macro at all (a real accelerator with three SRAM buffers:
+    730 cells, 0 macros, and the "has hard macros" filter then turned it away).
+
+    Each model module is cut out of its file. A file left with nothing to
+    compile is dropped from the list; otherwise the cut text is written -- over
+    the file itself when `out_dir` is None (a project's private copy), or to
+    `out_dir/<name>` so a source tree that is not ours is never edited."""
+    bound = [n for n in (bound or ()) if n in (catalog or {})]
+    kept: list[Path] = []
+    changes: list[dict] = []
+    for path in paths:
+        path = Path(path)
+        try:
+            text = path.read_text(encoding="utf-8", errors="ignore")
+        except OSError:
+            kept.append(path)
+            continue
+        cut = []
+        for name in bound:
+            if name not in text:
+                continue
+            masked = _mask_comments(text)
+            m = re.search(r"(?s)(?:\(\*[^)]*\*\)\s*)?\bmodule\s+%s(?![\w$])(.*?)\bendmodule\b" % re.escape(name), masked)
+            if m and models_macro(m.group(1), catalog[name], name):
+                text = text[:m.start()] + "// r2g: model of the hard macro %s removed (the macro itself is bound)\n" % name + text[m.end():]
+                cut.append(name)
+        if not cut:
+            kept.append(path)
+            continue
+        rest = _mask_comments(text)
+        if not re.search(r"\b(module|package|interface|primitive)\b|`(define|include)\b", rest):
+            changes.append({"file": str(path), "macros": cut, "action": "dropped"})
+            continue
+        dest = path if out_dir is None else Path(out_dir) / path.name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text, encoding="utf-8")
+        kept.append(dest)
+        changes.append({"file": str(path), "macros": cut, "action": "module_removed"})
+    return kept, changes
+
+
 def macro_refs(instantiated, defined, catalog: dict) -> list[str]:
     """Platform macros a bundle instantiates without defining them."""
     defined = set(defined or ())

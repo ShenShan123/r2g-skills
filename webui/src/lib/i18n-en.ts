@@ -395,6 +395,7 @@ export const EN: Record<string, string> = {
   "代理地址": "Proxy address",
   "「找设计」搜索和下载公开仓库时使用。本机能直接访问 GitHub 就留空；不能访问时填写代理地址。": "Used by Find RTL to search and download public repositories. Leave empty if this machine reaches GitHub directly; otherwise enter a proxy address.",
   "{n} 个硬宏": "{n:hard macro}",
+  "硬宏自身的 DRC 基线没有跑成，违例数含硬宏内部的标记": "The DRC baseline of the hard macros alone did not run, so the count includes markers inside the macros",
   "（由硬宏决定）": " (set by the hard macros)",
   "README 或简介里提到了这个平台的硬宏，最可能含有硬宏设计": "Its README or description names this platform's hard macros, so it most likely holds a design with macros",
   "提到 {m}": "Mentions {m}",
@@ -538,6 +539,12 @@ export const PATTERNS: [RegExp, (m: RegExpMatchArray, tr: Tr) => string][] = [
   [/^([\s\S]*)；本机可能无法直接访问该站点，可在「设置 → 网络代理」里填写代理地址后重试$/, (m, tr) => `${tr(m[1])}. This machine may not reach that site directly: set a proxy under Settings → Network proxy and try again`],
   [/^搜索失败：GitHub 搜索被限流.*$/, () => "Search failed: GitHub rate-limited the search (10 a minute per address without a login, and a proxy address is often shared). Try again shortly; setting GITHUB_TOKEN for the service mostly avoids it"],
   [/^搜索失败：无法连接代码托管站点$/, () => "Search failed: could not reach the code-hosting site"],
+  // hard macros with a real layout (pipeline.py signoff_verdict)
+  [/^硬宏 (.+) 的仿真模型不参与综合，改用硬宏本身$/, (m) => `The simulation model of the hard macro ${m[1].split("、").join(", ")} is left out of synthesis; the macro itself is used`],
+  [/^硬宏内部另有 (\d+) 处标记，是硬宏单独检查时就有的，不计入设计$/, (m) => `${pl(m[1], "more marker")} inside the hard macros: the macros show them when checked alone, so they are not counted against the design`],
+  [/^其中 (\d+) 处是设计金属压在硬宏内部金属上$/, (m) => `${m[1]} of them: design metal on metal inside a hard macro`],
+  [/^LVS 把 (\d+) 种硬宏当作黑盒，只比对引脚$/, (m) => `LVS compares ${pl(m[1], "hard macro")} as ${Number(m[1]) === 1 ? "a black box" : "black boxes"} (pins only)`],
+  [/^克隆超时（(\d+) 分钟内未完成），已清理$/, (m) => `The clone did not finish within ${m[1]} minutes and was removed`],
   // acquisition filters (pipeline.py filter_reason_text / _filtered_out, server.py, rtl_search.py)
   [/^不符合筛选条件，已在(综合前|布局布线前)停止：(.+)$/, (m, tr) => `Does not match the filters; stopped before ${m[1] === "综合前" ? "synthesis" : "place & route"}: ${m[2].split("；").map(tr).join("; ")}`],
   [/^无法确认是否符合筛选条件，已在(综合前|布局布线前)停止：(.+)$/, (m, tr) => `Could not confirm that it matches the filters; stopped before ${m[1] === "综合前" ? "synthesis" : "place & route"}: ${m[2].split("；").map(tr).join("; ")}`],

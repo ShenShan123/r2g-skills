@@ -281,7 +281,7 @@ def main():
                   'started_at', 'ended_at',
                   'cell_count', 'gds_bytes', 'wall_s', 'peak_rss_kb',
                   'calibre_version', 'rules_executed', 'rules_expected', 'groups',
-                  'missing', 'slow_check_skipped_after_violations'):
+                  'missing', 'slow_check_skipped_after_violations', 'macro_interior'):
             if k in drc_result and k not in result:
                 result[k] = drc_result[k]
 

@@ -846,7 +846,15 @@ def write_project(
     if top_parameters:
         ordered = " ".join(f"{k} {v}" for k, v in top_parameters.items())
         lines.append(f"export VERILOG_TOP_PARAMS = {{{ordered}}}")
-    lines.append("export VERILOG_FILES = " + " ".join(str(p) for p in source_files))
+    # The bundle's own simulation models of the macros it is bound to stay out of
+    # synthesis (acquire_filters.without_macro_models); the sources are not ours,
+    # so a file that loses a module is compiled from a copy under the project.
+    bound_macros = _BOUND_MACROS.get(design) or {}
+    synth_files = list(source_files)
+    if bound_macros:
+        synth_files, _cut = filters.without_macro_models(
+            source_files, bound_macros, list(bound_macros), project / "rtl_without_macro_models")
+    lines.append("export VERILOG_FILES = " + " ".join(str(p) for p in synth_files))
     include_dirs = sorted(
         {str(p.parent.resolve()) for p in source_files}
         | {str(source_dir.resolve())}

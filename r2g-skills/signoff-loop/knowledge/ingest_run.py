@@ -581,6 +581,18 @@ def _effective_stage_upgrade(run_dir: Path, flow_scope: str):
 
 _ORFS_ERRCODE_RE = re.compile(r"\[ERROR\s+([A-Z]{2,5}-\d{3,4})\]")
 
+# An `[ERROR MPL-nnnn]` the flow recovered from is not why a stage failed:
+# orfs_hooks/macro_place_fallback.tcl catches a failed rtl_macro_placer, places
+# the macros in rows and says so. OpenROAD has printed its error line by then,
+# so without this a LATER failure in the same log tail (PDN, a crash) would be
+# filed under MPL-0045 -- a signature for a problem that was already solved.
+_RECOVERED_MARK = "r2g: MACRO PLACEMENT FALLBACK"
+
+
+def _recovered_error(lines: list[str], i: int) -> bool:
+    """Is the tool error on lines[i] one the flow recovered from (see above)?"""
+    return "MPL-" in lines[i] and any(_RECOVERED_MARK in ln for ln in lines[i + 1:i + 40])
+
 
 def _orfs_fail_detail(run_dir: Path | None) -> tuple[str | None, str | None]:
     """Best-effort (error_code, error_line) for an aborted ORFS stage.
@@ -601,8 +613,10 @@ def _orfs_fail_detail(run_dir: Path | None) -> tuple[str | None, str | None]:
     except Exception:
         return (None, None)
     fallback = None
-    for ln in tail:
+    for i, ln in enumerate(tail):
         m = _ORFS_ERRCODE_RE.search(ln)
+        if m and _recovered_error(tail, i):
+            continue
         if m:
             return (m.group(1), ln.strip()[:300])
         if fallback is None and "ERROR" in ln:
@@ -653,7 +667,8 @@ def _stage_crash(run_dir: Path | None, stage: str | None) -> tuple[str, str] | N
         start = next((i for i in range(end - 1, -1, -1)
                       if _ORFS_STEP_RE.match(lines[i])), 0)
         segment = lines[start:end]
-    first_error = next((i for i, ln in enumerate(segment) if _ORFS_ERRCODE_RE.search(ln)),
+    first_error = next((i for i, ln in enumerate(segment)
+                        if _ORFS_ERRCODE_RE.search(ln) and not _recovered_error(segment, i)),
                        len(segment))
     for i, ln in enumerate(segment):
         m = _CRASH_SIGNAL_RE.search(ln)

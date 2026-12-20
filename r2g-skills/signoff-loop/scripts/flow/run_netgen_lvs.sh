@@ -419,9 +419,41 @@ if [[ "$PLATFORM" == "gf180" ]]; then
   _PDK_CELL_GDS="$PDK_ROOT/gf180mcuC/libs.ref/gf180mcu_fd_sc_mcu${TRACK_OPTION:-9t}${POWER_OPTION:-5v0}/gds/gf180mcu_fd_sc_mcu${TRACK_OPTION:-9t}${POWER_OPTION:-5v0}.gds"
   [[ -f "$_PDK_CELL_GDS" ]] || _PDK_CELL_GDS=""
 fi
+# Hard macros are black boxes on BOTH sides (2026-12-19). The schematic has no
+# netlist for a macro, and reading its layout with the PDK's general-purpose
+# tech does not give one either: the platform SRAMs (platforms/sky130ram) use
+# SRAM-only layers the tech does not know, and their interior extracts with vdd
+# and gnd as ONE node -- which merges the whole design's VDD and VSS through the
+# macro and fails LVS on a correct layout. So each macro master is defined from
+# its LEF first (an abstract view: pins only) and `gds noduplicates true` keeps
+# the design GDS from redefining it. What is compared is what the design owns:
+# every connection to a macro pin, including its supply pins. The macro's
+# interior is its provider's verification, not this one's -- the result JSON
+# names the masters under "blackboxed_macros" so that is never implicit.
+# See references/failure-patterns.md "Hard-macro designs".
+_MACRO_LEF_TCL=""
+_MACRO_MASTERS=""
+_MACRO_INFO=$(python3 "$(dirname "${BASH_SOURCE[0]}")/macro_support.py" has-macros \
+  --config "$CONFIG_MK" --platform-dir "${PLATFORM_DIR:-$FLOW_DIR/platforms/$PLATFORM}" \
+  --platform "$PLATFORM" --lvs-lef-dir "$LVS_DIR/macro_lefs" 2>/dev/null || true)
+if [[ "$_MACRO_INFO" == *'"macro_lefs": ["'* ]]; then
+  # pins-only copies: Magic needs the pins, and its LEF reader takes hours over
+  # the obstructions of a large SRAM LEF (failure-patterns.md "Hard macros with a real layout")
+  _MACRO_LEF_TCL=$(printf '%s' "$_MACRO_INFO" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+for lef in d.get("lvs_lefs") or d.get("macro_lefs", []):
+    print("lef read \"%s\"" % lef)
+print("gds noduplicates true")' 2>/dev/null || true)
+  _MACRO_MASTERS=$(printf '%s' "$_MACRO_INFO" | python3 -c '
+import json, sys
+print(" ".join(json.load(sys.stdin).get("masters", [])))' 2>/dev/null || true)
+  [[ -n "$_MACRO_LEF_TCL" ]] && echo "Hard macros compared as black boxes (pins only): $_MACRO_MASTERS"
+fi
 cat > "$EXTRACT_TCL" << MAGIC_EOF
 ${_PDK_CELL_GDS:+gds read "$_PDK_CELL_GDS"}
 ${_PDK_CELL_GDS:+gds noduplicates true}
+$_MACRO_LEF_TCL
 gds read "$GDS_FILE"
 load "$DESIGN_NAME"
 select top cell
@@ -653,7 +685,8 @@ cat > "$LVS_DIR/netgen_lvs_result.json" << JSON_EOF
   "log_file": "$NETGEN_LOG",
   "run_tag": "${LVS_RUN_TAG:-}",
   "gds_path": "$GDS_FILE",
-  "gds_sha256": "${LVS_GDS_SHA:-}"
+  "gds_sha256": "${LVS_GDS_SHA:-}",
+  "blackboxed_macros": [$(printf '%s' "${_MACRO_MASTERS:-}" | sed -E 's/[^ ]+/"&"/g; s/ +/, /g')]
 }
 JSON_EOF
 

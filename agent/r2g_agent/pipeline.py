@@ -222,6 +222,22 @@ def signoff_verdict(project: Path) -> dict:
         "drc_scope": drc.get("scope_note") or drc.get("note"),
     }
     v["dual_clean"] = v["drc"] == "clean" and v["lvs"] == "clean"
+    # A hard macro with a real layout is judged two ways, and the page says so
+    # instead of showing a bare count: what the logic deck reports inside the
+    # macro standing alone is not the design's (run_drc.sh, macro_interior), and
+    # LVS compares the macro by its pins (run_netgen_lvs.sh, blackboxed_macros).
+    notes = []
+    mi = drc.get("macro_interior") or {}
+    if mi.get("status") == "baseline_failed":
+        notes.append("硬宏自身的 DRC 基线没有跑成，违例数含硬宏内部的标记")
+    elif mi.get("macro_markers"):
+        notes.append("硬宏内部另有 %d 处标记，是硬宏单独检查时就有的，不计入设计" % mi["macro_markers"])
+    if mi.get("macro_overlaps"):
+        notes.append("其中 %d 处是设计金属压在硬宏内部金属上" % mi["macro_overlaps"])
+    if lvs.get("blackboxed_macros"):
+        notes.append("LVS 把 %d 种硬宏当作黑盒，只比对引脚" % len(lvs["blackboxed_macros"]))
+    if notes:
+        v["drc_scope"] = "；".join(([v["drc_scope"]] if v["drc_scope"] else []) + notes)
     return v
 
 
@@ -1119,6 +1135,9 @@ class Pipeline:
             return "无运行记录"
         for f in sorted((run / "logs").rglob("*.log"), key=lambda p: p.stat().st_mtime, reverse=True)[:6]:
             t = f.read_text(errors="replace")
+            # a macro-placer error the flow recovered from (macro_place_fallback.tcl
+            # placed the macros in rows) is not why a later step failed
+            t = re.sub(r"\[ERROR MPL-\d+\](?=[\s\S]{0,2000}?r2g: MACRO PLACEMENT FALLBACK)", "[recovered MPL]", t)
             m = re.findall(r"\[ERROR [A-Z]+-\d+\][^\n]{0,120}", t)
             if m:
                 return m[-1]

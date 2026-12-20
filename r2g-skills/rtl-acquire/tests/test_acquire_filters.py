@@ -614,6 +614,40 @@ def test_a_bundled_model_of_the_macro_still_means_the_hard_macro(tmp_path):
     assert F.bundle_macro_refs([top], {}) == []
 
 
+def test_a_bundled_macro_model_is_kept_out_of_synthesis(tmp_path):
+    """Binding says "hard macro"; synthesis has to agree. Given the model, Yosys
+    elaborates it instead of the liberty black box and the netlist has no macro."""
+    catalog = F.load_macro_catalog("nangate45", _macro_orfs(tmp_path))
+    MODEL = ("module fakeram45_64x32(output reg [1:0] rd_out, input [0:0] addr_in,\n"
+             "  input we_in, input clk);\n  // endmodule in a comment must not end the cut\n"
+             "  always @(posedge clk) rd_out <= 0;\nendmodule\n")
+    src = tmp_path / "src"; src.mkdir()
+    top, model, mixed = src / "top.v", src / "sram_model.v", src / "mems.v"
+    top.write_text("module top(input clk); wire [1:0] q;\n"
+                   " fakeram45_64x32 u_mem (.clk(clk), .rd_out(q), .addr_in(1'b0), .we_in(1'b0));\nendmodule\n")
+    model.write_text("`timescale 1ns/1ps\n// behavioural model\n" + MODEL)
+    mixed.write_text("module wrap(input clk); endmodule\n(* blackbox *) " + MODEL + "module tail(input a); endmodule\n")
+    out = tmp_path / "proj" / "rtl_without_macro_models"
+
+    kept, cut = F.without_macro_models([top, model, mixed], catalog, ["fakeram45_64x32"], out)
+    assert kept == [top, out / "mems.v"]                                   # the model-only file is gone
+    assert [(Path(c["file"]).name, c["action"]) for c in cut] == [("sram_model.v", "dropped"), ("mems.v", "module_removed")]
+    text = (out / "mems.v").read_text()
+    assert "module wrap" in text and "module tail" in text and "rd_out" not in text and "blackbox" not in text
+    assert "rd_out" in mixed.read_text() and model.is_file()               # the source tree is not edited
+    # what is left still binds the macro, and no longer defines it
+    assert F.bundle_macro_refs(kept, catalog) == ["fakeram45_64x32"]
+
+    # a project's private copy is cut in place
+    kept2, _ = F.without_macro_models([top, mixed], catalog, ["fakeram45_64x32"])
+    assert kept2 == [top, mixed] and "rd_out" not in mixed.read_text()
+
+    # a namesake with other pins is the design's own logic: untouched; so is everything when nothing is bound
+    mixed.write_text("module fakeram45_64x32(input a, output b); assign b = a; endmodule\n")
+    assert F.without_macro_models([top, mixed], catalog, ["fakeram45_64x32"], out) == ([top, mixed], [])
+    assert F.without_macro_models([top, model], catalog, [], out) == ([top, model], [])
+
+
 def test_the_macro_search_asks_for_the_family_name_itself():
     assert F.macro_family("fakeram45_64x32") == "fakeram45"
     assert F.macro_family("sky130_sram_1rw1r_64x256_8") == "sky130_sram"

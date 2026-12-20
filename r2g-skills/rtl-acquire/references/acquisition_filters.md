@@ -160,6 +160,16 @@ platform and blocks with `platform_macro_unavailable` when one is missing
 there. A bound macro is no longer counted as a missing module, so a macro
 design is `closure_complete`.
 
+**The bundle's own model of a bound macro stays out of synthesis**
+(`acquire_filters.without_macro_models`, 2026-12-19). The rule above binds the
+macro when the bundle carries a simulation model under the macro's name; handed
+that model as well, Yosys elaborated it in place of the liberty black box and
+the netlist had no macro (a real sky130 accelerator: 730 cells, 0 macros, then
+rejected by `--macros required`). Each model module is cut from the source
+list: a file with nothing else is dropped, a file with other modules is
+compiled from a copy under `<project>/rtl_without_macro_models/`. The acquired
+sources are never edited.
+
 The full flow carries the same binding through signoff: the agent writes
 `ADDITIONAL_LEFS` / `ADDITIONAL_LIBS` (and `ADDITIONAL_GDS`, or
 `GDS_ALLOW_EMPTY` for an abstract macro), sizes the die for the macros and

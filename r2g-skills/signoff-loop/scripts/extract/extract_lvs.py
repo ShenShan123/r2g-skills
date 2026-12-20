@@ -424,6 +424,11 @@ def main():
             for k in ('run_tag', 'gds_path', 'gds_sha256'):
                 if ng.get(k):
                     out[k] = ng[k]
+            # Hard macros Magic read as LEF abstracts: compared by their pins,
+            # their inside not extracted. A scope statement, so it travels with
+            # the verdict (references/signoff-contract.md "Hard macros").
+            if ng.get('blackboxed_macros'):
+                out['blackboxed_macros'] = ng['blackboxed_macros']
             report_io.stamp_run_provenance(out, project_root, run_dir)
             out_path.parent.mkdir(parents=True, exist_ok=True)
             report_io.write_json_atomic(out_path, out)

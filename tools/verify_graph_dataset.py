@@ -2589,6 +2589,24 @@ def _denied_manifest(case):
     return None
 
 
+def escape_join_rate(net, gt, min_nets=20):
+    """(joined, counted) over the escape-sensitive nets of `net` (nodes_net rows), or
+    None when fewer than `min_nets` qualify (flattened designs: no false fail).
+
+    Escape-sensitive = the name carries '.', '$' or an escaped bracket; those are the
+    nets a two-sided SPEF/DEF escaping regression drops (bug #20/#22d). Only nets with
+    >= 2 pins are counted: a one-pin net has no wire and OpenRCX writes no *D_NET for
+    it, so it can never join. A hard macro's unused outputs are such nets (sky130 SRAM
+    `dout0` bits the design never reads: 165 of 503 escaped names on a two-SRAM design,
+    every multi-pin one joined — 2026-12-19)."""
+    esc = [nm for nm, pc in zip(net["net_name"].tolist(), net["pin_count"].tolist())
+           if pc == pc and int(pc) >= 2
+           and ("." in nm or "$" in nm or "\\[" in nm or "\\]" in nm)]
+    if len(esc) < min_nets:
+        return None
+    return sum(1 for nm in esc if nm in gt), len(esc)
+
+
 def verify_case(case, design=None, json_out=None):
     case = case.rstrip("/")
     SKIPPED.clear()   # per-case; RESULTS is cleared by the batch loop / fresh proc
@@ -2900,12 +2918,11 @@ def verify_case(case, design=None, json_out=None):
         # the subset that regression drops to ~0% join while flat nets stay fine — assert
         # a high join rate for that subset. Skips (no false-fail) on flattened designs
         # with too few such nets. (BUG-4, verifier-silent-lies-audit-2026-07-07.md.)
-        esc = [nm for nm in net["net_name"].tolist()
-               if "." in nm or "$" in nm or "\\[" in nm or "\\]" in nm]
-        if len(esc) >= 20:
-            em = sum(1 for nm in esc if nm in gt)
+        joined = escape_join_rate(net, gt)
+        if joined is not None:
+            em, n_esc = joined
             check("rc: SPEF de-escape join rate on escape-sensitive nets >= 0.8",
-                  em / len(esc) >= 0.8, f"{em}/{len(esc)} joined ({em / len(esc):.1%})")
+                  em / n_esc >= 0.8, f"{em}/{n_esc} joined ({em / n_esc:.1%})")
         # (A) ground cap on b net nodes: y5 == log1p(SPEF ground)
         bad = chk = 0
         for i, nm in enumerate(net["net_name"].tolist()):

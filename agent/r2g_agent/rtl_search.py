@@ -330,6 +330,7 @@ def fetch(url: str, filters: dict | None = None, platform: str = "nangate45") ->
     return _fetched(m, dest, designs, filters)
 
 
+CLONE_TIMEOUT_S = 600
 _clone_locks: dict[str, threading.Lock] = {}
 _clone_locks_guard = threading.Lock()
 
@@ -337,6 +338,16 @@ _clone_locks_guard = threading.Lock()
 def _clone_lock(dest: Path) -> threading.Lock:
     with _clone_locks_guard:
         return _clone_locks.setdefault(str(dest), threading.Lock())
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
 
 
 def _clone(url: str, dest: Path) -> None:
@@ -354,10 +365,23 @@ def _clone(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     final, dest = dest, dest.with_name(dest.name + ".part-%d-%d" % (os.getpid(), threading.get_ident()))
     shutil.rmtree(dest, ignore_errors=True)
+    for stale in final.parent.glob(final.name + ".part-*"):      # a server stopped mid-download
+        owner = re.match(r"(\d+)-", stale.name[len(final.name) + 6:])
+        if owner and not _pid_alive(int(owner.group(1))):
+            shutil.rmtree(stale, ignore_errors=True)
     # a stalled connection fails in 30 s, not after git's own multi-minute timeout
-    r = subprocess.run(["git", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
-                        "clone", "--depth", "1", "--single-branch", "--no-tags", url, str(dest)],
-                       capture_output=True, text=True, timeout=600, env=_net_env())
+    try:
+        r = subprocess.run(["git", "-c", "http.lowSpeedLimit=1000", "-c", "http.lowSpeedTime=30",
+                            "clone", "--depth", "1", "--single-branch", "--no-tags", url, str(dest)],
+                           capture_output=True, text=True, timeout=CLONE_TIMEOUT_S, env=_net_env())
+    except subprocess.TimeoutExpired:
+        # a slow but steady download can outlast the limit; the half-written
+        # directory (100 MB and more) used to stay behind for good
+        shutil.rmtree(dest, ignore_errors=True)
+        raise RuntimeError("克隆超时（%d 分钟内未完成），已清理" % (CLONE_TIMEOUT_S // 60))
+    except BaseException:
+        shutil.rmtree(dest, ignore_errors=True)
+        raise
     if r.returncode != 0:
         shutil.rmtree(dest, ignore_errors=True)
         net = re.search(r"unable to access|Could not resolve|timed out|Connection|TLS|SSL", r.stderr or "")

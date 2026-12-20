@@ -152,3 +152,44 @@ def test_repair_leaves_the_same_projection_as_live_ingest(fixtures_dir, tmp_know
         "tool-crash-route-SIGABRT"]
     assert conn.execute("SELECT COUNT(*) FROM run_violations WHERE run_id=?",
                         (run_id,)).fetchone()[0] == 0
+
+
+# --- an error the flow recovered from is not the failing stage's signature ---
+# orfs_hooks/macro_place_fallback.tcl catches a failed rtl_macro_placer and places
+# the macros in rows; OpenROAD has already printed "[ERROR MPL-0045]" by then.
+
+_MPL_RECOVERED = ("Running macro_place.tcl, stage 2_2_floorplan_macro\n"
+                  "[ERROR MPL-0045] Cannot find a balanced partitioning for the clusters.\n"
+                  "r2g: rtl_macro_placer stopped: MPL-0045\n"
+                  "r2g: macro u_dmem.u_sram at (42.320, 43.520) R0\n"
+                  "r2g: MACRO PLACEMENT FALLBACK -- 1 macros placed in rows (shelf packing), not by rtl_macro_placer\n")
+
+
+def _run_dir(tmp_path: Path, text: str) -> Path:
+    run = tmp_path / "RUN_x"
+    run.mkdir()
+    (run / "flow.log").write_text(text)
+    return run
+
+
+def test_a_recovered_macro_placer_error_is_not_the_failure(tmp_path) -> None:
+    later = ("Running pdn.tcl, stage 2_4_floorplan_pdn\n"
+             "[ERROR PDN-0185] Insufficient width (3.0 um) to add straps on layer met4.\n"
+             "ERROR: Stage 'floorplan' failed (exit code 2) after 70s\n")
+    code, line = ingest_run._orfs_fail_detail(_run_dir(tmp_path, _MPL_RECOVERED + later))
+    assert code == "PDN-0185" and "Insufficient width" in line
+
+
+def test_an_unrecovered_macro_placer_error_still_is(tmp_path) -> None:
+    text = ("Running macro_place.tcl, stage 2_2_floorplan_macro\n"
+            "[ERROR MPL-0045] Cannot find a balanced partitioning for the clusters.\n"
+            "r2g: rtl_macro_placer stopped: MPL-0045\n"
+            "r2g: no fallback placement: r2g: the macros do not fit the core in rows\n"
+            "ERROR: Stage 'floorplan' failed (exit code 2) after 70s\n")
+    assert ingest_run._orfs_fail_detail(_run_dir(tmp_path, text))[0] == "MPL-0045"
+
+
+def test_a_crash_after_a_recovered_error_is_still_a_crash(tmp_path) -> None:
+    text = _MPL_RECOVERED + ("Signal 11 received\n"
+                             "ERROR: Stage 'floorplan' failed (exit code 2) after 70s\n")
+    assert ingest_run._stage_crash(_run_dir(tmp_path, text), "floorplan")[0] == "SIGSEGV"

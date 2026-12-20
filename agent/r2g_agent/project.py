@@ -273,6 +273,15 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
                       {str(rtl / _flow_path(Path(d))) for d in manifest.get("include_dirs") or []
                        if (rtl / _flow_path(Path(d))).is_dir()})
     macros = bind_macros(sources, platform)
+    if macros:
+        # the bundle's own simulation models of those macros must not reach
+        # synthesis: Yosys would elaborate the model instead of the hard macro
+        from . import rtl_search
+        sources, cut = rtl_search.filters_mod().without_macro_models(
+            sources, rtl_search.macro_catalog(platform), list(macros))
+        for c in cut:
+            fixes.append({"recipe": "macro_model_not_synthesized", "file": Path(c["file"]).name,
+                          "detail": "硬宏 %s 的仿真模型不参与综合，改用硬宏本身" % "、".join(c["macros"])})
     meta = {
         "design_name": name or top,
         "top": top,

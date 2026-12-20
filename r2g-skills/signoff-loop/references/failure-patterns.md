@@ -1858,6 +1858,176 @@ frozen-layout reason (`layout_changed_under_signoff`, `physical_rebuild_required
 `status: error` with that reason, never a verdict (`test_extract_lvs.py`). The rebuild trigger
 itself is unchanged — it now fails loudly instead of passing quietly.
 
+#### Hard macros with a real layout (sky130 SRAM): nine separate failures, synthesis to signoff (2026-12-19)
+
+The nangate45 macros above are abstracts — a LEF, a liberty file, an empty GDS cell. The sky130
+platform SRAMs (`platforms/sky130ram/sky130_sram_1rw1r_{44x64,80x64,64x256,128x256}_8`) ship a
+real layout, and no upstream ORFS design uses them. Taking one through the flow (a 1,183-cell
+design around one `44x64` instance, then real repositories found by code search) failed nine ways
+in a row; each is now handled by the flow scripts. What a pass means afterwards is defined in
+`signoff-contract.md` "Hard macros". After items 1–5 the first design signs off: DRC 0
+design-owned markers and 0 overlaps (54,551 markers set aside as the macro's own), LVS a unique
+match with the macro as a black box, RCX complete.
+
+**1. Floorplan: `[ERROR PDN-0217] No grid found with name: CORE_macro_grid_1`, after
+`[WARNING PDN-0231] <inst> is not connected to any power/ground nets`.**
+
+- **Root cause:** the platform `pdn.tcl` connects the standard-cell supply names only
+  (`VPWR`/`VGND`/…); the SRAM's pins are `vdd`/`gnd`. An unconnected macro matches no macro grid,
+  so the grid is never created and the next command that names it aborts. Connecting the names is
+  not enough either: the pins are ~1,850 met3 squares inside the macro and the platform's macro
+  grids connect `{met4 met5}` only.
+- **Fix:** `macro_support.py pdn` writes `constraints/r2g_macro_pdn.tcl` — global connections for
+  the macro's supply pin names (read from the LEF `USE POWER`/`GROUND` pins), `source` of the
+  platform script, then per macro grid a strap layer directly above the pins (the core grid's own
+  met4 width/pitch) and the via connection down. `run_orfs.sh` passes it as `PDN_TCL` when the
+  project sets none. It writes nothing when the platform script already serves the macro (the
+  nangate45 fakerams: no wrapper).
+
+**2. Signoff: design wires on top of the macro's internal metal — and nothing reported it.**
+
+- **Symptom:** routing converges to 0 violations, the stock DRC count is dominated by the macro's
+  own markers (below), LVS is clean. Hidden in that: 273 spacing markers between design wires and
+  macro metal (`m4.2` 130, `m3.2` 63, `m2.2`, `m1.2`) and **106 places where a design wire lay ON
+  macro metal that is not a pin** — shorts into the macro.
+- **Root cause:** the macro's LEF under-reports its layout. Measured against the GDS of the
+  `44x64` macro: 8 % of met1, 5 % of met2, 13 % of met3 and **all of met4** (98 shapes, no met4
+  obstruction at all) are missing from the LEF. The router routes where the LEF says it is free.
+- **Fix:** `macro_lef_obs.py` (under KLayout, via `macro_support.py lef`) writes a completed copy
+  of the LEF to `constraints/macros/` and `run_orfs.sh` passes it to make as `ADDITIONAL_LEFS`.
+  Missing metal that is one shape with a pin becomes extra `PORT` geometry of that pin; the rest
+  becomes `OBS`. (All-`OBS` was tried first and fails: `[ERROR DRT-0073] No access point for
+  u_ram/clk0` — the pin's own landing metal had been obstructed.) It refuses when LEF and GDS do
+  not register (>5 % of LEF metal with no GDS metal under it). Result on the same design:
+  design-owned spacing markers 273 → 18, overlaps 106 → 11, all of the remainder on the power
+  grid (next item).
+- **Two details that each cost a run.** (a) The metal is NOT clipped to the macro outline: the
+  SRAM's edge pins run 0.25 µm past it (5.3 µm² in all), and with that left out a design wire on
+  the first track outside came within 0.11 µm of it — 4 `m2.2` markers on an otherwise clean
+  layout. (b) Only the layers the router may use are completed
+  (`MIN_ROUTING_LAYER`..`MAX_ROUTING_LAYER`): sky130's `li1` is a routing layer in the tech LEF,
+  and declaring the `128x256` macro's `li1` added 705,000 rectangles for wires no design can have
+  there. Cost: 6 s for the `44x64`, 82 s and 1.9 GB for the `128x256` (103 MB LEF), cached per
+  project by a stamp of both files.
+
+**3. The macro power straps ran along the macro's own met4 wires.**
+
+- **Root cause:** pdngen cuts a macro grid's straps around obstructions of OTHER instances, not
+  around the obstructions of the macro the grid belongs to. Once the LEF declares the macro's met4,
+  11 straps still crossed it (17 `m4.2`, 11 overlaps).
+- **Fix:** the PDN wrapper copies the macro's obstructions on the strap layer to block-level
+  routing obstructions (grown by the layer spacing) before `pdngen`, which does cut around those,
+  and a generated `POST_PDN_TCL` removes them again — they must not stay, the sky130 KLayout tech
+  writes routing blockages into the GDS. A project `POST_PDN_TCL` is sourced after ours.
+
+**4. DRC: 54,823 violations on a 1,183-cell design, every one inside the macro.**
+
+- **Root cause:** `sky130hd.lydrc` is a logic deck. Run on an SRAM's bitcells and sense amplifiers
+  it reports `li.3`, `m1.4`, `li.1`, … by the tens of thousands; the same layout with every design
+  shape removed reports 54,550 of them. They are not design violations and no repair can touch
+  them.
+- **Fix:** `run_drc.sh` runs the deck a second time on a macro-only copy (`macro_only_gds.py`) and
+  `macro_support.py drc-diff` sets aside the design markers a baseline marker of the same rule
+  covers, comparing in top-cell coordinates (deep mode files the same marker under the top cell in
+  one run and a subcell in the other — 1,752 `m1.4` markers were lost to that until the comparison
+  stopped using cell names — and lists one violation once per hierarchy level, so markers are not
+  paired one to one). `macro_overlap.py` adds design-metal-on-macro-metal as `r2g.macro_overlap`.
+  The raw report is kept (`6_drc_raw.lyrdb`); `drc.json` carries the split as `macro_interior`.
+  Cost: one more deck run on the macro alone (23 s for the `44x64`).
+
+**5. LVS: `Ports "gnd" and "vdd" are electrically shorted`, net counts differ (1659 vs 1748).**
+
+- **Root cause:** `run_netgen_lvs.sh` let Magic extract the macro's interior with the sky130A
+  logic tech file. The SRAM uses layers that tech does not know (`Unknown layer/datatype` 33/42,
+  22/21 …), the extraction merges the macro's supplies, and through them the design's VDD and VSS.
+  `property LEFview true` on the GDS-read cell does not help (its port list is already wrong).
+- **Fix:** Magic reads the macro's LEF first and the GDS with `gds noduplicates true`, so the macro
+  is an abstract cell with its LEF pins; Netgen compares it as a black box against the CDL stub.
+  The result JSON names it under `blackboxed_macros`. Magic is given a trimmed copy of the LEF
+  (`<project>/lvs/macro_lefs/<master>.lvs.lef`) that keeps OBS only on the layers carrying the
+  macro's supply pins: with the full LEF of the `128x256` SRAM (103 MB, 1.8 M OBS rectangles)
+  Magic was still inside `lef read` after 70 minutes. **Do not drop all the OBS** — a first,
+  pins-only copy read in under a second but shorted VDD and VSS again on a two-size SRAM design
+  (`Ports "VDD" and "VSS" are electrically shorted`, nets 3287 vs 3285, RISC-V SoC likewise):
+  the met3 obstruction is what keeps the macro's met3 supply dots apart in extraction. Kept
+  met1–met4, kept met3 only and the full LEF all extract VDD and VSS separately; the met3-only
+  copy of the `128x256` is 1.5 MB and reads in 0.45 s. A LEF without `USE POWER`/`GROUND` pins is
+  used whole. Proven to still judge: on the clean layout
+  Netgen reports a unique match, and three deliberate schematic errors (macro supplies swapped, two
+  control pins swapped, two address bits swapped) each fail.
+
+**6. Floorplan: `[ERROR MPL-0045] Cannot find a balanced partitioning for the clusters.`**
+
+- **Seen on** a real RISC-V SoC (two `128x256` SRAMs, 11.8k cells) in a core with twice the area
+  the macros and their halos need. `rtl_macro_placer` runs for a minute and aborts; the stage fails
+  with nothing a repair recipe can act on.
+- **Root cause:** the placer's clustering search, not the floorplan — the macros fit trivially.
+- **Fix:** `run_orfs.sh` passes `MACRO_PLACEMENT_TCL=orfs_hooks/macro_place_fallback.tcl` for a
+  macro design that names none. ORFS sources it just before calling `rtl_macro_placer`; it wraps
+  that one command, so the placer runs exactly as before and only when it ends in an error are the
+  macros placed in rows from the lower-left core corner (tallest first, platform halo around each,
+  R0, fixed, with the soft placement blockage the placer itself would leave). The log says so in
+  capitals (`r2g: MACRO PLACEMENT FALLBACK`). If the rows do not fit, the placer's own error is
+  what the flow reports. `R2G_MACRO_PLACE=stock` restores the bare placer.
+
+**7. Synthesis: the design comes out with 0 macros — the repository's own model was synthesized.**
+
+- **Seen on** a real accelerator with three SRAM buffers whose repository carries
+  `sky130_sram_1rw1r_128x256_8.v`, the behavioural model, next to the RTL: 730 cells, 0 macro
+  instances, and the "has hard macros" filter then (correctly, for that netlist) rejected it.
+- **Root cause:** the model has the macro's name. Handed both, Yosys elaborates the Verilog
+  module in place of the liberty black box. The acquisition rule already said such a design MEANS
+  the hard macro (`acquire_filters.bundle_macro_refs`/`models_macro`: same name, every signal pin)
+  — synthesis did not follow it.
+- **Fix:** `acquire_filters.without_macro_models` cuts each model module out of the source list:
+  a file with nothing else is dropped, a file with other modules is compiled from a copy without
+  it. The agent applies it to the project's private `rtl/` (recorded as the front-end fix
+  `macro_model_not_synthesized`), the corpus synthesis to a copy under the project — a source
+  tree that is not ours is never edited. A namesake module without the macro's pins is the
+  design's own logic and is left alone.
+
+**8. Two macro sizes in one design: each macro drawn over the other — LVS clean.**
+
+- **Symptom:** a design with two `44x64` and one `80x64` SRAM routed clean and then read 1.97
+  million DRC markers and 77,000 `r2g.macro_overlap`s, almost all on met1/met2 inside the macros.
+  Netgen (macros compared by their pins) called it a match.
+- **Root cause:** ORFS builds the final GDS by reading every macro GDS into one layout
+  (`util/def2stream.py`), and KLayout merges a cell read under a name that already exists into
+  it. The four platform SRAMs are separate OpenRAM runs whose sub-cells share names — 43 of 160
+  between the `44x64` and the `80x64` (`bank`, `bitcell_array_0`, `control_logic_rw`, …), 43–62
+  for every pair — with different contents. Every `bank` in the chip became the union of both.
+  One macro size, or several instances of one size, is not affected.
+- **Fix:** `macro_support.py gds` (`macro_gds_unique.py` under KLayout) writes a per-project copy
+  of each macro GDS with every cell below the master renamed `<master>__<cell>`; `run_orfs.sh`
+  passes that list as `ADDITIONAL_GDS`. Same shapes, same master name. Checked on the real files:
+  layer-by-layer shape counts and areas identical to the shipped GDS, and unchanged after the two
+  are read into one layout — which the shipped pair is not. `R2G_MACRO_GDS=stock` disables.
+- **Why it matters beyond DRC:** this is a wrong chip, not a checker artefact. The differential DRC
+  is what caught it (a black-box LVS cannot); a raw DRC count drowned in the macro's own markers
+  would have hidden it among them.
+
+**9. DRC: 2 `m3.2` design markers left after the split, on the macro's own met3 — a checker artefact.**
+
+- **Symptom:** after 8, the two-size SRAM design and the RISC-V SoC each kept exactly 2 `m3.2`
+  markers as design-owned (117,167 and 320,606 set aside as the macro's). Both sat on a macro
+  met3 supply dot where the PDN drops a via3 whose met3 pad is identical to the dot.
+- **Root cause:** KLayout's deep (hierarchical) mode is not consistent between the two runs. On the
+  macro-only layout it does not report that spacing pair; on the full layout, once the design's
+  identical pad sits on the dot, the hierarchy is cut differently and it does. A flat
+  `space_check(300)` over the macro's shapes alone shows the identical edge pair — the marker is
+  the macro's.
+- **Fix:** `run_drc.sh` gives the leftover markers a second comparison. `macro_support.py
+  drc-windows` puts a 5 µm window round each (merged, cap 500 — above that it is not an artefact
+  and is left alone), `macro_window_gds.py` cuts those windows out of the macro-only layout and
+  flattens them, the same deck runs on that, and `drc-diff` runs again with the coverage rule.
+  The windows hold no design shape, so a design-caused marker cannot be explained away there.
+  Recorded as `macro_interior.flat_recheck` (`rechecked`, `set_aside`, `by_rule`). On the
+  two-size design: 2 windows, 2 rechecked, 2 set aside, DRC 0; the extra deck run took 1.4 s.
+
+**Order matters when diagnosing:** 7 and 6 come first (no macro, no floorplan); 1 hides 2–5 (no layout); 4 hides 2 and 3 (their markers are 0.5 %
+of the raw count). A macro design whose raw DRC count is in the tens of thousands is not "almost
+all macro, ignore it" — look at `macro_interior.design_markers` and `macro_overlaps`.
+
 #### Same mode, second instance: `DONT_USE_CELLS` — and the fix is now automatic (2026-10-15)
 
 `CDL_FILE` is not special. **Every** variable the platform config assigns with a plain `=` has
@@ -5194,7 +5364,10 @@ real numbers"** was checked only in `labels_stats.json` (which the verifier neve
 - **#22d (MED):** the SPEF de-escape oracle is byte-identical to the extractor's and
   `continue`d past dropped nets, so a two-sided escaping regression (the #21 class) was
   invisible. Fix: a ≥0.8 join-rate floor over escape-sensitive nets (`.`/`$`/`\[`), skipped
-  on flat designs.
+  on flat designs. **Counts only nets with ≥ 2 pins (2026-12-19):** a one-pin net has no wire
+  and OpenRCX writes no `*D_NET` for it, so it can never join. A hard macro's unused outputs are
+  such nets — a two-SRAM sky130 design (`dout0` bits the RTL never reads) false-failed at 338/503
+  (67.2 %) with every multi-pin escaped net joined (338/338); 300/300 after the change.
 - **L1:** the congestion value-vs-DEF block silently skipped (no `check()`) when
   GCELLGRID/layers/DIEAREA didn't resolve → now an explicit FAIL.
 

@@ -372,6 +372,128 @@ if [[ "${R2G_GDS_PLACEMENT_BLK:-drop}" != "keep" ]] \
   unset _PLAT_DIR _PLAT_LYT _LYT_RES 2>/dev/null || true
 fi
 
+# Hard-macro designs: tell the router about ALL of a macro's metal.
+# A macro's LEF is the only thing the router and pdngen know of its metal. The
+# sky130 platform SRAMs' LEFs leave part of it out (sky130_sram_1rw1r_44x64_8:
+# all 98 met4 shapes and 8-13% of the met1-met3 area are in the GDS and in no
+# PIN/OBS), so wires, vias and power straps were placed next to or ON metal the
+# flow never saw: 273 spacing violations and 106 overlaps on a 1.2k-cell design,
+# none of them visible to a black-box LVS. For every macro that ships a real
+# GDS, macro_support.py lef (KLayout, cached per LEF+GDS) writes a copy of the
+# LEF with the undeclared metal added -- to the pin when it is the pin's own
+# polygon, as OBS otherwise -- and make gets the completed list.
+# An abstract macro (fakeram45: no GDS of its own) is not touched.
+# R2G_MACRO_LEF=stock restores the platform LEF as shipped.
+# See references/failure-patterns.md "Hard-macro designs".
+if [[ "${R2G_MACRO_LEF:-complete}" != "stock" ]] \
+   && grep -qE '^[[:space:]]*(override[[:space:]]+)?export[[:space:]]+ADDITIONAL_GDS' "$CONFIG_MK"; then
+  _PLAT_DIR="$FLOW_DIR/platforms/$PLATFORM"
+  _LEF_RES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/macro_support.py" lef \
+    --config "$CONFIG_MK" --platform-dir "$_PLAT_DIR" --platform "$PLATFORM" \
+    --klayout "${KLAYOUT_CMD:-}" --out-dir "$PROJECT_DIR/constraints/macros" 2>/dev/null || true)
+  _R2G_LEFS=$(printf '%s' "$_LEF_RES" | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("lefs", ""))
+except ValueError:
+    print("")' 2>/dev/null || true)
+  if [[ -n "$_R2G_LEFS" ]]; then
+    MAKE_CMD="$MAKE_CMD ADDITIONAL_LEFS=\"$_R2G_LEFS\""
+    echo "macro design: macro LEFs completed from their GDS (ADDITIONAL_LEFS=$_R2G_LEFS)"
+  elif [[ "$_LEF_RES" == *'"unchecked"'* ]]; then
+    echo "HINT: this design's macros ship a GDS but KLayout is not available, so their LEFs were not" >&2
+    echo "      checked against it. Undeclared macro metal shows up at DRC as r2g.macro_overlap." >&2
+  fi
+  unset _PLAT_DIR _LEF_RES _R2G_LEFS 2>/dev/null || true
+fi
+
+# Hard-macro designs: no two macros may share a cell name in the final GDS.
+# ORFS reads every macro GDS into one layout (util/def2stream.py) and KLayout
+# merges a cell read under an existing name into it. The sky130 platform SRAMs
+# share 43-62 sub-cell names with different contents, so a design with two SRAM
+# sizes had each macro's bank drawn over the other's (1.97M DRC markers, LVS
+# clean). macro_support.py gds writes per-project copies with the sub-cells named
+# <master>__<cell>; make gets that list. R2G_MACRO_GDS=stock restores the files
+# as shipped. See references/failure-patterns.md "Hard macros with a real layout".
+if [[ "${R2G_MACRO_GDS:-unique}" != "stock" ]] \
+   && grep -qE '^[[:space:]]*(override[[:space:]]+)?export[[:space:]]+ADDITIONAL_GDS' "$CONFIG_MK"; then
+  _GDS_RES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/macro_support.py" gds \
+    --config "$CONFIG_MK" --platform-dir "$FLOW_DIR/platforms/$PLATFORM" --platform "$PLATFORM" \
+    --klayout "${KLAYOUT_CMD:-}" --out-dir "$PROJECT_DIR/constraints/macros" 2>/dev/null || true)
+  _R2G_GDS=$(printf '%s' "$_GDS_RES" | python3 -c '
+import json, sys
+try:
+    print(json.load(sys.stdin).get("gds", ""))
+except ValueError:
+    print("")' 2>/dev/null || true)
+  if [[ -n "$_R2G_GDS" ]]; then
+    MAKE_CMD="$MAKE_CMD ADDITIONAL_GDS=\"$_R2G_GDS\""
+    echo "macro design: macro GDS sub-cells given unique names (ADDITIONAL_GDS=$_R2G_GDS)"
+  elif [[ "$_GDS_RES" == *'"unchecked"'* ]]; then
+    echo "HINT: KLayout is not available, so the macro GDS files go into the final GDS as shipped;" >&2
+    echo "      two macros with same-named sub-cells would be drawn over each other." >&2
+  fi
+  unset _GDS_RES _R2G_GDS 2>/dev/null || true
+fi
+
+# Hard-macro designs: power the macros the platform PDN script does not serve.
+# The sky130 platform SRAMs (platforms/sky130ram) name their supply pins vdd/gnd
+# and draw them as met3 squares; sky130hd/pdn.tcl connects VPWR/VGND-style names
+# and joins macro pins on met4 only. The macro is then unpowered and floorplan
+# stops with "[ERROR PDN-0217] No grid found with name: CORE_macro_grid_1".
+# macro_support.py pdn reads the supply pins from the macro LEFs and, only when
+# the platform script misses them, writes a wrapper (connect the pin names,
+# source the platform script unchanged, add straps + vias on the macro grids).
+# A PDN_TCL in the project config.mk wins; R2G_MACRO_PDN=off restores stock.
+# See references/failure-patterns.md "Hard-macro designs".
+if [[ "${R2G_MACRO_PDN:-auto}" != "off" ]] \
+   && ! grep -qE '^[[:space:]]*(override[[:space:]]+)?export[[:space:]]+PDN_TCL' "$CONFIG_MK"; then
+  _PLAT_DIR="$FLOW_DIR/platforms/$PLATFORM"
+  _PLAT_PDN=$(grep -E '^[[:space:]]*export[[:space:]]+PDN_TCL' "$_PLAT_DIR/config.mk" 2>/dev/null \
+    | head -1 | sed 's/.*=[[:space:]]*//' \
+    | sed -e "s|\$(PLATFORM_DIR)|$_PLAT_DIR|g" -e "s|\$(PLATFORM)|$PLATFORM|g" | tr -d ' ' || true)
+  if [[ -n "$_PLAT_PDN" && -f "$_PLAT_PDN" ]]; then
+    _R2G_PDN="$PROJECT_DIR/constraints/r2g_macro_pdn.tcl"
+    _PDN_RES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/macro_support.py" pdn \
+      --config "$CONFIG_MK" --platform-dir "$_PLAT_DIR" --platform "$PLATFORM" \
+      --template "$_PLAT_PDN" --out "$_R2G_PDN" 2>/dev/null || true)
+    if [[ "$_PDN_RES" == *'"out": "/'* && -s "$_R2G_PDN" ]]; then
+      MAKE_CMD="$MAKE_CMD PDN_TCL=\"$_R2G_PDN\""
+      echo "macro design: power grid extended to the macro supply pins (PDN_TCL=$_R2G_PDN)"
+      # The wrapper lays temporary keep-out rectangles so the straps stay off the
+      # macro's own metal; this hook removes them once pdngen has run (and then
+      # sources the project's own POST_PDN_TCL, if config.mk names one).
+      _R2G_PDN_POST="${_R2G_PDN%.tcl}_post.tcl"
+      if [[ "$_PDN_RES" == *'"post": "/'* && -s "$_R2G_PDN_POST" ]]; then
+        MAKE_CMD="$MAKE_CMD POST_PDN_TCL=\"$_R2G_PDN_POST\""
+      fi
+    elif [[ "$_PDN_RES" == *'unserved_pin_layers'* ]]; then
+      echo "HINT: the platform PDN script does not reach this design's macro supply pins and no" >&2
+      echo "      wrapper could be derived ($_PDN_RES). Expect PDN-0217; set PDN_TCL in config.mk." >&2
+    fi
+  fi
+  unset _PLAT_DIR _PLAT_PDN _PDN_RES 2>/dev/null || true
+fi
+
+# --- Hard macros: a second placement when rtl_macro_placer gives up -----------
+# rtl_macro_placer aborts on designs it cannot partition ("[ERROR MPL-0045]
+# Cannot find a balanced partitioning for the clusters": a real 12k-cell SoC with
+# two SRAMs in a core twice the size they need), which ends the flow at floorplan
+# with nothing to repair. orfs_hooks/macro_place_fallback.tcl wraps that command:
+# it runs as ORFS asks and, only if it errors, the macros are placed in rows with
+# the platform halo. A MACRO_PLACEMENT_TCL in the project (or platform) config
+# wins; R2G_MACRO_PLACE=stock restores the bare placer.
+# See references/failure-patterns.md "Hard macros with a real layout", item 6.
+_R2G_MPL_HOOK="$(dirname "${BASH_SOURCE[0]}")/orfs_hooks/macro_place_fallback.tcl"
+if [[ "${R2G_MACRO_PLACE:-auto}" != "stock" && -f "$_R2G_MPL_HOOK" ]] \
+   && grep -qE '^[[:space:]]*(override[[:space:]]+)?export[[:space:]]+ADDITIONAL_LEFS[[:space:]]*[:?+]?=[[:space:]]*[^[:space:]]' "$CONFIG_MK" \
+   && ! grep -qE '^[[:space:]]*(override[[:space:]]+)?export[[:space:]]+MACRO_PLACEMENT_TCL' \
+        "$CONFIG_MK" "$FLOW_DIR/platforms/$PLATFORM/config.mk" 2>/dev/null; then
+  MAKE_CMD="$MAKE_CMD MACRO_PLACEMENT_TCL=\"$(cd "$(dirname "$_R2G_MPL_HOOK")" && pwd)/macro_place_fallback.tcl\""
+  echo "macro design: rtl_macro_placer runs with a row-placement fallback (MACRO_PLACEMENT_TCL)"
+fi
+unset _R2G_MPL_HOOK
+
 # Allow config.mk to opt into PLACE_FAST / ROUTE_FAST without requiring the
 # caller to set the env var. A line like `export ROUTE_FAST = 1` in
 # config.mk gets respected here. Env var still wins if already set.

@@ -340,6 +340,64 @@ complete with zero results and 334 rule checks executed; LVS clean means `LVS co
 were produced with the `patched` pin-access route; the `stock` route was validated against it on the
 designs listed in `docs/asap7_conditional_platform_20261125.md`, not on the whole corpus.
 
+## Hard macros
+
+A hard macro is somebody else's finished layout. What a pass means for a design that contains one
+depends on what the macro ships, and the reports say which case applied.
+
+| Macro ships | Example | DRC | LVS |
+| --- | --- | --- | --- |
+| LEF + liberty only (abstract) | nangate45 `fakeram45_*` | the GDS cell is empty: nothing inside to check; the design around it is checked in full | black box on both sides (`macro_support.py cdl`); pins and everything around them compared |
+| LEF + liberty + GDS (real layout) | sky130 `sky130_sram_1rw1r_*` | **differential**: the platform deck runs on the full layout and on a macro-only copy of it; markers the macro shows standing alone are the macro's, the rest are the design's, plus `r2g.macro_overlap` | black box: Magic reads the macro from its LEF (a copy keeping obstructions only on the supply-pin layers, `lvs/macro_lefs/<master>.lvs.lef`), so pins and supplies are compared and the inside is not extracted (`blackboxed_macros` in the result) |
+
+**Why differential DRC.** A logic deck cannot judge a memory compiler's bitcells — the sky130 SRAMs
+violate `sky130hd.lydrc` tens of thousands of times by construction (54,550 markers for one
+`44x64` instance, all inside it), and the foundry signs such blocks off under separate SRAM rules.
+Counting those against the design would make every macro design unpassable; ignoring the macro's
+area would hide real damage next to it. So the deck is run twice, unchanged, and the verdict is:
+
+- `raw_markers` — what the deck reports on the full layout (kept as `6_drc_raw.lyrdb`);
+- `macro_markers` — those a baseline marker of the **same rule covers, in top-cell coordinates**
+  (`6_drc_macro_baseline.lyrdb`: same top cell, same macro placements, nothing the design owns);
+- `design_markers` — everything else: any marker in a new place, and any marker that reaches
+  beyond what the macro shows alone. A design wire too close to macro metal is in this set, because
+  the macro-only layout has no such wire;
+- `macro_overlaps` — design metal lying on macro metal that is not a pin (`macro_overlap.py`). The
+  deck does not see these (same layer, they merge) and a black-box LVS cannot (the inside is not
+  extracted), so they are counted as violations under the rule name `r2g.macro_overlap`.
+
+**Flat recheck.** KLayout's deep (hierarchical) mode is not consistent between the two runs: on the
+macro-only layout it can miss a marker that the full run reports at the identical place, once a
+design shape sits exactly on macro metal (a PDN via pad on the macro's met3 supply dot, rule
+`m3.2`). So the markers left over after the first comparison get a second one: windows around them
+(5 µm margin, merged, at most 500) are cut out of the macro-only layout, flattened, and the deck runs
+on that. A leftover marker this flat baseline also shows, same rule, covered, is the macro's
+(`macro_interior.flat_recheck`: `rechecked`, `set_aside`, `by_rule`; files
+`6_drc_macro_windows.{json,gds,lyrdb}`). The windows hold no design shape, so a marker the design
+causes cannot be explained away here.
+
+DRC clean on a macro design means `design_markers + macro_overlaps == 0`. The counts and the masters
+ride `drc.json` as `macro_interior`; `R2G_MACRO_DRC=raw` restores the unsplit count. If the baseline
+run fails, the raw verdict stands (`macro_interior.status = baseline_failed`) — never a silent pass.
+
+**What this does not certify.** The macro's own interior (DRC and transistor-level LVS) is the
+macro supplier's sign-off, not ours; the platform SRAMs are OpenRAM outputs shipped as they are.
+A design-caused violation that happens to fall wholly inside a marker the macro already shows under
+the same rule would be attributed to the macro; the overlap check exists to close the one such case
+that matters electrically (a wire on internal metal).
+
+**The apparatus r2g adds for real-layout macros** (all generated per project, none edits the platform):
+
+| Item | What | Layer |
+| --- | --- | --- |
+| Macro LEF completion | `constraints/macros/<master>.lef`: the stock LEF plus the metal its GDS has and its LEF omits — as obstructions, or as extra pin geometry where the metal is one shape with a pin. Router abstraction only; pins, size and the GDS are unchanged | apparatus (r2g) |
+| PDN wrapper | `constraints/r2g_macro_pdn.tcl`: the platform `pdn.tcl` plus the macro's supply pin names, a strap layer above the pins, and keep-outs over the macro's own metal on that layer | apparatus (r2g) |
+| Macro GDS copies | `constraints/macros/<master>.gds`: the macro's GDS with every sub-cell renamed `<master>__<cell>`, so macros cannot merge into each other in the final GDS. Shapes unchanged | apparatus (r2g) |
+| Macro placement fallback | `orfs_hooks/macro_place_fallback.tcl`: rows with the platform halo, only when `rtl_macro_placer` errors | apparatus (r2g) |
+| LVS LEF copy | `lvs/macro_lefs/<master>.lvs.lef`: the macro LEF with OBS kept only on the layers of its `POWER`/`GROUND` pins, so Magic reads a 103 MB SRAM LEF in under a second without merging the macro's supplies | apparatus (r2g) |
+| DRC flat-recheck windows | `6_drc_macro_windows.gds` (DRC work dir; its `.json` and `.lyrdb` are mirrored into `drc/`): the macro-only layout clipped to windows around leftover markers, flattened | apparatus (r2g) |
+| KLayout tech | `constraints/r2g_klayout_tech.lyt`: placement blockages not written into the GDS | apparatus (r2g) |
+
 ## The PDN core floor is REPAIR, not apparatus
 
 `--pdn-core-floor-um` retries a PDN-0185 floorplan abort with an explicit square

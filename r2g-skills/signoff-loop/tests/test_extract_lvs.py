@@ -366,6 +366,17 @@ def test_netgen_clean_is_honored(tmp_path):
     assert result["tool"] == "netgen", result
 
 
+def test_netgen_verdict_says_which_macros_were_black_boxes(tmp_path):
+    """A macro read as a LEF abstract is compared by its pins only; the report
+    carries that scope with the verdict, and has no such key without macros."""
+    ng = {"tool": "netgen", "status": "clean", "match": "match",
+          "blackboxed_macros": ["sky130_sram_1rw1r_44x64_8"]}
+    result = _run_script(_make_netgen_project(tmp_path, ng), tmp_path / "lvs.json")
+    assert result["status"] == "clean" and result["blackboxed_macros"] == ["sky130_sram_1rw1r_44x64_8"]
+    plain = _run_script(_make_netgen_project(tmp_path / "b", {**ng, "blackboxed_macros": []}), tmp_path / "b.json")
+    assert "blackboxed_macros" not in plain
+
+
 def test_netgen_fail_is_honored(tmp_path):
     """Netgen 'fail' verdict is surfaced with its mismatch_class, not 'unknown'."""
     ng = {"tool": "netgen", "status": "fail", "match": "mismatch",
