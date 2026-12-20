@@ -225,6 +225,10 @@ def _assess(project, manifest, current, options, trial, *, snapshot,structure):
                 'stdcell_excess':phases['series']['finish']['area']-phases['limit'],
                 'resize_growth':phases.get('gp_timing_growth_um2'),
                 'cut_fraction':feedback['area_cut_pct_of_trial']['stdcell']/100}}
+        from stage_priority import measured
+        profile=measured(Path(project)/'backend'/post['run'],post,trial['verdict'])
+        if profile:
+            extra['tradeoff']['stage_profile']=profile
         from adaptive_repair import growth_profile
         extra['tradeoff']['growth']=growth_profile(phases)
         if joint:

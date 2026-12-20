@@ -87,6 +87,8 @@ def feedback(project,env,records,current_verdict=None):
         # evidence; do not mislabel that old candidate as the latest transition.
         if row.get('status')=='CATALOGUE_RETURNED':return None,None
         execution=row.get('execution') or {}
+        if execution.get('status')=='SYNTH_EQUIVALENT':
+            return None,None
         if execution.get('flow_launched') and 'attempt_observation' in execution:
             if current_verdict and current_verdict.get('final_layout'):
                 from bound_signoff import read_transition
@@ -169,6 +171,9 @@ def history_row(row):
     # artifacts/proofs remain in the journal/ledger, not duplicated in prompts.
     compact=copy.deepcopy(row)
     execution=compact.get('execution') or {}
+    if execution.get('status')=='SYNTH_EQUIVALENT':
+        return {'sequence':row['sequence'],'execution':{k:execution[k] for k in
+                ('status','reason','effective_delta','rolled_back','flow_launched')}}
     execution.pop('attempt_observation',None);execution.pop('attempt_evidence',None)
     partial=execution.get('partial_continuation')
     if partial:

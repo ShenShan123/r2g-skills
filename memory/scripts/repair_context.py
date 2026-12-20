@@ -84,6 +84,10 @@ def capture(project, verdict, *, snapshot=None):
         if 'RSZ-0062' in cts:
             facts['cts_setup_residual'] = True
     if (run/'executor.jsonl').is_file():
+        from stage_priority import measured
+        profile=measured(run,observed,verdict)
+        if profile:
+            out['stage_profile']=profile
         from engineer_trials import read_facts
         read_facts(read,facts)
         # The preamble can announce an ABC script that abc_new later replaces.

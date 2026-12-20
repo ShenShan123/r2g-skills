@@ -237,10 +237,31 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
         return {**row,'status':'DUPLICATE_NOT_EXECUTED','rolled_back':True,
                 'duplicate_of':failed_executions[identity]}
     flow_env={**env,'R2G_BUDGET_COMPONENT':component,'FROM_STAGE':stage,'R2G_ACTION_ID':entry['action_id']}
+    flow_env.pop('R2G_SYNTH_PARENT',None)
+    if (tracked and stage=='synth' and manifest.get('engineer_executor')
+            and previous.get('status')=='MEASURED_SIGNOFF' and previous.get('failed_checks')
+            and set(row['effective_delta'])=={'ABC_CLOCK_PERIOD_IN_PS'}
+            and current_verdict and current_verdict.get('final_layout') and not current_verdict.get('accepted')):
+        flow_env['R2G_SYNTH_PARENT']=previous['run']
     rc=H.run(['bash',H.FLOW/'run_orfs.sh',project,H.CFG['platform']],flow_env,project/'eval_arm.log',28800)
     row.update(flow_launched=rc!=75,flow_rc=rc,applied=applied)
     if tracked:
         row['rerun_from']=stage
+    if rc==77:
+        from synth_guard import receipt, INVALID
+        try:
+            tag=receipt(project,entry['action_id'],flow_env['R2G_SYNTH_PARENT'])
+        except INVALID as error:
+            T.restore(project,state,execution_changed=True)
+            raise D.IntegrityStop('Missing or stale synthesis match') from error
+        row.update(status='SYNTH_EQUIVALENT',rolled_back=True,synthesis_run=tag,
+                   reason='Identical netlist, SDC and physical inputs. Downstream skipped. Prior state restored.')
+        J.finish(project,entry,row,stage,component)
+        T.restore(project,state)
+        if read_transition(project,current_verdict)!=(previous,prior_proof):
+            raise D.IntegrityStop('Prior signoff changed during synthesis check')
+        T.event(H,project,'synthesis_equivalent',dict(run=tag,prior=previous['run'],sequence=sequence))
+        return row
     if rc in (75,76,-9,124,137):
         row.update(status='SAFETY_OR_ACCOUNTING_STOP',rolled_back=True)
         J.finish(project,entry,row,stage,component)
@@ -494,7 +515,7 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
-        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7'):
+        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7','portfolio-v8'):
             from compact_engineer_request import messages as compact_messages
             messages=compact_messages(H.CFG['platform'],observation,transcript,context)
         else:
@@ -574,7 +595,7 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                         row['declined_identity']=memory.offers[declined]['identity']
                         if offered and offered['tool_id']!=declined:memory.offer=offered
                     del args['decline_tool_id']
-        if reference and getattr(memory,'portfolio_policy',None)=='portfolio-v7' and hasattr(memory,'log_choices'):
+        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8') and hasattr(memory,'log_choices'):
             memory.log_choices(row,error)
         transcript.append({'role':'assistant','content':content})
         if error:

@@ -11,7 +11,7 @@ from trial_selection import describe
 
 import portfolio_evidence as evidence
 
-VERSION = 'portfolio-v7'
+VERSION = 'portfolio-v8'
 CROSS_GOAL='setup_then_area'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
       'left_um2 is the remaining allowance. Donor growth uses initial floorplan, not current area. '
@@ -207,7 +207,15 @@ class PortfolioCard(DynamicCard):
             if move not in unique or (unique[move][1] <= 0 < row[1]):
                 unique[move] = row
         failures = getattr(self,'state_warnings',[])
-        rows = [(o,evidence.discount(o,s,failures),source) for o,s,source in unique.values()]
+        from stage_priority import discount
+        rows=[]
+        stages={}
+        context=getattr(self.base,'repair_context',None) or {}
+        for o,s,source in unique.values():
+            value,detail=discount(o,context,evidence.discount(o,s,failures))
+            if detail:
+                stages[identity(o)]=detail
+            rows.append((o,value,source))
         selected = evidence.suggestions(rows)
         if b.goal:
             # Never compare scores across lanes or leave the delegated scope.
@@ -215,7 +223,7 @@ class PortfolioCard(DynamicCard):
         self.menu = [o if o.get('pack') else describe(o) for o in selected]
         if record:
             self.event('engineering_menu',dict(
-                candidates=[dict(skill=o['id'], score=s, score_source=source,
+                candidates=[dict(skill=o['id'], score=s, score_source=source,stage_adjustment=stages.get(identity(o)),
                                  mechanism=family(args(o)['set'])) for o,s,source in rows],
                 offered=[o['id'] for o in self.menu],goal=b.goal,
                 evidence_level='trial_only',automatic_execution=False))

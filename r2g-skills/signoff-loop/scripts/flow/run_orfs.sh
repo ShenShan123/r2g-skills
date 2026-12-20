@@ -582,6 +582,17 @@ fi
 # it, and matches it against a parent run's recorded stage digest; a missing,
 # unhashable, or unattributable artifact STOPS the resume (exit 4). The decision
 # + per-stage {artifact, sha256, parent_run, verified} land in resume_meta.json.
+# Guard only the opt-in, frozen engineer flow. The workspace lock is still held.
+_synth_guard_enabled=false
+if [[ "${R2G_ENGINEER_EXECUTOR:-}" == sky130hd-abc-cts-v1 && "${R2G_INCREMENTAL_SIGNOFF:-}" == 1 &&
+      -n "${R2G_TASK_MANIFEST:-}" && "$ORFS_STAGES_LIST" == "synth floorplan place cts route finish" ]]; then
+  [[ "${R2G_SKIP_WORKSPACE_LOCK:-0}" != 1 ]] && _synth_guard_enabled=true
+fi
+_synth_guard() {
+  python3 "$R2G_TEHM_ROOT/scripts/synth_guard.py" "$1" "$BACKEND_DIR" \
+    "$PLATFORM/$DESIGN_NICKNAME/$FLOW_VARIANT" "$FLOW_DIR" "$OPENROAD_EXE" "$YOSYS_EXE" || exit 76
+}
+
 if [[ -n "$FROM_STAGE" ]]; then
   RERUN_REASON="${R2G_RERUN_REASON:-stage-scoped resume: config edit forces clean_$FROM_STAGE; earlier stages reused}"
   _RESUME_RDIR="$WORK_HOME/results/$PLATFORM/$DESIGN_NICKNAME/$FLOW_VARIANT"
@@ -606,6 +617,9 @@ if [[ -n "$FROM_STAGE" ]]; then
     exit "$_RESUME_RC"
   fi
   if [[ "$_RESUME_NO_CLEAN" != "1" ]]; then
+    if $_synth_guard_enabled && [[ "$FROM_STAGE" == synth && -n "${R2G_SYNTH_PARENT:-}" ]]; then
+      _synth_guard prepare
+    fi
     # Clean the resumed stage AND every later stage (failure-patterns #61, 2026-10-18): cleaning
     # only clean_$FROM_STAGE left the previous flow's downstream results/logs/reports in the
     # shared ORFS workspace whenever this rerun aborted early, and the collect step below then
@@ -755,6 +769,13 @@ for stage in $ORFS_STAGES_LIST; do
   fi
 
   run_stage "$stage" || { MAKE_STATUS=$?; break; }
+  if $_synth_guard_enabled && [[ "$stage" == synth ]]; then
+    _synth_guard record
+    if [[ -f "$BACKEND_DIR/synth-match.json" ]]; then
+      echo "Equivalent synthesis inputs. Original workspace restored. No new signoff." | tee -a "$BACKEND_DIR/flow.log"
+      exit 77
+    fi
+  fi
 done
 
 # Detect routing failure and suggest recovery
