@@ -155,7 +155,7 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
     prior_jobs = read(previous/'registration.json')['jobs']
     states=STATES
     if mapping:
-        from mapping_screen import variants, booth_variants
+        from mapping_screen import variants, booth_variants, booth_validation
         states=[('C00924',3,None)]
     for design, turn, extra in states:
         prior, = [j for j in prior_jobs if j['id']==design and j['label']=='SHORT_CARD']
@@ -178,7 +178,7 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
         if mapping:
             require(old[ABC]=='4500' and old['ENABLE_PLACE_REPAIR_TIMING']=='1'
                     and old['TNS_END_PERCENT']=='5','Wrong retained state')
-            cases=booth_variants() if mapping=='booth' else variants()
+            cases={'validate':booth_validation,'booth':booth_variants,'general':variants}[mapping]()
         else:
             cases=cells(m,old[ABC],extra)
         for label, edit in cases.items():
@@ -194,7 +194,7 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
     for job in jobs:
         p = ROOT/'episodes'/job['name']
         files += [p/'manifest.json',p/'constraints/config.mk',*(p/r for r in read(p/'manifest.json')['immutable']['files'])]
-    reg = dict(revision=rev, jobs=jobs, slots=slots, screening_only=bool(mapping), screen_group=mapping, learning=False, paper_data=False,
+    reg = dict(revision=rev, jobs=jobs, slots=slots, screening_only=mapping in ('booth','general'), screen_group=mapping, learning=False, paper_data=False,
                pins={str(p.relative_to(ROOT)):digest(p) for p in files})
     save(ROOT/'registration.json', reg)
     (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
@@ -224,6 +224,9 @@ def audit_run(project, job):
         script='abc_speed_gia_only.script'
     require(synth['abc_script']==script, 'Wrong ABC script')
     yosys = (run/'logs/1_2_yosys.log').read_text(errors='replace')
+    booth = expected.get('R2G_USE_BOOTH')=='1'
+    require(('Executing BOOTH pass' in yosys)==booth and bool(synth.get('booth_pass'))==booth,
+            'Booth execution mismatch')
     mapped = bool(expected[MAP])
     require(('Executing EXTRACT_FA pass' in yosys)==mapped and
             ('cells_adders_hd.v' in yosys)==mapped, 'Adder execution mismatch')
@@ -359,7 +362,9 @@ if __name__=='__main__':
     prep = commands.add_parser('prepare')
     for arg in ('previous','toolroot','env_file'):
         prep.add_argument(arg,type=Path)
-    prep.add_argument('--mapping-screen',nargs='?',const='general',choices=('general','booth'))
+    modes=prep.add_mutually_exclusive_group()
+    modes.add_argument('--validate-booth',dest='mapping_screen',action='store_const',const='validate')
+    modes.add_argument('--mapping-screen',nargs='?',const='general',choices=('general','booth'))
     prep.add_argument('--first-cpu',type=int,default=80)
     commands.add_parser('run')
     child = commands.add_parser('worker')

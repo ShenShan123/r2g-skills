@@ -28,6 +28,13 @@ def booth_variants():
         'map_off_speed':{'ABC_AREA':'0','ADDER_MAP_FILE':''}}.items()}
 
 
+def booth_validation():
+    # Factorial, same retained timing edits in all four cells. Full signoff required.
+    edits=variants()
+    return {'base':{},'map_off':edits['map_off'],'booth':edits['booth_mul'],
+            'booth_remap':{**edits['booth_mul'],**edits['map_off']}}
+
+
 def measure(run):
     log=run/'logs/2_1_floorplan.json'
     data=json.loads(log.read_bytes(),object_pairs_hook=list)

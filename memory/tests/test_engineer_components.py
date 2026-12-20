@@ -133,3 +133,12 @@ def test_floorplan_only_cannot_hide_errors(tmp_path):
     log.write_text(line)
     (root/'results/2_floorplan.odb').write_bytes(b'wrong')
     with pytest.raises(ValueError):check_stages(root,'job',1)
+
+
+def test_booth_validation_is_factorial():
+    from mapping_screen import booth_validation
+    from engineer_executor import violations
+    v=booth_validation()
+    assert v=={'base':{},'map_off':{'ADDER_MAP_FILE':''},'booth':{'R2G_USE_BOOTH':'1'},
+               'booth_remap':{'R2G_USE_BOOTH':'1','ADDER_MAP_FILE':''}}
+    assert not any(list(violations(edit)) for edit in v.values())
