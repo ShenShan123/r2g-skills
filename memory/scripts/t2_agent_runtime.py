@@ -574,6 +574,8 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                         row['declined_identity']=memory.offers[declined]['identity']
                         if offered and offered['tool_id']!=declined:memory.offer=offered
                     del args['decline_tool_id']
+        if reference and getattr(memory,'portfolio_policy',None)=='portfolio-v7' and hasattr(memory,'log_choices'):
+            memory.log_choices(row,error)
         transcript.append({'role':'assistant','content':content})
         if error:
             row.update(status='REJECTED_DECISION',reason=error)

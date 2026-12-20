@@ -12,18 +12,22 @@ from trial_selection import describe
 import portfolio_evidence as evidence
 
 VERSION = 'portfolio-v7'
+CROSS_GOAL='setup_then_area'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
       'left_um2 is the remaining allowance. Donor growth uses initial floorplan, not current area. '
       'With local_trials>0 optionally set local_goal to area_recovery or setup_progress. '
-      'For an isolated trial, local_trials=1 without a goal permits one conditional follow-up '
-      'on measured improvement or area recovery. No grant by default. Avoid mixing unrelated edits.')
+      'Optional local_goal="setup_then_area", local_trials=2 permits one setup trial after retained '
+      'progress, then one area compensation only if timing improves but cell area fails. '
+      'Both spend that same grant. A direct area rejection permits just the compensation. '
+      'No grant by default. Avoid mixing unrelated edits.')
 
 def parse_goal(content):
     try:d=json.loads(content)
     except (ValueError,TypeError):return content,None
     a=d.get('arguments') if isinstance(d,dict) else None
     if not isinstance(a,dict) or 'local_goal' not in a:return content,None
-    if (a['local_goal'] not in ('area_recovery','setup_progress') or
+    if (a['local_goal'] not in ('area_recovery','setup_progress',CROSS_GOAL) or
+            (a['local_goal']==CROSS_GOAL and a.get('local_trials')!=2) or
             type(a.get('local_trials'))!=int or not 1<=a['local_trials']<=10):
         return content,None  # strict decoder rejects unconsumed fields
     goal=a.pop('local_goal')
@@ -48,11 +52,14 @@ def eligible_for_goal(option,goal,parent):
 class GoalDelegation(Delegation):
     goal=None
     parent=None
+    cross=False
+
     def narrow(self,x):
         obs=x.get('attempt_observation') or {}
         rejected=x.get('rolled_back') is True
         retained=(x.get('partial_continuation') or {}).get('retained') is True
-        if (x.get('flow_launched') is not True or x.get('flow_rc')!=0
+        if (type(x.get('rolled_back')) is not bool or
+                x.get('flow_launched') is not True or x.get('flow_rc')!=0
                 or obs.get('status')!='MEASURED_SIGNOFF' or not obs.get('run')
                 or obs['run']!=(x.get('verdict') or {}).get('judged_run')
                 or (x.get('verdict') or {}).get('accepted') is not False):
@@ -65,9 +72,15 @@ class GoalDelegation(Delegation):
     def observe_online(self,row,n,reference):
         self.goal=self.parent=None
         requested=row.get('local_goal')
+        self.cross=requested==CROSS_GOAL and type(n) is int and n==2
         x=row.get('execution') or {}
         allowed=self.narrow(x) if n else None
-        if n and (not allowed or (requested and requested!=allowed)):
+        if self.cross:
+            if allowed=='area_recovery' and self.improved_over_area(x):
+                n=1
+            elif allowed!='setup_progress' or not self.kept_setup(x):
+                allowed=None
+        if n and (not allowed or (requested and requested!=allowed and not self.cross)):
             self.log('engineering_goal_not_bound',sequence=row['sequence'],requested_goal=requested,
                      requested_trials=n,authorized=0,observed=allowed)
             n=0
@@ -79,17 +92,55 @@ class GoalDelegation(Delegation):
             self.log('engineering_goal_bound',goal=self.goal,parent=self.parent,requested_goal=requested)
         else:self.goal=self.parent=None
 
+    @staticmethod
+    def kept_setup(x):
+        part=x.get('partial_continuation') or {}
+        return (part.get('setup_advanced') is True and
+                part.get('post_run')==(x.get('attempt_observation') or {}).get('run'))
+
+    @staticmethod
+    def improved_over_area(x):
+        # Preliminary permission only. The candidate builder must independently
+        # re-open the measured rejection, its parent, and the restored state.
+        step=x.get('step_assessment') or {}
+        diff=step.get('delta') or {}
+        obs=x.get('attempt_observation') or {}
+        return (step.get('effect')=='area_rejected'
+                and all(number(diff.get(k)) and diff[k]>0 for k in ('setup_wns','setup_tns'))
+                and number(diff.get('setup_violations')) and diff['setup_violations']<=0
+                and obs.get('hold_check')=='pass'
+                and not set(obs.get('failed_checks') or [])-{'A6_setup','A2_drc_full_deck'}
+                and (x.get('journal_ref') or {}).get('action_id') and
+                (x.get('attempt_evidence') or {}).get('run')==obs.get('run'))
+
+    def advance(self,row):
+        x=row['execution']
+        row['local_goal']=self.goal
+        if not self.pending:
+            return
+        observed=self.narrow(x)
+        if self.cross:
+            if (self.goal=='setup_progress' and observed=='area_recovery'
+                    and self.improved_over_area(x)):
+                prior=self.parent
+                self.goal='area_recovery'
+                self.parent=x['attempt_observation']['run']
+                self.pending=min(self.pending,1,self.left)
+                self.log('engineering_goal_transition',prior=prior,parent=self.parent,
+                         goal=self.goal,consent=CROSS_GOAL,sequence=row['sequence'])
+            else:
+                self.cancel('no_authorized_area_transition')
+        elif self.goal=='setup_progress' and observed=='setup_progress':
+            self.parent=x['attempt_observation']['run']
+        elif x.get('rolled_back') is not True:
+            self.cancel('goal_met_or_live_state_changed')
+
     def trial(self,*a,**kw):
         row=super().trial(*a,**kw)
         if row:
-            x=row['execution']
-            row['local_goal']=self.goal
-            if self.pending:
-                if self.goal=='setup_progress' and self.narrow(x)=='setup_progress':
-                    self.parent=x['attempt_observation']['run']
-                elif x.get('rolled_back') is not True:
-                    self.cancel('goal_met_or_live_state_changed')
+            self.advance(row)
         return row
+
 
 class PortfolioCard(DynamicCard):
     portfolio_policy=VERSION
@@ -205,6 +256,7 @@ class PortfolioCard(DynamicCard):
     def agent_context(self,observation,gateway):
         self.offers={}
         self.engineering_delegation.goal=self.engineering_delegation.parent=None
+        self.engineering_delegation.cross=False
         ctx=self.base.repair_context or {}
         if ctx.get('setup') and self.last.get('envelope',{}).get('status')=='PASS':
             observation['area_budget']=area_view(self.last['envelope']['area']['metrics'])
@@ -224,6 +276,25 @@ class PortfolioCard(DynamicCard):
                 or sha256(rendered).hexdigest()!=self.request_receipt['context_sha256']):
             raise IntegrityStop('Changed engineering menu')
         return EngineerMemory.consume(self,messages,prefix)
+
+    def log_choices(self,row,error):
+        # The focused card may be the second one. Count each displayed slot once.
+        a=(row.get('decision') or {}).get('arguments') or {}
+        for slot,(tool,offer) in enumerate(self.offers.items(),1):
+            edits=args(offer['card'])['set']
+            if error:
+                choice='unresolved'
+            elif row.get('declined_tool_id')==tool:
+                choice='declined'
+            elif a.get('tool_id')==tool:
+                choice='adapted_tool' if a.get('overrides') else 'tool'
+            elif all(k in (a.get('set') or {}) and str(a['set'][k])==str(v) for k,v in edits.items()):
+                choice='matching_edit'
+            else:
+                choice='not_selected'
+            self.event('engineering_card_choice',dict(sequence=row['sequence'],slot=slot,
+                skill=offer['card']['id'],binding=offer['token'],choice=choice,
+                causal_use='UNKNOWN',write_back=False))
 
     def focus(self,decision):
         # One canonical offer for verification, override handling, billing and attribution.
