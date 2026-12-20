@@ -178,9 +178,9 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
         if mapping:
             require(old[ABC]=='4500' and old['ENABLE_PLACE_REPAIR_TIMING']=='1'
                     and old['TNS_END_PERCENT']=='5','Wrong retained state')
-        cases=cells(m,old[ABC],extra)
-        if mapping:
             cases=booth_variants() if mapping=='booth' else variants()
+        else:
+            cases=cells(m,old[ABC],extra)
         for label, edit in cases.items():
             name = design+'--'+label
             actual = create_cell(src,m,cfg,name,edit,slots[0])
