@@ -117,6 +117,7 @@ def prepare(previous, tools, evidence, first_cpu):
         manifest = read(src/'manifest.json')
         manifest['allowlist'].update(job['allowlist'])
         executor.configure(manifest)
+        manifest['allowlist']['R2G_PIN_AVOID'] = dict(type='enum',values=['1'])
         name = job['id']+'--SHORT_CARD'
         cfg = create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
         require(cfg['ABC_AREA']=='1' and cfg[executor.ABC]=='5000' and cfg['ADDER_MAP_FILE'],
@@ -243,7 +244,13 @@ def worker(index):
         memory=bind_memory(harness,project,env,reg['history'],reg['evidence'],portfolio_policy=PORTFOLIO)
         key=harness.llm_key(Path.home()/'.llm_env')
         row['agent_run']=run_agent(harness,project,'TM0',env,key,first,mark_engineer_restore,memory)
-        final=verdict.terminal_verdict(harness,project,env)
+        from restored_signoff import restored_failure
+        final=restored_failure(project,row['agent_run'])
+        if final:
+            runtime.event(harness,project,'restored_signoff_reuse',dict(
+                run=final['judged_run'],skipped=final['restored_after_identical_synthesis']))
+        else:
+            final=verdict.terminal_verdict(harness,project,env)
         row.update(status=verdict.terminal_status(final),final=final)
         if row['status'] in ('ACCEPTED','NOT_ACCEPTED') and final.get('final_layout'):
             obs,proof=read_transition(project,final,verify_drc=True)

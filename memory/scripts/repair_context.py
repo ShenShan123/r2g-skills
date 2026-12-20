@@ -26,7 +26,10 @@ def path_evidence(report):
     identity={}
     if endpoint and block.split():
         names=[re.sub(r'\[\d+\]', '[]', n) for n in (block.split()[0],endpoint.group(1))]
-        identity['family']=sha256(json.dumps([names,len(sums)>=2]).encode()).hexdigest()
+        # Re-size and buffering alone do not identify a new structural path.
+        chain=[(pin, re.sub(r'_\d+$','',cell)) for _,pin,cell in arcs
+               if not cell.startswith(('buf_', 'clkbuf_'))]
+        identity['family']=sha256(json.dumps([names,chain]).encode()).hexdigest()
     return {**identity,'sum_arcs': len(sums), 'sum_delay_ns': round(sum(sums), 3),
             'logic_delay_ns': round(logic, 3),
             'clock_tree_in_path': 'clkbuf_' in launch and 'clkbuf_' in data.split('data required time')[0]}
@@ -47,6 +50,14 @@ def capture(project, verdict, *, snapshot=None):
         raw = p.read_bytes()
         proof['hashes'][rel] = sha256(raw).hexdigest()
         return raw.decode(errors='replace')
+    from pin_diagnosis import diagnose
+    conflict = diagnose(read, observed, proof)
+    if conflict:
+        pointer = Path(snapshot or project)/'backend/.r2g_signoff_run'
+        if json.loads(pointer.read_bytes()).get('def_sha256') == proof['hashes'].get('results/6_final.def'):
+            out['pin_conflict'] = conflict
+        else:
+            proof.pop('pin_pairs',None)
     # Same public log selection as the host, scoped to the verified layout.
     lines = read('flow.log').splitlines()
     for level, limit in [('ERROR', 8), ('WARNING', 6)]:

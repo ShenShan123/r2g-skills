@@ -11,7 +11,7 @@ from trial_selection import describe
 
 import portfolio_evidence as evidence
 
-VERSION = 'portfolio-v8'
+VERSION = 'portfolio-v9'
 CROSS_GOAL='setup_then_area'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
       'left_um2 is the remaining allowance. Donor growth uses initial floorplan, not current area. '
@@ -46,7 +46,8 @@ def eligible_for_goal(option,goal,parent):
             and t['stdcell_excess']>0 and family(args(option)['set']) in
                 ('placement_resize','extract','arithmetic_swap','abc','multiplier'))
     if goal=='setup_progress':
-        return bool(parent and option.get('run_tag')==parent and not b.get('tradeoff'))
+        return bool(parent and option.get('run_tag')==parent and not b.get('tradeoff')
+                    and option.get('id')!='pin_spacing')
     return False
 
 class GoalDelegation(Delegation):
@@ -155,6 +156,16 @@ class PortfolioCard(DynamicCard):
     def coupled_trial(self, parents):
         return evidence.coupled_trial(self, parents)
 
+    def composite_parent(self, options, trial):
+        # Rebuild the exact combined offer against the verified restoration.
+        # Never attribute a combined result to the standalone adder edit.
+        applied = trial.get('applied') or {}
+        changes = applied.get('set') or applied.get('config_edits') or {}
+        if changes.get('ADDER_MAP_FILE') == '' and changes.get('GPL_KEEP_OVERFLOW')=='0.0':
+            parent = evidence.coupled_trial(self, options, rebind_only=True)
+            if parent and args(parent)['set'] == changes:
+                return parent
+
     def bind_repair_context(self,context,verdict):
         super().bind_repair_context(context,verdict)
         self.state_warnings=[]
@@ -210,14 +221,19 @@ class PortfolioCard(DynamicCard):
         failures = getattr(self,'state_warnings',[])
         from stage_priority import discount
         rows=[]
+        import repair_planning as planning
         stages={}
+        adjustments={}
         context=getattr(self.base,'repair_context',None) or {}
         for o,s,source in unique.values():
             value,detail=discount(o,context,evidence.discount(o,s,failures))
             if detail:
                 stages[identity(o)]=detail
+            value,reason=planning.weigh(o,value,context)
+            if reason:
+                adjustments[identity(o)]=reason
             rows.append((o,value,source))
-        selected = evidence.suggestions(rows)
+        selected = planning.order(context, evidence.suggestions(rows), rows, b.goal)
         if b.goal:
             # Never compare scores across lanes or leave the delegated scope.
             selected = selected[:1]
@@ -227,7 +243,10 @@ class PortfolioCard(DynamicCard):
             if current():
                 current().rank(initial_pool,rows,self.menu,b.goal,lambda o:eligible_for_goal(o,b.goal,b.parent))
             self.event('engineering_menu',dict(
-                candidates=[dict(skill=o['id'], score=s, score_source=source,stage_adjustment=stages.get(identity(o)),
+                candidates=[dict(skill=o['id'], score=s, score_source=source,
+                                 coverage=planning.coverage(o,context,getattr(self,'adder_evidence',{})),
+                                 plan_adjustment=adjustments.get(identity(o)),
+                                 stage_adjustment=stages.get(identity(o)),
                                  mechanism=family(args(o)['set'])) for o,s,source in rows],
                 offered=[o['id'] for o in self.menu],goal=b.goal,
                 evidence_level='trial_only',automatic_execution=False))
@@ -278,6 +297,12 @@ class PortfolioCard(DynamicCard):
         if ctx.get('setup') and self.last.get('envelope',{}).get('status')=='PASS':
             observation['area_budget']=area_view(self.last['envelope']['area']['metrics'])
         text=super().agent_context(observation,gateway)
+        from repair_planning import plan
+        route = plan(ctx,[item['card'] for item in self.offers.values()],self.engineering_delegation.left)
+        if route:
+            observation['repair_plan']=route
+            self.event('engineering_repair_plan',dict(run=ctx.get('proof',{}).get('run'),
+                       plan=route,offered=[c['card']['id'] for c in self.offers.values()]))
         note=evidence.warning(getattr(self,'state_warnings',[]))
         if note:
             observation['local_mapping_feedback']=note

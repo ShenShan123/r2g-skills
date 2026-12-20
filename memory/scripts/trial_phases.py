@@ -136,6 +136,22 @@ def compact(phases):
     return info
 
 
+def remap_parent(parent, changes, proof):
+    if parent['id']=='sky130hd_adder_mapping':
+        return changes=={'ADDER_MAP_FILE':''}
+    if parent['id']!='remap_defer_resize':
+        return False
+    b=parent.get('_binding',{})
+    expected={'ADDER_MAP_FILE':'','GPL_KEEP_OVERFLOW':'0.0'}
+    if changes.get('R2G_PIN_AVOID')=='1':
+        expected['R2G_PIN_AVOID']='1'
+        if not all(b.get('proof',{}).get(k) for k in ('results/6_final.def','drc/6_drc.lyrdb')):
+            return False
+    return (changes==expected and b.get('current')==proof['config_sha256']
+            and bool(b.get('pressure') and b.get('placement_log'))
+            and b.get('proof',{}).get('effective-config.json')==proof['hashes']['effective-config.json'])
+
+
 def structure_seed(project,manifest,current,options,trial,*,snapshot=None):
     """Recover a measured remap tradeoff, without granting any placement edit."""
     return _assess(project,manifest,current,options,trial,snapshot=snapshot,structure=True)
@@ -258,16 +274,19 @@ def _assess(project, manifest, current, options, trial, *, snapshot,structure):
         if structure:
             # Geometry may change when synthesis changes. Never map these limits
             # to a resize-only proposal; the full envelope is checked again.
-            if (not manifest.get('engineer_executor') or changes!={'ADDER_MAP_FILE':''}
-                    or trial['rerun_from']!='synth' or parent['id']!='sky130hd_adder_mapping'
+            if (not manifest.get('engineer_executor') or not remap_parent(parent, changes, proof)
+                    or trial['rerun_from']!='synth'
                     or {a['metric'] for a in post['area_violations']}!=limits):
                 return None
             rejected_cfg=envelope.effective_config((rejected/'constraints/config.mk').read_text())
             if rejected_cfg!={**envelope.effective_config(cfg.decode()),**changes}:
                 return None
             actual=json.loads((Path(project)/'backend'/post['run']/'effective-config.json').read_bytes())
-            if actual['effective']['ADDER_MAP_FILE']['value']!='':
+            if any(actual['effective'][k]['value']!=val for k,val in changes.items()):
                 return None
+            if parent['id']=='remap_defer_resize':
+                extra['preserve']={k:v for k,v in changes.items() if k!='ADDER_MAP_FILE'}
+                extra['parent_proof']=parent['_binding']
             return {'kind':'remap_tradeoff','run_tag':live['run'],'limits':sorted(limits),
                     '_binding':{'trial_run':post['run'],'proof':phases['hashes'],
                         'current':proof['config_sha256'],'limits':sorted(limits),**extra}}

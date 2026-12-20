@@ -57,7 +57,7 @@ def restart(stage, applied, config=None):
         return 'floorplan'
     if stage in ('cts','route') and 'TNS_END_PERCENT' in edits and (config or {}).get('ENABLE_PLACE_REPAIR_TIMING')=='1':
         return 'place'
-    if stage in ('cts','route') and edits & {'GPL_KEEP_OVERFLOW','ENABLE_PLACE_REPAIR_TIMING',
+    if stage in ('cts','route') and edits & {'R2G_PIN_AVOID','GPL_KEEP_OVERFLOW','ENABLE_PLACE_REPAIR_TIMING',
             'GPL_ROUTABILITY_DRIVEN','GPL_TIMING_DRIVEN','PLACE_DENSITY','PLACE_DENSITY_LB_ADDON',
             'CELL_PAD_IN_SITES_GLOBAL_PLACEMENT','CELL_PAD_IN_SITES_DETAIL_PLACEMENT'}:
         return 'place'
@@ -120,6 +120,12 @@ def audit(stage, cfg, logs, objects):
             require('R2G_POSTPLACE_OUTPUT '+digest in text and re.search('^repair_timing(?: |$)',text,re.M),
                     'Missing or unconsumed early repair')
         out.update(cts_input=prior,sha256=digest)
+    if stage == 'place' and cfg.get('R2G_PIN_AVOID') == '1':
+        iop = log('3_2_place_iop.log')
+        count, = re.findall(r'^R2G_PIN_EXCLUSIONS (\d+)$', iop, re.M)
+        command, = re.findall(r'^place_pins -hor_layers met3 -ver_layers met2(.*)$',iop,re.M)
+        require(command.split().count('-exclude') == int(count), 'Unverified pin exclusions')
+        out['pin_exclusions'] = int(count)
     if stage in ('place', 'cts') and cfg.get('ENABLE_PLACE_REPAIR_TIMING')=='1':
         text = log('3_6_place_repair_timing.log')
         evidence = re.findall(r'^R2G_CELL_POLICY (\w+) (\d+) (\d+) (\d+) (\d+)$',text,re.M)

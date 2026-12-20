@@ -32,12 +32,12 @@ def pressure(areas, gp_delta, history):
         return None
 
 
-def coupled_trial(memory, parents):
+def coupled_trial(memory, parents, *, rebind_only=False):
     """Only show a counterfactual option for an existing, supported remapping opportunity."""
     try:
         ctx = memory.base.repair_context
         if (not ctx['setup'] or not ctx.get('path') or
-                memory.last['envelope']['status']!='PASS' or memory.engineering_delegation.goal):
+                memory.last['envelope']['status']!='PASS' or (memory.engineering_delegation.goal and not rebind_only)):
             return
         p = Path(memory.base.project)
         proof = ctx['proof']
@@ -75,6 +75,12 @@ def coupled_trial(memory, parents):
         spec = PACK['actions'][name]
         edit = dict(spec['set'])
         cfg = effective_config((p/'constraints/config.mk').read_text())
+        if (ctx.get('pin_conflict') and 'R2G_PIN_AVOID' in memory.manifest['allowlist']
+                and not cfg.get('R2G_PIN_AVOID') and not v.get('R2G_PIN_AVOID',{}).get('value')):
+            edit['R2G_PIN_AVOID']='1'
+            spec=dict(spec, sources=spec['sources']+['ppl'],
+                      when=spec['when']+' Recompute boundary pin exclusions.',
+                      risk='Check pin capacity, full DRC, routed setup and area.')
         if (not set(edit)<=set(memory.manifest['allowlist']) or 'GPL_KEEP_OVERFLOW' in cfg or
                 not check_config(memory.manifest,{**cfg,**edit},env=memory.base.env,project=p)['ok']):
             return

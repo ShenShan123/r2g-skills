@@ -38,7 +38,7 @@ if __name__ == '__main__':
         if entry.name not in {'Makefile','scripts','results','objects','logs','reports','work'}:
             (dest/entry.name).symlink_to(entry)
     shutil.copytree(src/'scripts',dest/'scripts',ignore=shutil.ignore_patterns('__pycache__'))
-    for name in ('bind_abc.tcl','repair_cells.tcl'):
+    for name in ('bind_abc.tcl','repair_cells.tcl','pin_spacing.tcl'):
         shutil.copyfile(Path(__file__).with_name(name),dest/'scripts'/name)
     (dest/'scripts/r2g-abc').symlink_to(abc)
     # Only the task manifest may supply the default period. Reject a stale cache.
@@ -52,6 +52,11 @@ $(eval $(call do-copy,3_place,3_6_place_repair_timing.odb,))
 else
 $(eval $(call do-copy,3_place,3_5_place_dp.odb,))
 endif'''),('do-3_5_place_dp do-3_place do-3_place.sdc','do-3_5_place_dp do-3_place.sdc $(if $(filter 1,$(ENABLE_PLACE_REPAIR_TIMING)),do-3_6_place_repair_timing) do-3_place'))
+    patch('scripts/io_placement.tcl',('  source_step_tcl PRE IO_PLACEMENT',"""  source_step_tcl PRE IO_PLACEMENT
+  if {[info exists ::env(R2G_PIN_AVOID)] && $::env(R2G_PIN_AVOID) eq "1"} {
+    source $::env(SCRIPTS_DIR)/pin_spacing.tcl
+    set ::env(PLACE_PINS_ARGS) [r2g_pin_exclusions]
+  }"""))
     patch('scripts/cts.tcl',('load_design 3_place.odb 3_place.sdc','''set prior 3_5_place_dp
 if {[info exists ::env(ENABLE_PLACE_REPAIR_TIMING)] && $::env(ENABLE_PLACE_REPAIR_TIMING) eq "1"} {
   set prior 3_6_place_repair_timing

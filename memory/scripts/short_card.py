@@ -118,7 +118,12 @@ class ShortCard(EngineerMemory):
         # compensation is valid. Do not grant placement actions from a seed.
         for a,x in zip(alternatives,self.area_trials):
             if a is None:
-                seed=structure_seed(self.base.project,self.manifest,self.last,options,x)
+                parents=options
+                if hasattr(self,'composite_parent'):
+                    parent=self.composite_parent(options,x)
+                    if parent:
+                        parents=[*options,parent]
+                seed=structure_seed(self.base.project,self.manifest,self.last,parents,x)
                 if seed:
                     combos.append((seed,x['trial_phases']))
         # Recheck both the new run and prior ownership on each lookup, including

@@ -73,6 +73,7 @@ def collect(path, control):
                           violations=obs.get('area_violations')))
     return dict(status=status,comparable=not checks,issues=checks,wns=wns,
                 minutes=round(r['wall_s']/60,1) if r.get('wall_s') else None,
+                plans=[dict(run=e['run'],plan=e['plan']) for e in events if e.get('type')=='engineering_repair_plan'],
                 routes=dict(routes),steps=steps,experience_omission=summary,card_review=card_review(events),reason=r.get('reason'),**costs)
 
 
@@ -157,6 +158,11 @@ def render(target, previous, baseline):
         for tr in review.get('transitions',[]):
             notes.append(f"- {name} 在第 {tr['sequence']} 步依据 {tr['consent']} 转向 {tr['goal']}。实际执行和验收另计。")
     md+=['','## 新版减对照','']+(notes or ['待新版完成签核及核账后计算。'])
+    md+=['','## 修复顺序建议','']
+    for name,group in rows.items():
+        for i,entry in enumerate(group['新 TEHM'].get('plans',[]),1):
+            p=entry['plan']
+            md.append(f"- {name} 建议 {i} · {p['suggest']} · {p['why']} {p.get('if_retained','')} {p.get('if_area_rejected','')}")
     md+=omission_table(rows)
     folder=target/'review'
     folder.mkdir(exist_ok=True)

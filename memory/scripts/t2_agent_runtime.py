@@ -201,6 +201,12 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
                                 if original_cfg.get(k)!=new_cfg.get(k)}
     allowed=E.check_config(manifest,new_cfg,
                            project=project,env=env)
+    if (row.get('effective_delta',{}).get('R2G_PIN_AVOID')=='1' and
+            (not (forecast_context or {}).get('pin_conflict')
+             or forecast_context['proof']['run']!=previous['run'])):
+        T.restore(project,state)
+        return {**row,'status':'CONSTRAINT_REJECTION','rolled_back':True,
+                'violations':[dict(kind='unbound_pin_geometry')]}
     if not allowed['ok']:
         T.restore(project,state)
         return {**row,'status':'CONSTRAINT_REJECTION','rolled_back':True,'violations':allowed['violations']}
@@ -533,7 +539,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
-        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7','portfolio-v8'):
+        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9'):
             from compact_engineer_request import messages as compact_messages
             messages=compact_messages(H.CFG['platform'],observation,transcript,context)
         else:
@@ -616,7 +622,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                         row['declined_identity']=memory.offers[declined]['identity']
                         if offered and offered['tool_id']!=declined:memory.offer=offered
                     del args['decline_tool_id']
-        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8') and hasattr(memory,'log_choices'):
+        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9') and hasattr(memory,'log_choices'):
             memory.log_choices(row,error)
         transcript.append({'role':'assistant','content':content})
         if error:

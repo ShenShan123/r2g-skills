@@ -144,6 +144,10 @@ def trials(project,manifest,context,combos,retained,*,snapshot=None,adaptive=Fal
             continue
         why='Remapping improved setup but exceeded area and was rolled back. '
         bind=combo['_binding']
+        if bind.get('preserve'):
+            # A combined rejection is not evidence for a single-edit parent.
+            # Only bound_trials can re-apply the complete parent configuration.
+            continue
         geometry=bool(set(combo.get('limits',[])) & {'core','die'})
         profile=(bind.get('tradeoff') or {}).get('growth') or {}
         broaden=adaptive and profile.get('stage') in ('mapping_and_taps','downstream_growth')
