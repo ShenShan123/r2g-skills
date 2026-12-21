@@ -47,3 +47,15 @@ def test_card_review_preserves_exposure_and_consent_without_assuming_execution()
                       dict(type='engineering_goal_transition',goal='area_recovery',consent='setup_then_area')])
     assert [(r['skill'],r['choice']) for r in rows['choices']]==[('one','not_selected'),('two','matching_edit')]
     assert rows['transitions'][0]['consent']=='setup_then_area'
+
+
+def test_rollback_area_is_not_live_and_unknown_is_not_zero():
+    from engineer_portfolio_review import trial_result
+    x=dict(flow_launched=True,flow_rc=0,rolled_back=True,
+           attempt_observation=dict(run='trial',status='MEASURED_SIGNOFF',setup_wns=-.17),
+           verdict=dict(judged_run='trial',envelope=dict(area=dict(metrics=dict(
+               stdcell=dict(cap=.55,ref=100.,final=161.,ref_stage='initial_2_1_floorplan'))))))
+    assert trial_result(x)==dict(disposition='回滚',area_delta=6.0)
+    x['verdict']['judged_run']='restored'
+    assert trial_result(x)['area_delta'] is None
+    assert trial_result({})==dict(disposition='未核验',area_delta=None)

@@ -20,6 +20,30 @@ def card_review(events):
     return dict(choices=choices, transitions=transitions)
 
 
+def trial_result(x):
+    """Signed cell area against the original envelope of the graded trial."""
+    import math
+    obs=x.get('attempt_observation') or {}
+    verdict=x.get('verdict') or {}
+    result=dict(disposition='未核验',area_delta=None)
+    if (x.get('flow_launched') is not True or x.get('flow_rc')!=0
+            or obs.get('status')!='MEASURED_SIGNOFF' or not obs.get('run')
+            or obs['run']!=verdict.get('judged_run')):
+        return result
+    if x.get('rolled_back') is True:
+        result['disposition']='回滚'
+    elif x.get('rolled_back') is False and x.get('status')=='RETAINED':
+        result['disposition']='保留'
+    area=(verdict.get('envelope') or {}).get('area') or {}
+    m=(area.get('metrics') or {}).get('stdcell') or {}
+    ref,cap,final=(m.get(k) for k in ('ref','cap','final'))
+    if (m.get('ref_stage')=='initial_2_1_floorplan'
+            and all(type(v) in (float,int) and math.isfinite(v) for v in (ref,cap,final))
+            and min(ref,final)>0 and cap>=0):
+        result['area_delta']=round(final-ref*(1+cap),2)
+    return result
+
+
 def collect(path, control):
     if not path.is_file() or not path.stat().st_size:
         return dict(status='WAITING', comparable=False)
@@ -71,7 +95,7 @@ def collect(path, control):
                           goal=d.get('local_goal'),delegated_by=d.get('delegated_by'),skill=d.get('skill'),
                           flow=x.get('flow_launched'),rolled_back=x.get('rolled_back'),
                           trial_wns=obs.get('setup_wns'),failures=obs.get('failed_checks'),
-                          violations=obs.get('area_violations')))
+                          violations=obs.get('area_violations'),**trial_result(x)))
     return dict(status=status,comparable=not checks,issues=checks,wns=wns,
                 minutes=round(r['wall_s']/60,1) if r.get('wall_s') else None,
                 plans=[dict(run=e['run'],plan=e['plan']) for e in events if e.get('type')=='engineering_repair_plan'],
@@ -180,6 +204,17 @@ def render(target, previous, baseline):
             md.append(f"- {name} 第 {step['step']} 步跟进第 {step['delegated_by']} 步，"
                       f"目标 {step['goal']}，动作 {step['skill']}，启动 flow {step['flow']}，"
                       f"试验 WNS {step['trial_wns']} ns，回滚 {step['rolled_back']}。")
+    md+=['','## 逐步签核对照','',
+         '标准单元面积差为试验面积减原始上限，正值表示超限。回滚行仅反映试验结果，最终状态见主表。',
+         '', '|设计|版本|步|实际改动|试验 WNS (ns)|面积差 (µm²)|处理|',
+         '|---|---|---:|---|---:|---:|---|']
+    for name,group in rows.items():
+        for label in ('旧 TEHM','新 TEHM'):
+            for step in group[label].get('steps',[]):
+                changes=', '.join(f'{k}={v!r}' for k,v in sorted((step['edit'] or {}).items()))
+                fields=[name,label,step['step'],changes or '—',step['trial_wns'],
+                        step['area_delta'],step['disposition']]
+                md.append('|'+'|'.join('—' if v is None else str(v).replace('|','&#124;') for v in fields)+'|')
     md+=omission_table(rows)
     folder=target/'review'
     folder.mkdir(exist_ok=True)

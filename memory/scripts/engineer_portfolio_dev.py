@@ -1,7 +1,7 @@
 """Frozen paired SKY130HD DEV runner, no imports from previous experiment trees.
 
 In a fresh tools/freeze_runtime.py export:
-  python3.11 -B code/memory/scripts/engineer_portfolio_dev.py prepare PREVIOUS TOOLS [--evidence FILE]
+  python3.11 -B code/memory/scripts/engineer_portfolio_dev.py prepare PREVIOUS TOOLS [--evidence FILE] [--only-design ID]
   python3.11 -B code/memory/scripts/engineer_portfolio_dev.py run
 Only run admits paid decisions. No retries, write-back or shared mutable memory.
 """
@@ -74,12 +74,25 @@ def check_baseline(previous):
     return reg
 
 
-def prepare(previous, tools, evidence, first_cpu):
+def choose_jobs(jobs, first_cpu, only_design):
+    # Keep the original slot even when its peer is still running in an older package.
+    selected=[]
+    for i,job in enumerate(jobs):
+        if only_design is None or job['id']==only_design:
+            start=first_cpu+8*i
+            selected.append((job,list(range(start,start+8))))
+    require(bool(selected) and (only_design is None or len(selected)==1),
+            'Expected exactly one registered match for --only-design')
+    return selected
+
+
+def prepare(previous, tools, evidence, first_cpu, only_design=None):
     require(CODE.name=='code' and (ROOT/'snapshot.json').is_file(),'Use a fresh Git export')
     require(not (ROOT/'registration.json').exists(), 'Already registered')
     revision = validate_code()
     gate_check(CODE)
     old = check_baseline(previous)
+    selected = choose_jobs(old["jobs"],first_cpu,only_design)
     online = configure()
     for name in ('inputs','episodes','receipts','work','preflight','online-phase','logs','ledgers','controls'):
         (ROOT/name).mkdir()
@@ -87,7 +100,7 @@ def prepare(previous, tools, evidence, first_cpu):
     checker = Path(old['jobs'][0]['checker'])
     require(all(Path(j['checker'])==checker for j in old['jobs']), 'Checker mismatch')
     for src, dest in [(env_file,INPUTS/'env.local.sh'),(checker,INPUTS/'checker.json')]+[
-            (previous/'controls'/(j['id']+'.json'),ROOT/'controls'/(j['id']+'.json')) for j in old['jobs']]:
+            (previous/'controls'/(j['id']+'.json'),ROOT/'controls'/(j['id']+'.json')) for j,_ in selected]:
         shutil.copyfile(src,dest)
         require(digest(dest)==old['runtime_pins'][str(src)],'Changed prior data '+str(src))
     save(INPUTS/'budget.json',episode_budget())
@@ -108,10 +121,10 @@ def prepare(previous, tools, evidence, first_cpu):
     subprocess.run([sys.executable, '-B', CODE/'memory/scripts/engineer_orfs/prepare_overlay.py',
                     tools/'OpenROAD-flow-scripts-clean/flow', ROOT/'orfs',
                     tools/'tehm-toolchain/yosys/bin/yosys-abc'],check=True)
-    slots = [list(range(n,n+8)) for n in (first_cpu,first_cpu+8)]
+    slots = [cpus for _,cpus in selected]
     require(set(sum(slots,[]))<=os.sched_getaffinity(0),'CPU set unavailable')
     jobs=[]
-    for job, cpus in zip(old['jobs'],slots):
+    for job, cpus in selected:
         src = Path(job['template'])
         require(digest(src/'manifest.json')==old['source_pins'][str(src/'manifest.json')],'Task drift')
         manifest = read(src/'manifest.json')
@@ -310,6 +323,7 @@ if __name__=='__main__':
     prep.add_argument('previous',type=Path)
     prep.add_argument('tools',type=Path)
     prep.add_argument('--evidence',type=Path)
+    prep.add_argument('--only-design',help='Register only this exact baseline design ID')
     prep.add_argument('--first-cpu',type=int,default=64)
     sub.add_parser('run')
     child=sub.add_parser('worker')
@@ -317,7 +331,7 @@ if __name__=='__main__':
     cli=parser.parse_args()
     os.umask(0o027)
     if cli.mode=='prepare':
-        prepare(cli.previous.resolve(),cli.tools.resolve(),cli.evidence,cli.first_cpu)
+        prepare(cli.previous.resolve(),cli.tools.resolve(),cli.evidence,cli.first_cpu,cli.only_design)
     elif cli.mode=='run':
         dispatch()
     else:

@@ -92,3 +92,13 @@ def test_wrong_component_hash_refused(tmp_path,monkeypatch):
     runner.save(tmp_path/'component-evidence.json',{'drift':True})
     with pytest.raises(ValueError,match='Evidence drift'):
         runner.online_settings(tmp_path,dict(name='case',cpus=[1]),dict(component_evidence='wrong'))
+
+
+def test_pilot_keeps_registered_cpu_assignment():
+    jobs=[dict(id='a'),dict(id='b')]
+    assert runner.choose_jobs(jobs,64,None)==[(jobs[0],list(range(64,72))),(jobs[1],list(range(72,80)))]
+    assert runner.choose_jobs(jobs,64,'b')==[(jobs[1],list(range(72,80)))]
+    with pytest.raises(ValueError):
+        runner.choose_jobs(jobs,64,'unknown')
+    with pytest.raises(ValueError):
+        runner.choose_jobs(jobs*2,64,'a')
