@@ -317,6 +317,12 @@ _bd_pair="$(_r2g_new_backend_dir "$PROJECT_DIR/backend")" \
   || { echo "ERROR: could not create a unique backend RUN dir under $PROJECT_DIR/backend" >&2; exit 1; }
 BACKEND_DIR="${_bd_pair%%$'\t'*}"; RUN_TAG="${_bd_pair#*$'\t'}"; unset _bd_pair
 [[ -z "${R2G_ORFS_AUDIT_FILE:-}" ]] || export R2G_ORFS_AUDIT_RUN_ID="$RUN_TAG"
+# Run identity for the caller (engineer_loop._invocation_run): which RUN dir THIS invocation created, written before
+# the first stage row so a run that never writes a stage_log is still identified (2026-12-20 final review, finding 2).
+if [[ -n "${R2G_RUN_TAG_FILE:-}" ]]; then
+  printf '%s\n' "$RUN_TAG" > "$R2G_RUN_TAG_FILE" 2>/dev/null || echo "WARNING: could not write R2G_RUN_TAG_FILE" >&2
+fi
+unset R2G_RUN_TAG_FILE
 echo "Starting ORFS run: $RUN_TAG"
 echo "Design: $DESIGN_NAME"
 echo "Platform: $PLATFORM"

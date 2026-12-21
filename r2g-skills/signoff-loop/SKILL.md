@@ -98,7 +98,9 @@ is missing, and the agent and web UI show the platform as unavailable with the s
 With everything present the tier is `strict_signoff_ready`: `run_orfs.sh` runs the flow with the
 frozen ASAP7 apparatus (`assets/platforms/asap7/`), `run_drc.sh` /
 `run_lvs.sh` hand over to `run_calibre_drc.sh` / `run_calibre_lvs.sh`, and `fix_signoff.sh`
-offers the four ASAP7 recipes. The open KLayout `asap7.lydrc` is never what an ASAP7 verdict is
+offers the ASAP7 recipes (four promoted DRC recipes, plus A/B-gated candidates for M1.S.2, GATE.S.3 gap closing
+and Calibre merged-output-port LVS; `engineer_loop` recovers ASAP7 CTS aborts RSZ-0060/ODB-0445 as fixed recovery rules -- see
+`assets/platforms/asap7/README.md`). The open KLayout `asap7.lydrc` is never what an ASAP7 verdict is
 read from, and without Calibre every ASAP7 check reads `skipped` — **a skipped checker is not a
 pass**. `R2G_ALLOW_UNSUPPORTED_PLATFORM=1` lets a deliberate *flow* experiment through the gate;
 it does not change any of that. Detail: `references/calibre-signoff.md`.

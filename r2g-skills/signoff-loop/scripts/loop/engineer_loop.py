@@ -24,6 +24,7 @@ import shutil
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -257,9 +258,20 @@ def _run_flow(entry: dict) -> int:
     if entry.get("kind") == "ab_arm" and entry.get("check") == "synth":
         env["ORFS_STAGES"] = "synth"
         env["ORFS_TIMEOUT"] = str(_SYNTH_ARM_TIMEOUT)
-    return subprocess.run(
-        ["bash", _script("R2G_LOOP_RUN_FLOW", FLOW / "run_orfs.sh"),
-         entry["project_path"], entry["platform"]], env=env).returncode
+    _FLOW_RUN_TAG.pop(str(entry["project_path"]), None)
+    with tempfile.TemporaryDirectory(prefix="r2g_runtag_") as _td:
+        tag_file = Path(_td) / "run_tag"
+        env["R2G_RUN_TAG_FILE"] = str(tag_file)
+        rc = subprocess.run(
+            ["bash", _script("R2G_LOOP_RUN_FLOW", FLOW / "run_orfs.sh"),
+             entry["project_path"], entry["platform"]], env=env).returncode
+        try:
+            tag = tag_file.read_text().strip() or None
+        except OSError:
+            tag = None
+    if tag:
+        _FLOW_RUN_TAG[str(entry["project_path"])] = tag
+    return rc
 
 
 # Recipe strategy classes the inline A/B harness drives through a DEDICATED divergent
@@ -762,32 +774,71 @@ def _ingest(entry: dict) -> str | None:
     return None
 
 
-def _newest_stage_log(project_path: str) -> Path | None:
-    """Newest backend run's stage_log, selected by RUN-dir MTIME — the SAME
-    selection ingest_run uses. The old lexical sort could judge a DIFFERENT run
-    than ingest ingested (RUN_ tags don't always sort chronologically across
-    restage/resume), so the loop's diagnosis and the learner's record could
-    describe two different generations (failure-patterns #58 follow-up)."""
+# run_orfs.sh writes its RUN_TAG here the moment the run dir exists (before any stage row), so the loop knows which
+# run THIS invocation produced (2026-12-20 final review, finding 2). Keyed by project path; consumed once.
+_FLOW_RUN_TAG: dict[str, str | None] = {}
+
+
+def _all_run_names(project_path: str) -> set[str]:
+    """Every backend RUN dir name, with or without a stage_log (identity must not depend on a log existing)."""
+    return {d.name for d in Path(project_path).glob("backend/RUN_*") if d.is_dir()}
+
+
+def _invocation_run(entry: dict, before: set[str]) -> Path | None:
+    """The ONE run dir the flow invocation just made, or None when that is not unambiguous: the RUN_TAG run_orfs
+    reported (must be a NEW dir), else the single dir that appeared during the call. Zero or several new dirs, or a
+    reported tag that is not new, is ambiguous -- callers then skip the config edit / record no verdict."""
+    proj = str(entry["project_path"])
+    new = _all_run_names(proj) - before
+    tag = _FLOW_RUN_TAG.pop(proj, None)
+    if tag:
+        return Path(proj) / "backend" / tag if tag in new else None
+    return Path(proj) / "backend" / next(iter(new)) if len(new) == 1 else None
+
+
+def _backend_runs(project_path: str) -> list[Path]:
+    """Backend RUN dirs that carry a stage_log, oldest -> newest by RUN-dir MTIME."""
     proj = Path(project_path)
     runs = [d for d in proj.glob("backend/RUN_*") if (d / "stage_log.jsonl").is_file()]
-    if not runs:
+    return sorted(runs, key=lambda d: (d.stat().st_mtime, d.name))
+
+
+def _newest_run_dir(project_path: str) -> Path | None:
+    """The newest backend run, selected by RUN-dir MTIME — the SAME selection ingest_run uses.
+    Every lookup that must describe ONE run (the failed stage, the error signature, the fix
+    attribution) goes through this, never a lexical sort: RUN_ tags don't always sort
+    chronologically across restage/resume (a restored RUN_001 newer than RUN_002 once paired
+    one run's stage with the other run's RSZ-0060; 2026-12-20 cross-review)."""
+    runs = _backend_runs(project_path)
+    return runs[-1] if runs else None
+
+
+def _newest_stage_log(project_path: str) -> Path | None:
+    """Newest backend run's stage_log (see _newest_run_dir; failure-patterns #58 follow-up)."""
+    run = _newest_run_dir(project_path)
+    return run / "stage_log.jsonl" if run else None
+
+
+def _stage_rows(run: Path | None) -> list[dict] | None:
+    """The run's stage_log rows, or None when it is missing, unreadable, corrupt or empty."""
+    if run is None:
         return None
-    return max(runs, key=lambda d: d.stat().st_mtime) / "stage_log.jsonl"
+    try:
+        rows = [json.loads(ln) for ln in (run / "stage_log.jsonl").read_text().splitlines() if ln.strip()]
+    except Exception:
+        return None
+    if not rows or not all(isinstance(r, dict) for r in rows):
+        return None
+    return rows
 
 
-def _fail_stage(entry: dict) -> str | None:
+def _fail_stage(entry: dict, run: Path | None = None) -> str | None:
     """The backend stage that aborted in the newest run's stage_log (its LAST
     line — run_orfs.sh stops at the first failing stage), or None. Lets the loop
     distinguish a KNOWN, recipe-backed backend-abort (route congestion / DRT
     timeout) from a genuinely unhandled crash, so it can fix the former in-loop
-    instead of escalating it."""
-    log = _newest_stage_log(entry["project_path"])
-    if log is None:
-        return None
-    try:
-        rows = [json.loads(ln) for ln in log.read_text().splitlines() if ln.strip()]
-    except Exception:
-        return None
+    instead of escalating it. `run` pins the lookup to one RUN dir."""
+    rows = _stage_rows(run if run is not None else _newest_run_dir(entry["project_path"]))
     if not rows:
         return None
     last = rows[-1]
@@ -1051,6 +1102,266 @@ def _relieve_pdn_strap_width(entry: dict) -> bool:
     keep.append(f"export CORE_AREA = {inset} {inset} {side - inset} {side - inset}")
     cfg.write_text("\n".join(keep) + "\n")
     return True
+
+
+# CTS-stage aborts with a known, recipe-backed cause (2026-12-16, experiments/asap7_batch_20261214 recipes_dev; flows on
+# memlab203, Calibre-signed). Before this every CTS abort was labelled `cts_crash` and escalated.
+#   RSZ-0060 "Max buffer count reached" in CTS hold repair: ORFS exposes no -max_buffer_percent knob (default 20 %) and
+#     the platform dont-use list can ban the dedicated hold buffers (asap7 `*xp*` bans HB1-4xp67), so hold repair burns
+#     its budget on fast buffers. orfs_hooks/hb_hold.tcl splits repair_timing into a setup pass and a hold pass with the
+#     HB cells allowed, at -max_buffer_percent R2G_MAX_BUFFER_PERCENT. Dev: 9/10 designs that failed every other hold arm
+#     completed (cap 50 alone 5/10, hold margin -50 ps 6/10). Residual hold is reported, never hidden.
+#   ODB-0445 in CTS: repair_timing cannot undo a change on a clock net that carries a CTS non-default rule; CTS_ARGS with
+#     `-apply_ndr none` (otherwise the stock argument list) -> 3/3 dev crashes completed.
+HB_HOLD_HOOK = Path(__file__).resolve().parents[1] / "flow" / "orfs_hooks" / "hb_hold.tcl"
+_CTS_STOCK_ARGS = "-sink_clustering_enable -repair_clock_nets"
+_CTS_ARG_KNOBS = ("CTS_ARGS", "CTS_BUF_DISTANCE", "CTS_CLUSTER_SIZE", "CTS_CLUSTER_DIAMETER", "CTS_BUF_LIST",
+                  "CTS_LIB_NAME")
+# What each recovery writes: never applied when the design config already assigns any of these, in ANY GNU Make
+# spelling (2026-12-20 cross-review: `PRE_CTS_TCL := ...`, `export PRE_CTS_TCL:=...` and `CTS_ARGS := ...` were missed by
+# the `export X = ...`-only parser and silently replaced; a design's own R2G_MAX_BUFFER_PERCENT=12 became 50).
+_CTS_RECOVERY_KEYS = {"RSZ-0060": ("PRE_CTS_TCL", "PRE_GLOBAL_ROUTE_TCL", "R2G_MAX_BUFFER_PERCENT"),
+                      "ODB-0445": _CTS_ARG_KNOBS}
+_CTS_RECOVERY_STRATEGY = {"RSZ-0060": "cts_hold_buffer_cap", "ODB-0445": "cts_no_ndr"}
+# Validated on ASAP7 only (dev panels on memlab203). hb_hold.tcl targets the ASAP7 HB*xp67 cells and would only raise
+# the buffer cap elsewhere; -apply_ndr none was never measured on another platform.
+_CTS_RECOVERY_PLATFORMS = frozenset({"asap7"})
+# FIXED RECOVERY RULES, not A/B-learnable recipes (2026-12-20): they run in the direct backend-abort path only (never in
+# an A/B arm), both codes share one orfs_stage/cts symptom, and no CTS-specific arm runner exists. Their fix_log rows
+# are honest outcome records; a candidate row the learner may still enqueue for them is parked, never planned.
+_FIXED_RECOVERY_STRATEGIES = frozenset(_CTS_RECOVERY_STRATEGY.values())
+_MAKE_EVAL_TIMEOUT_S = 20
+_CTS_MAKE_ASSIGNMENT = re.compile(
+    r"(?:(?:override|export|private)\s+)*(?P<name>[A-Za-z_]\w*)\s*(?::{1,3}|[?+])?=(?P<rhs>.*)")
+_CTS_SAFE_REF = re.compile(r"\$(?:\(\w+\)|\{\w+\}|\((?:if|filter|wildcard|sort) [^$()]*\))")
+_CTS_MAKE_CONTEXT = ("MAKEFLAGS", "GNUMAKEFLAGS", "MAKEFILES", "MAKEOVERRIDES")
+
+
+def _cts_make_literals(text: str, names: tuple[str, ...]) -> list[str] | None:
+    """Project simple, unconditional design assignments onto the CTS keys.
+
+    The ORFS include sees FLOW_VARIANT, DESIGN_CONFIG, stage-specific goals and a different
+    working directory. A separate make cannot safely resolve branches in that context.
+    Decline directives, dynamic keys and executable expansions. Only literal assignments to
+    the requested knobs reach make, which handles their operators and precedence.
+    """
+    selected = []
+    pending = ""
+    for raw in text.splitlines():
+        pending += raw
+        if (len(raw) - len(raw.rstrip("\\"))) % 2:
+            pending = pending[:-1] + " "
+            continue
+        if "\\#" in pending:
+            return None
+        line, pending = pending.partition("#")[0].strip(), ""
+        if not line:
+            continue
+        match = _CTS_MAKE_ASSIGNMENT.fullmatch(line)
+        if not match or match["name"] in _CTS_MAKE_CONTEXT:
+            return None
+        rhs = match["rhs"]
+        if match["name"] in names:
+            if "$" in rhs or "\\" in rhs:
+                return None
+            selected.append(line)
+        elif "$" in rhs:
+            # Keep generated macro/LEF paths and the ASAP7 per-stage VT selector usable.
+            # These values are unrelated to the probe and are never passed to make.
+            for _ in range(3):  # e.g. $(if $(filter do-yosys%,$(MAKECMDGOALS)),RVT,RVT LVT)
+                rhs = _CTS_SAFE_REF.sub("_", rhs)
+            if "$" in rhs:
+                return None
+    return None if pending else selected
+
+
+def _make_eval(cfg: Path, names: tuple[str, ...]) -> dict[str, tuple[str, str]] | None:
+    """Return (origin, value) per name, with 'unknown' for unsupported design contexts.
+
+    Do not load the project makefile in a probe. Even a no-op target would execute its
+    parse-time side effects, and an empty probe environment could hide protected keys.
+    """
+    make = shutil.which("make")
+    if make is None or not cfg.is_file():
+        return None
+    try:
+        selected = _cts_make_literals(cfg.read_text(encoding="utf-8"), names)
+        if (selected is None or any(os.environ.get(k) for k in _CTS_MAKE_CONTEXT)
+                or any(k != "PLATFORM" and k in os.environ for k in names)):
+            return {n: ("unknown", "") for n in names}
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        if "PLATFORM" in names and "PLATFORM" in os.environ:
+            # campaign_resume_waves.sh can export PLATFORM. Preserve its presence for ?= and +=,
+            # never its potentially executable value. Only a file assignment replacing this
+            # marker can establish ASAP7, even when the inherited value itself is "asap7".
+            env["PLATFORM"] = "__r2g_inherited_platform__"
+        probe = "".join(line + "\n" for line in selected)
+        probe += "".join(f"$(info R2G_EVAL|{n}|$(origin {n})|$({n}))\n" for n in names)
+        probe += ".PHONY: __r2g_eval__\n__r2g_eval__:\n"
+        out = subprocess.run(
+            [make, "--no-print-directory", "-s", "-R", "-r", "-f", "-", "__r2g_eval__"],
+            input=probe, capture_output=True, text=True, timeout=_MAKE_EVAL_TIMEOUT_S, env=env)
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return None
+    if out.returncode != 0:
+        return None
+    got: dict[str, tuple[str, str]] = {}
+    for ln in out.stdout.splitlines():
+        parts = ln.split("|", 3)
+        if len(parts) == 4 and parts[0] == "R2G_EVAL" and parts[1] in names:
+            got[parts[1]] = (parts[2], parts[3].strip())
+    return got if set(got) == set(names) else None
+
+
+def _run_meta_platform(run: Path | None) -> str | None:
+    """The platform run_orfs.sh recorded for this run (run-meta.json), or None."""
+    if run is None:
+        return None
+    try:
+        val = json.loads((run / "run-meta.json").read_text()).get("platform")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return str(val).strip().lower() if val else None
+
+
+def _config_platform(entry: dict, run: Path | None = None) -> str | None:
+    """Require an unconditional platform matching the ledger and any supplied run."""
+    ev = _make_eval(Path(entry["project_path"]) / "constraints" / "config.mk", ("PLATFORM",))
+    if ev is None:
+        return None
+    origin, value = ev["PLATFORM"]
+    value = value.lower()
+    if origin not in ("file", "override") or not value:
+        return None
+    ledger = (entry.get("platform") or "").strip().lower()
+    if ledger and ledger != value:
+        return None
+    if run is not None and (not ledger or _run_meta_platform(run) != value):
+        return None
+    return value
+
+
+def _cts_abort_signature(entry: dict, run: Path | None = None) -> str | None:
+    """RSZ-0060 / ODB-0445 when the backend run aborted at CTS with that error, else None. Reads the run's flow.log
+    and its 4_1_cts.log (either may carry the message). `run` defaults to the SAME newest run _fail_stage judges."""
+    run = run if run is not None else _newest_run_dir(entry["project_path"])
+    if run is None:
+        return None
+    text = ""
+    for f in [run / "flow.log", *run.glob("**/4_1_cts.log")]:
+        try:
+            text += f.read_text(errors="ignore")[-200000:]
+        except OSError:
+            pass
+    for sig in ("RSZ-0060", "ODB-0445"):
+        if re.search(r"\[ERROR %s\]" % sig, text):
+            return sig
+    return None
+
+
+def _apply_cts_recovery(entry: dict, sig: str, run: Path | None = None) -> str | None:
+    """Append the CTS recovery for `sig` to config.mk. Returns the strategy id, or None -- config.mk left byte-for-byte
+    unchanged -- when it cannot apply SAFELY: no config.mk, a platform that is not unambiguously asap7 (as GNU Make
+    evaluates it, agreeing with the ledger and the failed run's run-meta), a protected key the design already sets in
+    any form, or a post-write evaluation that does not show exactly the recovery values (then the edit is undone)."""
+    cfg = Path(entry["project_path"]) / "constraints" / "config.mk"
+    if sig not in _CTS_RECOVERY_KEYS or not cfg.is_file():
+        return None
+    if _config_platform(entry, run) not in _CTS_RECOVERY_PLATFORMS:
+        return None
+    keys = tuple(_CTS_RECOVERY_KEYS[sig])
+    ev = _make_eval(cfg, keys)
+    if ev is None or any(origin != "undefined" for origin, _ in ev.values()):
+        return None                                  # ambiguous, or the design owns one of these keys
+    if sig == "RSZ-0060":
+        if not HB_HOLD_HOOK.is_file():
+            return None
+        add = {"PRE_CTS_TCL": str(HB_HOLD_HOOK), "PRE_GLOBAL_ROUTE_TCL": str(HB_HOLD_HOOK),
+               "R2G_MAX_BUFFER_PERCENT": "50"}
+    else:
+        add = {"CTS_ARGS": f"{_CTS_STOCK_ARGS} -apply_ndr none"}
+    original = cfg.read_bytes()
+    text = original.decode("utf-8", errors="surrogateescape")
+    if text and not text.endswith("\n"):
+        text += "\n"
+    text += "".join(f"export {k} = {v}\n" for k, v in add.items())
+    cfg.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+    after = _make_eval(cfg, tuple(add) + ("PLATFORM",))
+    if (after is None or any(after[k][1] != " ".join(v.split()) for k, v in add.items())
+            or after["PLATFORM"][1].lower() not in _CTS_RECOVERY_PLATFORMS):
+        cfg.write_bytes(original)                    # the edit did not take effect as written: undo it
+        return None
+    return _CTS_RECOVERY_STRATEGY[sig]
+
+
+def _cts_stage_evidence(run: Path | None) -> tuple[str, str | None]:
+    """('pass'|'fail'|'ambiguous'|'absent'|'unreadable', last_stage) for the CTS stage of ONE run, with statuses
+    normalized exactly as ingest_run does (int exit code, legacy bool/str) -- a null/unknown status or a CTS row
+    that both passed and failed is 'ambiguous', never a verdict."""
+    rows = _stage_rows(run)
+    if rows is None:
+        return "unreadable", None
+    try:
+        from ingest_run import _norm_stage_status
+    except Exception:                                # cannot normalize consistently -> no verdict
+        return "ambiguous", rows[-1].get("stage")
+    cts = [_norm_stage_status(r.get("status")) for r in rows if r.get("stage") == "cts"]
+    last = rows[-1].get("stage")
+    if not cts:
+        return "absent", last
+    if None in cts or len(set(cts)) > 1:
+        return "ambiguous", last
+    if cts[0] == "fail" and last != "cts":
+        return "ambiguous", last                     # a failed CTS row followed by later stages
+    return cts[0], last
+
+
+def _cts_retry_outcome(retry: Path | None) -> tuple[str, Path | None, str]:
+    """(outcome, retry_run, why) for a CTS recovery, judged on the retry INVOCATION'S OWN run (identified by
+    _invocation_run, never the newest dir or one picked by stage_log presence). 'cleared' = its stage_log records CTS
+    passing unambiguously (a later-stage abort still counts -- the recovery did its job); 'no_change' = it aborted at
+    CTS again; 'inconclusive' = no identifiable retry run, missing/corrupt/empty log, ambiguous CTS status, or the retry
+    stopped BEFORE CTS. 2026-12-20 cross-review + final review, finding 2."""
+    if retry is None:
+        return "inconclusive", None, "no_retry_run"
+    ev, last = _cts_stage_evidence(retry)
+    if ev == "unreadable":
+        return "inconclusive", retry, "stage_log_missing_or_corrupt"
+    if ev == "pass":
+        return "cleared", retry, "cts_passed"
+    if ev == "fail":
+        return "no_change", retry, "cts_failed_again"
+    if ev == "ambiguous":
+        return "inconclusive", retry, "cts_status_ambiguous"
+    return "inconclusive", retry, "stopped_before_cts:%s" % last
+
+
+def _record_cts_fix(entry: dict, strategy: str, sig: str, *, outcome: str, before_run: Path | None,
+                    retry_run: Path | None, why: str) -> None:
+    """fix_log row for a CTS-abort recovery (mirrors _record_pdn_fix; check='orfs_stage', class='cts'), bound to the
+    failed run and the retry run by name. Honest outcome from _cts_retry_outcome; 'inconclusive' records the attempt
+    (after=None) without teaching either a win or a loss."""
+    proj = Path(entry["project_path"])
+    reports = proj / "reports"
+    reports.mkdir(parents=True, exist_ok=True)
+    run_tag = before_run.name if before_run else "norun"
+    sid = "ctsfix_" + hashlib.sha1(f"{proj}:{run_tag}:{strategy}".encode("utf-8")).hexdigest()[:12]
+    effect = _effect_fields(entry, cleared=outcome == "cleared")
+    if outcome == "inconclusive":
+        effect["verdict"] = "inconclusive"
+    row = {
+        "fix_session_id": sid, "iter": 1, "strategy": strategy,
+        "check": "orfs_stage", "violation_class": "cts", "from_stage": "cts", "signature": sig,
+        "recovery_kind": "fixed_rule", "before_run": run_tag,
+        "retry_run": retry_run.name if retry_run else None, "outcome_evidence": why,
+        "before": 1, "after": {"cleared": 0, "no_change": 1}.get(outcome),
+        "before_status": "fail",
+        "after_status": {"cleared": "clean", "no_change": "fail"}.get(outcome, "unknown"),
+        "ts": _now(),
+        **effect,
+    }
+    with (reports / "fix_log.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, sort_keys=True) + "\n")
 
 
 def _config_snapshot(entry: dict) -> dict[str, str]:
@@ -1439,9 +1750,13 @@ def process_one(led: Ledger, entry: dict, conn, *,
     # evidence path.  Consume the marker from this in-memory entry so any recursive
     # post-fix reflow below still executes normally.
     reused_flow_rc = entry.pop("reuse_existing_flow_returncode", None)
+    flow_run = None                 # the run THIS invocation produced (None: reused evidence or ambiguous)
     if reused_flow_rc is None:
         led.set_state(design, "flow")
+        _runs_before = _all_run_names(entry["project_path"]) if Path(entry["project_path"]).is_dir() else set()
         rc = _run_flow(entry)
+        flow_run = _invocation_run(entry, _runs_before)
+        entry.setdefault("_r2g_flow_runs", []).append(flow_run.name if flow_run else None)
     else:
         try:
             rc = int(reused_flow_rc)
@@ -1561,6 +1876,32 @@ def process_one(led: Ledger, entry: dict, conn, *,
             led.set_state(design, "fixing")
             result = process_one(led, entry, conn, _resized=True)
             _record_pdn_fix(entry, cleared=(result == "clean"))
+            _ingest(entry)
+            return result
+        # CTS abort with a known cause (RSZ-0060 hold buffer cap / ODB-0445 NDR undo): apply its recovery and re-flow
+        # ONCE, recorded as a FIXED recovery rule (fix_log recovery_kind=fixed_rule; never an A/B arm). 'cleared' = the retry got past cts (a later-stage residual is not the CTS
+        # fix failing). Anything else at cts still falls through to the honest `cts_crash` label below.
+        # The failed stage, the error signature, the config edit and the attribution are all bound to the run THIS
+        # invocation produced (flow_run); if that identity is ambiguous nothing is edited (final review, finding 2).
+        cts_run = flow_run
+        cts_sig = (_cts_abort_signature(entry, cts_run)
+                   if not _resized and entry.get("kind") != "ab_arm" and cts_run is not None
+                   and _cts_stage_evidence(cts_run)[0] == "fail" else None)
+        cts_strategy = None
+        if cts_sig and not _strategy_excluded(_CTS_RECOVERY_STRATEGY[cts_sig]):
+            cts_strategy = _apply_cts_recovery(entry, cts_sig, cts_run)
+        if cts_strategy:
+            entry["_r2g_config_effect"] = _config_effect(
+                repair_config_before, _config_snapshot(entry))
+            led.set_state(design, "fixing")
+            _mark = len(entry.get("_r2g_flow_runs") or [])
+            result = process_one(led, entry, conn, _resized=True)
+            _retry_names = (entry.get("_r2g_flow_runs") or [])[_mark:_mark + 1]
+            retry_run = (Path(entry["project_path"]) / "backend" / _retry_names[0]
+                         if _retry_names and _retry_names[0] else None)
+            outcome, retry_run, why = _cts_retry_outcome(retry_run)
+            _record_cts_fix(entry, cts_strategy, cts_sig, outcome=outcome, before_run=cts_run,
+                            retry_run=retry_run, why=why)
             _ingest(entry)
             return result
         reason, notes = "unseen_crash", f"run_orfs rc={rc}"
@@ -2286,6 +2627,17 @@ def plan_arms_for_candidates(led: Ledger, conn, *, n_ab_designs: int = 2,
         # only make byte-identical arms — every trial a guaranteed-inconclusive no-op.
         # PARK it (non-terminal) so it leaves the work queue instead of burning a full
         # signoff per drain forever; never plan or escalate it as a coverage gap.
+        if key.get("strategy") in _FIXED_RECOVERY_STRATEGIES:
+            # A fixed recovery rule (CTS abort) is never A/B-tested: no arm runner, recovery disabled in arms.
+            print(f"[loop] A/B candidate PARKED (fixed recovery rule, not A/B-learnable): "
+                  f"{key['strategy']} symptom={key['symptom_id']} "
+                  f"{key['design_class']}/{key['platform']}")
+            try:
+                _park_provenance = "fixed_recovery_rule"          # park bookkeeping, not an escalation
+                recipe_lifecycle.park(conn, reason=_park_provenance, **key)
+            except Exception:                       # parking must never break the drain
+                pass
+            continue
         if not _known_apply_strategy(conn, key.get("strategy")):
             print(f"[loop] A/B candidate PARKED (no application path): "
                   f"{key['strategy']} symptom={key['symptom_id']} "

@@ -3333,6 +3333,52 @@ Macro-heavy designs (swerv, bp_multi_top) have high clock skew (~1.5ns) due to m
 - Add post-CTS hold margin: increase SDC hold uncertainty with `set_clock_uncertainty -hold 0.05 [all_clocks]`
 - As a last resort, increase clock period to give more hold margin
 
+#### Sub-case: CTS aborts with RSZ-0060 "Max buffer count reached" (2026-12-16)
+
+**Symptoms:** `4_1_cts.log` shows `[INFO RSZ-0046] Found N endpoints with hold violations`, then hundreds to thousands of
+`Inserted ... hold buffers`, and finally `[ERROR RSZ-0060] Max buffer count reached`. On ASAP7 tight clocks this was 31 of
+the dev screen's CTS failures. The hold paths are input→register, at WNS around −70 ps against a 20 ps hold uncertainty.
+
+**Root cause:** `repair_timing` stops adding buffers at `-max_buffer_percent` (default 20% of instances), and ORFS has
+no knob for that. On ASAP7 the platform dont-use `*xp*_ASAP7*` also bans the dedicated hold buffers HB1-4xp67, so hold
+repair spends its budget on BUFx2. Each BUFx2 recovers well under 1 ps of WNS (C01299: 1517 buffers, −70 → −42 ps).
+
+**Action (automatic):** `engineer_loop` recognizes the signature (`_cts_abort_signature`) and applies
+`cts_hold_buffer_cap`: `orfs_hooks/hb_hold.tcl` as PRE_CTS_TCL and PRE_GLOBAL_ROUTE_TCL, plus
+`R2G_MAX_BUFFER_PERCENT=50`. The hook splits repair into a setup pass with the normal cell set and a hold pass with HB
+cells allowed. The flow then re-runs once, and the attempt is recorded as an `orfs_stage/cts` fix. Dev: 9/10 rescued.
+The cap alone rescued 5/10, and `HOLD_SLACK_MARGIN=-50` 6/10. Residual hold (e.g. −26 ps) stays in the report and is
+never loosened in the SDC. The hook refuses to run if the design already wires either hook.
+
+#### Sub-case: CTS crash ODB-0445 (2026-12-16)
+
+`repair_timing` cannot undo a change on a clock net that carries a CTS non-default rule. `engineer_loop` applies
+`cts_no_ndr`: `CTS_ARGS = -sink_clustering_enable -repair_clock_nets -apply_ndr none`, the stock list plus the flag. It
+is applied only when no CTS_* knob is set, because CTS_ARGS replaces the whole stock argument list. Dev: 3/3 completed.
+
+#### Sub-case: CTS recovery taught a false `cleared` (2026-12-20 cross-review)
+
+**Symptom:** a CTS recovery's retry aborted at synth or place, or left an unreadable stage_log, and the fix_log /
+`fix_events` row still read `cleared`. The design stayed escalated; only the learning store was misled.
+**Root cause:** the verdict was `_fail_stage(entry) != "cts"`, which is also true for an earlier-stage abort and for a
+missing log, and it judged whatever run was newest rather than the retry. The error signature was read from the
+lexically last RUN dir while the stage came from the newest by mtime, so a restored older-named run could pair one
+run's stage with another run's error.
+**Recovery and evidence.** Each flow invocation reports its own RUN_TAG in `R2G_RUN_TAG_FILE` before its first stage
+row. A wrapper without this support can be identified by a single new directory, including a directory with no log.
+Ambiguous identity prevents the edit. The failed stage, error signature and retry outcome refer to the corresponding
+invocations. The fix log records `before_run` and `retry_run`. A passing CTS row in the retry means `cleared` even
+if routing later fails. A second CTS failure means `no_change`. An earlier abort, unreadable log or ambiguous CTS
+status means `inconclusive`. The status parser is shared with ingest.
+
+**Configuration guard.** The CTS rules are fixed ASAP7 recoveries. A GNU Make probe run outside ORFS can miss a
+user hook that depends on `FLOW_VARIANT`, `DESIGN_CONFIG` or `MAKECMDGOALS`. The loop now sends only relevant
+unconditional literal assignments to Make for precedence and origin checks. It skips conditional, included or
+otherwise unsupported configurations and preserves design-owned settings. A campaign may export `PLATFORM`.
+The probe passes a fixed marker for the inherited definition so that GNU Make can resolve `?=` and `+=` safely.
+The file must establish ASAP7 independently and agree with the ledger and the failed run's metadata.
+See `tests/test_asap7_cts_recovery.py`.
+
 ### Unconstrained Timing (Silent Clock Mismatch)
 
 **Symptoms:**

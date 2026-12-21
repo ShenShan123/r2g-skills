@@ -100,6 +100,20 @@ signed. An unchanged-flow control re-run showed zero run-to-run difference, so e
 | `asap7_m1_xor_pinwin` | M1.S.2 on a side-safe layout | `SC_LEF` = `recipes/asap7sc7p5t_R_side_safe_obsbloat10_xorpw.lef` (`841c51f6ab6047f8`): obsbloat10 + XOR2x1 pin A bar end (y < 0.072) moved to OBS. Cause: a VIA12 on that bar end, 45 nm from the VSS rail. Offered ONLY by this gated candidate: the promoted V1 recipe keeps the plain side-safe obsbloat10 LEF (`8db4e11f17064503`), so the XOR edit cannot reach a live run or this candidate's control arm through V1 | THIS file: only in the combined `d_stack_drc` arm (with um_skip + gap_close; see the gap-close row) -- not standalone evidence. The standalone `d_m1_xor_pinwin` arm used an XOR-only LEF that is not shipped (`368d3e1a1591042b`): M1.S.2 cleared on 6/6, DRC+LVS clean 2/6, C01129 total DRC 4 → 6 |
 | `asap7_gate_gap_close` | GATE.* on a side-safe layout, padding 0, no POST_GLOBAL_ROUTE hook | `POST_GLOBAL_ROUTE_TCL` = `orfs_hooks/gap_close.tcl` (`R2G_GAP_MODE=even`) + the `um_skip` tech LEF. FILLERxp5 is the only odd-width fill cell, so the hook makes every gap even: one abutting chain per odd gap shifts by one site, the DPL blocked-layer rule is respected, `check_placement` is enforced, and the moved cells are rerouted incrementally | panel G (20): GATE.S.3 43 → 20, clean 0 → 14. Stacked with um_skip and the xorpw LEF on 58 designs: clean 0 → 51, DRC 2052 → 21 |
 | `lvs_keep_port_buffers` (LVS) | Calibre INCORRECT, "Different numbers of ports", layout ports < source ports | `PRE_GLOBAL_PLACE_TCL` = `orfs_hooks/keep_port_bufs.tcl`: buffers that drive an OUTPUT port, where two or more of them share one input net, are marked doNotTouch before `remove_buffers` | C03877: 379 vs 418 ports → CORRECT. The other 10 designs on the panel (input→output feedthroughs) were unchanged |
+| `cts_hold_buffer_cap` (engineer_loop **fixed recovery rule**, CTS abort RSZ-0060) | CTS stops at "Max buffer count reached" | `orfs_hooks/hb_hold.tcl` as PRE_CTS/PRE_GLOBAL_ROUTE: the setup pass is unchanged; the hold pass may use HB1-4xp67 (banned by the platform's `*xp*` dont-use) at `-max_buffer_percent 50` | 9 of 10 designs that failed every other hold arm completed. Buffer cap 50 alone: 5/10; hold margin −50 ps: 6/10. Residual hold is reported |
+| `cts_no_ndr` (engineer_loop **fixed recovery rule**, CTS abort ODB-0445) | CTS crash ODB-0445, no CTS_* knob set | `CTS_ARGS` = stock args + `-apply_ndr none` | 3/3 completed |
+
+The two CTS rows are **fixed recovery rules** for direct backend aborts. The planner parks them as
+`fixed_recovery_rule` if they enter the A/B queue. Recovery requires ASAP7 in the design configuration, the ledger
+and the failed run’s metadata. The loop checks literal assignments with GNU Make and respects user settings.
+Conditional branches, included files, ambiguous expansions or conflicting inherited settings cause it to leave
+the configuration unchanged. It verifies the new values after the edit and restores the original file on a mismatch.
+
+Each invocation reports its RUN_TAG before recording stage results. An unambiguous passing CTS row in the retry
+counts as `cleared`. Another CTS abort counts as `no_change`. Missing or contradictory evidence and failures before
+CTS count as `inconclusive`. After a hold pass, including a failed one, `hb_hold.tcl` restores the configured
+`DONT_USE_CELLS` patterns and Liberty restrictions. A runtime `unset_dont_use` from an earlier hook is invisible
+to this reconstruction, so that cell may be banned again.
 
 Refuted on 2026-12-16:
 - `gap_close` without um_skip: GATE.S.3 halves, but M5/M6 spacing rises on 6/20 designs.
