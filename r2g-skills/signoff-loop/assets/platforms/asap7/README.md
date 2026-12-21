@@ -89,6 +89,27 @@ Refuted and not offered:
 - `v1_obsfull`: OBS completion without bloat cleared only 5 of 107.
 - `lvs_feedthru_stack`: port-feedthrough buffers left LVS INCORRECT.
 
+### Added 2026-12-16 (A/B-gated candidates: offered, but live only after winning trials)
+
+Developed on the tight-clock batch's dev set (`experiments/asap7_batch_20261214/recipes_dev`): screen designs outside the
+evaluation cohort and its repository families. Stock OpenROAD 26Q3, side-safe cell LEF, period 0.75 × P0, Calibre r1p7
+signed. An unchanged-flow control re-run showed zero run-to-run difference, so every delta below is the recipe's.
+
+| Recipe id | Eligible when | Edit | Evidence |
+|---|---|---|---|
+| `asap7_m1_xor_pinwin` | M1.S.2 on a side-safe layout | `SC_LEF` = `recipes/asap7sc7p5t_R_side_safe_obsbloat10_xorpw.lef` (`841c51f6ab6047f8`): obsbloat10 + XOR2x1 pin A bar end (y < 0.072) moved to OBS. Cause: a VIA12 on that bar end, 45 nm from the VSS rail. Offered ONLY by this gated candidate: the promoted V1 recipe keeps the plain side-safe obsbloat10 LEF (`8db4e11f17064503`), so the XOR edit cannot reach a live run or this candidate's control arm through V1 | THIS file: only in the combined `d_stack_drc` arm (with um_skip + gap_close; see the gap-close row) -- not standalone evidence. The standalone `d_m1_xor_pinwin` arm used an XOR-only LEF that is not shipped (`368d3e1a1591042b`): M1.S.2 cleared on 6/6, DRC+LVS clean 2/6, C01129 total DRC 4 → 6 |
+| `asap7_gate_gap_close` | GATE.* on a side-safe layout, padding 0, no POST_GLOBAL_ROUTE hook | `POST_GLOBAL_ROUTE_TCL` = `orfs_hooks/gap_close.tcl` (`R2G_GAP_MODE=even`) + the `um_skip` tech LEF. FILLERxp5 is the only odd-width fill cell, so the hook makes every gap even: one abutting chain per odd gap shifts by one site, the DPL blocked-layer rule is respected, `check_placement` is enforced, and the moved cells are rerouted incrementally | panel G (20): GATE.S.3 43 → 20, clean 0 → 14. Stacked with um_skip and the xorpw LEF on 58 designs: clean 0 → 51, DRC 2052 → 21 |
+| `lvs_keep_port_buffers` (LVS) | Calibre INCORRECT, "Different numbers of ports", layout ports < source ports | `PRE_GLOBAL_PLACE_TCL` = `orfs_hooks/keep_port_bufs.tcl`: buffers that drive an OUTPUT port, where two or more of them share one input net, are marked doNotTouch before `remove_buffers` | C03877: 379 vs 418 ports → CORRECT. The other 10 designs on the panel (input→output feedthroughs) were unchanged |
+
+Refuted on 2026-12-16:
+- `gap_close` without um_skip: GATE.S.3 halves, but M5/M6 spacing rises on 6/20 designs.
+- `gap_close` at padding 2: GATE.S.3 62 → 59, and 7/20 flows broke.
+- `t_swap_arith` (`OPENROAD_HIERARCHICAL=1`): median TNS −15%.
+- `t_margin10`: no gain.
+
+Not repairable by a flow recipe: input/output ports whose names differ only in case (Calibre compares names
+case-insensitively; e.g. `CLK`/`clk`). Escalate.
+
 `tie_pad_candidate.tcl` is a **candidate**, not offered yet. It pads only `TIELOx1`/`TIEHIx1`. Residual GATE.S.3 poly
 columns pass through a TIELO edge 7.6× more often than other columns. It is being validated as the `tie_pad2` arm,
 together with `tie_sep4` (`TIE_SEPARATION=4`).

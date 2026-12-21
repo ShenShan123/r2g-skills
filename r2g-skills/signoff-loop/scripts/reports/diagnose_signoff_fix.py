@@ -568,7 +568,22 @@ ASAP7_V1_SC_LEF = str(ASAP7_ASSETS / "recipes" / "asap7sc7p5t_R_pin_window_obsbl
 # on a stock-OpenROAD design would trade V1.S.1 for V0.M1.AUX.3 / M1.S.6.
 ASAP7_SIDE_SAFE_SC_LEF = str(ASAP7_ASSETS / "asap7sc7p5t_R_side_safe_pin_window.lef")
 ASAP7_V1_SIDE_SAFE_SC_LEF = str(ASAP7_ASSETS / "recipes" / "asap7sc7p5t_R_side_safe_obsbloat10.lef")
-_ASAP7_V1_LEFS = (ASAP7_V1_SC_LEF, ASAP7_V1_SIDE_SAFE_SC_LEF)
+# 2026-12-16 (experiments/asap7_batch_20261214 recipes_dev, wave 1-2; assets README): the side-safe obsbloat10 LEF plus
+# the XOR2x1 pin-A patch -- the bar end (y < 0.072) becomes OBS, so the router no longer lands a VIA12 45 nm from the VSS
+# rail (M1.S.2 end-of-line). It is offered ONLY by the A/B-gated `asap7_m1_xor_pinwin` candidate; the promoted V1 recipe
+# keeps the plain side-safe obsbloat10 LEF it was validated with, so the XOR edit can never reach a live run or the
+# control arm of its own A/B trial through V1 (2026-12-20 cross-review). Evidence is per asset version (sha256):
+#   this file 841c51f6...  -- only in the combined d_stack_drc arm (um_skip + gap_close + this LEF): 58 designs, DRC+LVS
+#                             clean 0 -> 51; the edits changed together, so this is NOT standalone evidence for the LEF;
+#   asap7sc7p5t_R_side_safe_xor_pinwin.lef 368d3e1a... (XOR edit only, NOT shipped) -- the standalone d_m1_xor_pinwin
+#                             arm: M1.S.2 cleared on 6/6, DRC+LVS clean 2/6 (C01129 total DRC 4 -> 6).
+ASAP7_V1_XOR_SIDE_SAFE_SC_LEF = str(ASAP7_ASSETS / "recipes" / "asap7sc7p5t_R_side_safe_obsbloat10_xorpw.lef")
+_ASAP7_V1_LEFS = (ASAP7_V1_SC_LEF, ASAP7_V1_SIDE_SAFE_SC_LEF, ASAP7_V1_XOR_SIDE_SAFE_SC_LEF)
+# GATE.S.3 one-site-gap closer (orfs_hooks/gap_close.tcl, POST_GLOBAL_ROUTE_TCL): every ASAP7 fill cell but FILLERxp5 is
+# an even number of sites wide, so a row whose gaps are all even needs no lone FILLERxp5. Dev panel G (20 designs): with
+# um_skip GATE.S.3 43 -> 20 and 0 -> 14 clean; WITHOUT um_skip it raises M5/M6 spacing on 6/20, so it is only offered
+# with the upper-metal router LEF. Refuted at padding 2 (previous batch: 62 -> 59, 7/20 flows broke), so pad 0 only.
+ASAP7_GAP_CLOSE_HOOK = str(Path(__file__).resolve().parents[1] / "flow" / "orfs_hooks" / "gap_close.tcl")
 
 
 # A recipe that swaps a LEF must re-run from SYNTH, not floorplan: ORFS bakes the LEFs into
@@ -583,10 +598,19 @@ _ASAP7_V1_LEFS = (ASAP7_V1_SC_LEF, ASAP7_V1_SIDE_SAFE_SC_LEF)
 _ASAP7_LEF_RERUN = "synth"
 
 
+def _asap7_side_safe(cfg: dict) -> bool:
+    return os.path.basename(cfg.get("SC_LEF") or "") in (
+        os.path.basename(ASAP7_SIDE_SAFE_SC_LEF), os.path.basename(ASAP7_V1_SIDE_SAFE_SC_LEF),
+        os.path.basename(ASAP7_V1_XOR_SIDE_SAFE_SC_LEF))
+
+
 def _asap7_v1_lef(cfg: dict) -> str:
-    """The V1 recipe LEF that matches the cell LEF the design is routed with."""
-    cur = os.path.basename(cfg.get("SC_LEF") or "")
-    return ASAP7_V1_SIDE_SAFE_SC_LEF if cur == os.path.basename(ASAP7_SIDE_SAFE_SC_LEF) else ASAP7_V1_SC_LEF
+    """The V1 recipe LEF that matches the cell LEF the design is routed with: the plain side-safe obsbloat10 LEF on a
+    side-safe (stock-OpenROAD) design -- the asset the promoted recipe was validated with. Never the XOR-patched
+    variant: that edit belongs to the A/B-gated `asap7_m1_xor_pinwin` candidate alone."""
+    if _asap7_side_safe(cfg):
+        return ASAP7_V1_SIDE_SAFE_SC_LEF
+    return ASAP7_V1_SC_LEF
 _ASAP7_UM_RULE = re.compile(r"^M[5-7]\.", re.I)
 
 
@@ -595,7 +619,7 @@ def _asap7_families(cats: dict) -> set:
     for k in cats or {}:
         u = k.upper()
         fam.add("UM" if _ASAP7_UM_RULE.match(u) else "GATE" if u.startswith("GATE.") else
-                "V1" if u.startswith("V1.") else "OTHER")
+                "V1" if u.startswith("V1.") else "M1EOL" if u == "M1.S.2" else "OTHER")
     return fam
 
 
@@ -612,7 +636,10 @@ def _asap7_drc_strategies(cats: dict, cfg: dict, exclude: set) -> list:
         pad = 0
     um_on = cfg.get("TECH_LEF") == ASAP7_UM_TECH_LEF
     out = []
-    if "GATE" in fam and pad < 1:
+    # GATE padding and gap_close are alternative treatments. An inherited hook
+    # must not silently be combined with new padding, even on a later attempt.
+    gap_on = os.path.basename(cfg.get("POST_GLOBAL_ROUTE_TCL") or "") == "gap_close.tcl"
+    if "GATE" in fam and pad < 1 and not gap_on:
         out.append({"id": "asap7_gate_pad1_um",
                     "rationale": ("GATE.* present: a lone 1-site FILLERxp5 between cells trips GATE.S.3; one site of "
                                   "detail-placement padding (honoured by DPL, CTS and GRT legalisation) removes the "
@@ -636,7 +663,34 @@ def _asap7_drc_strategies(cats: dict, cfg: dict, exclude: set) -> list:
                                   "V1 OBS grown 10 nm (recorded: 97/107 clean). Router input only."),
                     "config_edits": {"SC_LEF": _asap7_v1_lef(cfg)},
                     "rerun_from": _ASAP7_LEF_RERUN, "recheck": "drc", "auto_apply": True, "platform": "asap7"})
-    if "GATE" in fam and pad == 1:
+    # Offered independently of the V1 recipe (no de-duplication against it): the two are ALTERNATIVE cell LEFs, and
+    # excluding or demoting one must never hide the other. An inherited XOR LEF already carries it (not re-offered).
+    if ("M1EOL" in fam and _asap7_side_safe(cfg) and os.path.isfile(ASAP7_V1_XOR_SIDE_SAFE_SC_LEF)
+            and cfg.get("SC_LEF") != ASAP7_V1_XOR_SIDE_SAFE_SC_LEF):
+        out.append({"id": "asap7_m1_xor_pinwin",
+                    "rationale": ("M1.S.2 present on a side-safe (stock OpenROAD) layout: the router lands a VIA12 on "
+                                  "the end of XOR2x1 (FS) pin A's bar, 45 nm from the VSS rail, and its M1 pad violates "
+                                  "end-of-line spacing. The cell LEF moves that bar end (y < 0.072) to OBS, on top of "
+                                  "the V1/M2 OBS completion. Evidence for THIS file is the combined stack only (with "
+                                  "um_skip + gap_close: 58 designs, DRC+LVS clean 0 -> 51); the standalone 6/6 M1.S.2 "
+                                  "arm used an XOR-only LEF that is not shipped. Router input only; GDS unchanged."),
+                    "config_edits": {"SC_LEF": ASAP7_V1_XOR_SIDE_SAFE_SC_LEF},
+                    "rerun_from": _ASAP7_LEF_RERUN, "recheck": "drc", "auto_apply": True,
+                    "requires_ab_promotion": True, "platform": "asap7"})
+    if ("GATE" in fam and pad == 0 and _asap7_side_safe(cfg) and not cfg.get("POST_GLOBAL_ROUTE_TCL")
+            and os.path.isfile(ASAP7_GAP_CLOSE_HOOK)):
+        out.append({"id": "asap7_gate_gap_close",
+                    "rationale": ("GATE.* present: a lone FILLERxp5 (the only odd-width ASAP7 fill cell) in an odd gap "
+                                  "trips GATE.S.3. After the last legalisation, gap_close.tcl shifts one abutting chain "
+                                  "by one site per odd gap (DPL blocked-layer rule respected, check_placement enforced) "
+                                  "and reroutes incrementally; the upper-metal router LEF rides along because the "
+                                  "moved cells otherwise raise M5/M6 spacing (dev: GATE.S.3 43 -> 20, 14/20 clean)."),
+                    "config_edits": {"POST_GLOBAL_ROUTE_TCL": ASAP7_GAP_CLOSE_HOOK, "R2G_GAP_MODE": "even",
+                                     "TECH_LEF": ASAP7_UM_TECH_LEF},
+                    "override_keys": ["TECH_LEF"],
+                    "rerun_from": _ASAP7_LEF_RERUN, "recheck": "drc", "auto_apply": True,
+                    "requires_ab_promotion": True, "platform": "asap7"})
+    if "GATE" in fam and pad == 1 and not gap_on:
         out.append({"id": "asap7_gate_pad2",
                     "rationale": "GATE.* remains after one site of padding: two sites (recorded: 12/64 clean).",
                     "config_edits": {"CELL_PAD_IN_SITES_DETAIL_PLACEMENT": "2"},
@@ -658,13 +712,23 @@ def _drc_plan(drc: dict, cfg: dict, exclude: set) -> dict:
         plan["residual_reason"] = f"drc_{status}_tooling_out_of_v1_scope"
         return plan
     if status in ("fail", "failed") and (cfg.get("PLATFORM") or "").lower() == "asap7":
-        plan["strategies"] = _asap7_drc_strategies(cats, cfg, exclude)
+        strategies = _asap7_drc_strategies(cats, cfg, exclude)
+        # VT swap uses a matched RVT/LVT LEF pair. Replacing only the RVT LEF
+        # after timing repair invalidates that pair. Other router edits remain usable.
+        if "LVT" in (cfg.get("ASAP7_USE_VT") or "").upper():
+            blocked = [s["id"] for s in strategies if "SC_LEF" in s["config_edits"]]
+            if blocked:
+                plan["blocked_recipes"] = {rid: "requires a matching LVT cell LEF" for rid in blocked}
+                strategies = [s for s in strategies if s["id"] not in blocked]
+        plan["strategies"] = strategies
         plan["asap7_families"] = sorted(_asap7_families(cats))
         if not plan["strategies"]:
             plan["status"] = "residual"
-            plan["residual_reason"] = ("asap7: no eligible recipe left for rule families %s (applied recipes are not "
-                                       "re-offered; candidates still under validation are not offered)"
-                                       % ", ".join(plan["asap7_families"]))
+            families = ", ".join(plan["asap7_families"])
+            plan["residual_reason"] = f"asap7: no eligible recipe left for rule families {families}"
+            if plan.get("blocked_recipes"):
+                reasons = ", ".join(f"{rid} {why}" for rid, why in plan["blocked_recipes"].items())
+                plan["residual_reason"] += f" ({reasons})"
         return plan
     if status in ("fail", "failed"):
         if _all_antenna(cats):
@@ -791,6 +855,40 @@ def _feedthrough_recipe() -> dict:
             "requires_ab_promotion": True}
 
 
+KEEP_PORT_BUFS_HOOK = (Path(__file__).resolve().parents[1] / "flow" / "orfs_hooks" / "keep_port_bufs.tcl")
+_CAL_PORTS = re.compile(r"^\s*Ports:\s+(\d+)\s+(\d+)", re.M)
+
+
+def _calibre_merged_output_ports_strategy(lvs: dict, cfg: dict) -> dict | None:
+    """Calibre LVS INCORRECT with FEWER layout ports than source ports (2026-12-16, dev C03877: 379 vs 418, every device
+    matched). Synthesis drove two OUTPUT ports from two buffers on one input net; global_place.tcl's timing-driven
+    remove_buffers dropped them, buffer_ports then gave both ports one buffer, and 6_final.v writes `assign a = b`. Two
+    port labels on one driven net -> Calibre counts one port. keep_port_bufs.tcl (PRE_GLOBAL_PLACE_TCL) marks those
+    buffers doNotTouch so each output keeps its own driver (C03877 -> CORRECT, 418 = 418; 10 no-regression designs with
+    input->output feedthroughs unchanged). NOT this case: layout ports > source (unused inputs, or ports whose names
+    differ only in case -- Calibre compares case-insensitively; no flow recipe can fix that)."""
+    if lvs.get("tool") != "calibre" or lvs.get("mismatch_class") != "calibre_lvs_incorrect":
+        return None
+    if cfg.get("PRE_GLOBAL_PLACE_TCL") or not KEEP_PORT_BUFS_HOOK.exists():
+        return None
+    rpt = (lvs.get("log_info") or {}).get("report_file") or lvs.get("report_file")
+    try:
+        text = Path(rpt).read_text(encoding="utf-8", errors="ignore") if rpt else ""
+    except OSError:
+        return None
+    m = _CAL_PORTS.search(text)
+    if "Different numbers of ports" not in text or not m or int(m.group(1)) >= int(m.group(2)):
+        return None
+    return {"id": "lvs_keep_port_buffers",
+            "rationale": (f"Calibre LVS INCORRECT with {m.group(1)} layout vs {m.group(2)} source ports: output ports "
+                          "merged onto one driven net after remove_buffers. keep_port_bufs.tcl keeps the synthesis "
+                          "buffers that give each such output its own driver."),
+            "config_edits": {"PRE_GLOBAL_PLACE_TCL": str(KEEP_PORT_BUFS_HOOK)},
+            "rerun_from": "place", "recheck": "lvs", "auto_apply": True,
+            "requires_ab_promotion": True,
+            "lvs_evidence": {"layout_ports": int(m.group(1)), "source_ports": int(m.group(2)), "report": rpt}}
+
+
 def _lvs_plan(lvs: dict, cfg: dict, exclude: set) -> dict:
     status = lvs.get("status", "unknown")
     plan = {"check": "lvs", "status": status, "violation_count": lvs.get("mismatch_count"),
@@ -817,6 +915,11 @@ def _lvs_plan(lvs: dict, cfg: dict, exclude: set) -> dict:
             plan["strategies"].append(s)
         return plan
     if status in ("mismatch", "fail", "failed"):
+        merged = _calibre_merged_output_ports_strategy(lvs, cfg)
+        if merged is not None:
+            if merged["id"] not in exclude:
+                plan["strategies"].append(merged)
+            return plan
         feedthrough = _port_feedthrough_strategy(lvs, cfg)
         if feedthrough is not None:
             if feedthrough["id"] not in exclude:

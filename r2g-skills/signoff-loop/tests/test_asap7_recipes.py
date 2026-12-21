@@ -85,11 +85,13 @@ def test_v1_recipe_keeps_the_pin_access_route_of_the_design():
     edge-window one would trade V1.S.1 for V0.M1.AUX.3 / M1.S.6 there."""
     got, plan = ids(drc("V1.S.1"), SC_LEF=D.ASAP7_SIDE_SAFE_SC_LEF)
     assert got == ["asap7_v1_obs_bloat"]
+    # The promoted V1 recipe keeps the side-safe obsbloat10 LEF it was validated with; the XOR2x1 (M1.S.2) variant is
+    # offered only by the A/B-gated asap7_m1_xor_pinwin candidate (2026-12-20; test_asap7_recipe_interactions).
     assert plan["strategies"][0]["config_edits"] == {"SC_LEF": D.ASAP7_V1_SIDE_SAFE_SC_LEF}
     for other in ({}, {"SC_LEF": str(D.ASAP7_ASSETS / "asap7sc7p5t_R_edge_pin_window.lef")}):
         _, plan = ids(drc("V1.S.1"), **other)
         assert plan["strategies"][0]["config_edits"] == {"SC_LEF": D.ASAP7_V1_SC_LEF}
-    for done in (D.ASAP7_V1_SC_LEF, D.ASAP7_V1_SIDE_SAFE_SC_LEF):          # never offered twice
+    for done in (D.ASAP7_V1_SC_LEF, D.ASAP7_V1_SIDE_SAFE_SC_LEF, D.ASAP7_V1_XOR_SIDE_SAFE_SC_LEF):  # never twice
         assert ids(drc("V1.S.1"), SC_LEF=done)[0] == []
     assert Path(D.ASAP7_SIDE_SAFE_SC_LEF).is_file() and Path(D.ASAP7_V1_SIDE_SAFE_SC_LEF).is_file()
 

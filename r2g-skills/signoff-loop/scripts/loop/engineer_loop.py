@@ -304,6 +304,10 @@ _KNOWN_APPLY_STRATEGIES = frozenset({
     "antenna_diode_repair", "antenna_diode_iters", "antenna_density_relief",
     "density_relief", "pin_side_rebalance", "pin_pdn_clearance", "route_relief", "lvs_resolve_unknown", "lvs_macro_cdl",
     "beol_only_drc", "rerun_from_stage", "pdn_die_floor", "lvs_port_feedthrough_buffer",
+    # A/B-gated diagnose_signoff_fix candidates (2026-12-16 ASAP7 wave 2). They carry requires_ab_promotion, so they
+    # can never run live before a trial and hence never leave fix_events evidence on their own: without registration
+    # a cold-start enqueue parked all three (2026-12-20 cross-review). DRC/LVS arms -> the 'both' signoff fixer.
+    "asap7_m1_xor_pinwin", "asap7_gate_gap_close", "lvs_keep_port_buffers",
 }) | _PLACE_STRATEGIES | _TIMING_STRATEGIES | _SYNTH_STRATEGIES
 
 

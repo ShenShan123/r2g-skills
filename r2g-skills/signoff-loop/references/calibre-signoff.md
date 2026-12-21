@@ -178,9 +178,13 @@ not used and not qualified.
 ### The fix loop
 
 `fix_signoff.sh` re-checks through the same two scripts, so every repair is graded by Calibre.
-`diagnose_signoff_fix.py` offers the four ASAP7 recipes from the rule families in the **current**
+`diagnose_signoff_fix.py` offers the ASAP7 recipes from the rule families in the **current**
 Calibre result (`assets/platforms/asap7/README.md`). `asap7_v1_obs_bloat` picks the recipe LEF that
-matches the pin-access route.
+matches the pin-access route (side-safe route: the plain side-safe obsbloat10 LEF, never the XOR-patched one).
+Added 2026-12-16 as A/B-gated candidates: `asap7_m1_xor_pinwin` (M1.S.2), `asap7_gate_gap_close`
+(GATE.S.3, with um_skip, padding 0), and on the LVS side `lvs_keep_port_buffers` (Calibre INCORRECT with fewer
+layout than source ports: output ports merged after `remove_buffers`). A port-count mismatch with MORE layout
+ports -- e.g. `CLK`/`clk`, which Calibre compares case-insensitively -- has no flow recipe.
 
 ### Datasets
 
