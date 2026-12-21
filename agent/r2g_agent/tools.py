@@ -38,6 +38,7 @@ RT = Runtime()
 CURRENT_SESSION = ContextVar('r2g_session', default=None)
 CURRENT_STOP = ContextVar('r2g_stop', default=None)       # the turn's should_stop(), for tools that wait
 CURRENT_ADAPTER = ContextVar('r2g_adapter', default=None)  # the turn's model, for tools that run sub-agents
+DIAG_CACHE = ContextVar('r2g_diagnosis_cache', default=None)  # local to one user turn
 CURRENT_USAGE = ContextVar('r2g_usage', default=None)      # callback(payload): record a sub-agent model call
 REGISTRY: dict[str, dict] = {}
 
@@ -400,47 +401,104 @@ def wait_for_job(job_id: str, timeout_s: int = 120) -> dict:
     return out
 
 
-@tool("Explain many failed designs at once: each failed design is diagnosed by its own sub-agent (read-only "
-      "tools, its own context), and you receive one short verdict per design (stage, error code, cause, a "
-      "verbatim evidence line, next step) grouped by cause. Use it when a job has several failures, instead "
-      "of calling design_detail/read_log design by design. `grounded: false` means the sub-agent's evidence "
-      "line was not found in what it read: treat that verdict as unconfirmed.",
+@tool("Triage failed designs in batches. auto uses confirmed final check records first, then read-only "
+      "sub-agents for ambiguous failures. records uses no model. deep investigates specific designs via logs. "
+      "Record verdicts identify failed checks only. Treat ungrounded conclusions as unconfirmed.",
       _obj({"job_id": {"type": "string"},
             "designs": {"type": "array", "items": {"type": "string"},
                         "description": "failed designs to explain; default: every failed design of the job"},
+            "mode": {"type": "string", "enum": ["auto", "records", "deep"]},
+            "max_model_calls": {"type": "integer", "minimum": 0, "maximum": 200,
+                                "description": "Shared cap across this batch, including retries. Zero for local evidence only."},
+            "workers": {"type": "integer", "minimum": 1, "maximum": 4,
+                        "description": "Concurrent diagnosis calls, default 2."},
             "max_designs": {"type": "integer", "description": "default 12, max 40"}}, ["job_id"]))
-def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int = 12) -> dict:
+def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int = 12, mode: str = "auto",
+                      max_model_calls: int | None = None, workers: int = 2) -> dict:
     from . import subagents
-    adapter = CURRENT_ADAPTER.get()
-    if adapter is None:
-        return {"error": "diagnose_failures needs the chat's model (not available from this client); "
-                         "use design_detail / read_log per design"}
+    if max_model_calls is not None and (type(max_model_calls) is not int or not 0 <= max_model_calls <= 200):
+        return {"error": "max_model_calls must be an integer between 0 and 200"}
+    if type(workers) is not int or not 1 <= workers <= subagents.WORKERS:
+        return {"error": "workers must be an integer between 1 and 4"}
+    if mode not in ("auto", "records", "deep"):
+        return {"error": "expected auto, records or deep"}
     j = RT.store.job(job_id)
     if not j:
         return {"error": "no such job"}
-    failed = [d["name"] for d in j["designs"] if d["status"] == "failed"]
-    want = [d for d in (designs or failed) if d in failed]
+    failed = {d["name"]: d for d in j["designs"]
+              if d["status"] == "failed" and not (d.get("detail") or {}).get("filtered")}
+    want = list(dict.fromkeys(d for d in (failed if designs is None else designs) if d in failed))
     try:
         cap = max(1, min(int(max_designs), 40))
     except (TypeError, ValueError):
         cap = 12
-    todo = want[:cap]
-    # per-design by default: grouping with checked carry-over cost less but answered 49/58 vs 54/58
-    # (experiments/diagnosis_subagents_20261204); R2G_DIAG_GROUPED=1 opts into it for very large batches
-    run = subagents.diagnose_grouped if os.environ.get("R2G_DIAG_GROUPED", "0") == "1" else subagents.diagnose_many
-    verdicts = run(subagents.lighter(adapter), sys.modules[__name__], job_id, todo, should_stop=CURRENT_STOP.get())
+    found, pending = {}, []
+    stop = CURRENT_STOP.get()
+    observations = subagents.Observations(sys.modules[__name__])
+    cache = DIAG_CACHE.get() if mode == "auto" else None
+    # For an explicit shortlist, keep the requested design order. For large batches,
+    # avoid spending the whole review window on the first recurring failure.
+    order = subagents.diverse_order(want, failed) if designs is None and len(want) > cap else want
+    for d in order[:cap]:
+        if stop and stop():
+            break
+        row = failed[d]
+        v = subagents.from_record(row) if mode != "deep" else None
+        if not v and mode == "auto" and row.get("stage") in ("flow", "synth", "graph", "repair"):
+            log = observations.call("read_log", dict(job_id=job_id, design=d, stage=row["stage"], lines=80))
+            v = subagents.from_log(row, log.get("log_tail"))
+        if not v and cache:
+            cached = cache.get(observations.cache_key(job_id, d))
+            if cached:
+                v = dict(cached, source="turn_cache", model_calls=0)
+        if v:
+            found[d] = v
+        else:
+            pending.append(d)
+    adapter = CURRENT_ADAPTER.get()
+    pending = subagents.diverse_order(pending, failed)
+    limit = subagents.MAX_STEPS * len(pending)
+    if mode == "records":
+        limit = 0
+    elif max_model_calls is not None:
+        limit = min(limit, max_model_calls)
+    elif mode == "auto" and len(pending) > 1:
+        limit = min(limit, 3 * len(pending))
+    if pending and limit:
+        if adapter is None and not found:
+            return {"error": "diagnose_failures needs the chat's model for unresolved designs; "
+                             "use mode=records or design_detail / read_log"}
+        if adapter is not None:
+            grouped = mode != "deep" and os.environ.get("R2G_DIAG_GROUPED") == "1"
+            run = subagents.diagnose_grouped if grouped else subagents.diagnose_many
+            options = {"workers": workers, "max_model_calls": limit} if len(pending) > 1 or max_model_calls is not None else {}
+            for v in run(subagents.lighter(adapter), observations, job_id, pending, should_stop=stop, **options):
+                if v.pop("_reusable", False) and cache is not None:
+                    cache[observations.cache_key(job_id, v["design"])] = {
+                        k: value for k, value in v.items() if k not in ("usage", "seconds", "model_calls")}
+                found[v["design"]] = dict(v, source="model")
+    attempts = [found[d] for d in want if d in found]
+    verdicts = [v for v in attempts if not v.get("deferred") and not v.get("error")]
+    completed = {v["design"] for v in verdicts}
+    spent = sum(v.get("model_calls", 0) for v in attempts)
     sink = CURRENT_USAGE.get()
-    for v in verdicts:
+    for v in attempts:
         for u in v.pop("usage", []):
             if sink is not None:
                 sink({**u, "subagent": "diagnose_failures", "design": v["design"]})
     return {"job_id": job_id, "failed": len(failed), "diagnosed": len(verdicts),
-            "not_diagnosed": [d for d in want if d not in todo],
+            "not_diagnosed": [d for d in want if d not in completed],
+            "incomplete": {v["design"]: v["error"] for v in attempts if v.get("error")},
+            "unconfirmed": [v["design"] for v in verdicts if not v.get("grounded")],
+            "subagent_model_calls": spent,
+            "dispatch": {"local": sum(v["source"] in ("record", "log") for v in verdicts),
+                         "reused": sum(v["source"] == "turn_cache" for v in verdicts),
+                         "pending_initially": len(pending), "model_call_limit": limit,
+                         "workers": min(workers, len(pending), limit),
+                         "budget_exhausted": bool(spent == limit and any(d not in completed for d in pending))},
             "groups": subagents.group(verdicts),
-            "verdicts": [{k: v.get(k) for k in ("design", "stage", "error_code", "cause", "evidence", "class",
-                                                 "next_step", "confidence", "grounded", "carried_from", "error")}
-                         for v in verdicts],
-            "subagent_model_calls": sum(v.get("model_calls", 0) for v in verdicts)}
+            "verdicts": [{k: val for k, val in v.items() if k not in ("model_calls", "seconds") and val is not None}
+                         for v in verdicts]}
 
 
 def _batch_summary(j: dict) -> dict:
@@ -480,9 +538,8 @@ def design_detail(job_id: str, design: str) -> dict:
     d = RT.store.design(job_id, design)
     if not d:
         return {"error": "no such design in job"}
-    evs = [e for e in RT.store.events(job_id, limit=2000) if e["design"] == design][-15:]
     return {"design": design, "status": d["status"], "stage": d["stage"], "detail": d["detail"],
-            "events": [{"stage": e["stage"], "kind": e["kind"], "message": e["message"]} for e in evs]}
+            "events": RT.store.design_events(job_id, design)}
 
 
 @tool("Read the tail of a stage log of one design (stages: synth, flow, signoff, repair, graph, verify).",
@@ -495,8 +552,17 @@ def read_log(job_id: str, design: str, stage: str, lines: int = 60) -> dict:
     p = Path(d["project"]) / "agent_logs" / ("%s.log" % re.sub(r"[^a-z]", "", stage))
     if not p.is_file():
         return {"error": "no log for stage %s" % stage}
-    tail = p.read_text(errors="replace").splitlines()[-max(5, min(lines, 300)):]
-    return {"stage": stage, "log_tail": "\n".join(tail)}
+    # Flow logs can be hundreds of MB. Bound reads even for one unterminated line.
+    with p.open("rb") as f:
+        start = max(0, f.seek(0, os.SEEK_END) - 65536)
+        f.seek(start)
+        lines_in_window = f.read(65536).decode(errors="replace").splitlines()
+    count = max(5, min(lines, 300))
+    tail = "\n".join(lines_in_window[-count:])
+    result = {"stage": stage, "log_tail": tail[-10000:]}
+    if (start and len(lines_in_window) <= count) or len(tail) > 10000:
+        result["truncated"] = True
+    return result
 
 
 @tool("Ask the sign-off repair engine which fixes it would try for a design's DRC, LVS or routing "

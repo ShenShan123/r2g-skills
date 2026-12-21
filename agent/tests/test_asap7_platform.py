@@ -34,7 +34,9 @@ def fresh_probe(monkeypatch):
 
 def _exe(path: Path) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\nexit 0\n")
+    # The live probe now validates the version banner as well as exit status.
+    version = 'if [ "$1" = "-version" ]; then echo "Calibre vTEST"; fi\n' if path.name == "calibre" else ""
+    path.write_text("#!/bin/sh\n" + version + "exit 0\n")
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return str(path)
 

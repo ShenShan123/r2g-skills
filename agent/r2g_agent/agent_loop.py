@@ -123,10 +123,7 @@ class SessionStore:
 
 
 def _clip(obj) -> str:
-    s = json.dumps(obj, ensure_ascii=False, default=str)
-    if len(s) > MAX_TOOL_RESULT_CHARS:
-        s = s[:MAX_TOOL_RESULT_CHARS] + "...(truncated)"
-    return s
+    return context.tool_body(obj, MAX_TOOL_RESULT_CHARS)
 
 
 def run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_stop=lambda: False):
@@ -150,6 +147,7 @@ def _run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_
     messages = sessions.load(sid)
     messages.append({"role": "user", "content": user_text})
     title = user_text[:40]
+    diagnosis_cache = {}
 
     def stopped(text: str = "", thinking: str = ""):
         messages.append({"role": "assistant", "content": (text + "\n\n" if text else "") + STOPPED_NOTE,
@@ -226,16 +224,17 @@ def _run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_
             token = tools.CURRENT_SESSION.set(sid)
             stop_token = tools.CURRENT_STOP.set(should_stop)
             ad_token = tools.CURRENT_ADAPTER.set(adapter)
+            diag_token = tools.DIAG_CACHE.set(diagnosis_cache)
 
             def _sub_usage(payload, _step=step):
                 # a sub-agent's model call goes into this session's cost ledger like any other
-                sessions.record_usage(sid, uuid.uuid4().hex, {**payload, "step": _step + 1,
-                                                              "usage_reported": True, "stream_complete": True})
+                sessions.record_usage(sid, uuid.uuid4().hex, {**payload, "step": _step + 1})
             us_token = tools.CURRENT_USAGE.set(_sub_usage)
             try:
                 result = tools.call(c["name"], c["arguments"])
             finally:
                 tools.CURRENT_USAGE.reset(us_token)
+                tools.DIAG_CACHE.reset(diag_token)
                 tools.CURRENT_ADAPTER.reset(ad_token)
                 tools.CURRENT_STOP.reset(stop_token)
                 tools.CURRENT_SESSION.reset(token)

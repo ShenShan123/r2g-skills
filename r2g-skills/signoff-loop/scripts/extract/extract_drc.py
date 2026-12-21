@@ -18,6 +18,9 @@ import symptom as _symptom
 
 # Atomic report writes: a kill -9/OOM mid-write must never leave a torn
 # reports/*.json for ingest to misread (2026-07-04 robustness audit M1).
+# Python -P / -I omits the script directory. Resolve our bundled writer
+# relative to this file, independent of the project's working directory.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import report_io
 
 

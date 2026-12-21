@@ -135,3 +135,33 @@ def test_loop_sends_the_view_and_stores_the_whole(fake_adapter, monkeypatch):
     stored = ss.load(sid)
     assert sum(1 for m in stored if m.get("_compacted")) == 6          # the decision is persisted
     assert all("LLLL" in m["content"] for m in stored if m["role"] == "tool")
+
+
+def test_unseen_log_survives_repeated_calls_at_default_limits(monkeypatch):
+    for key in ("R2G_CONTEXT_MAX_CHARS", "R2G_CONTEXT_COMPACT_CHARS"):
+        monkeypatch.delenv(key, raising=False)
+    msgs = [{"role": "user", "content": "y" * 125000}]
+    body = json.dumps({"stage": "flow", "log_tail": "x" * 9000 + "\n[ERROR PDN-0185] boom"})
+    for i in range(3):
+        msgs += [{"role": "assistant", "tool_calls": [{"id": str(i), "name": "read_log"}]},
+                 {"role": "tool", "tool_call_id": str(i), "name": "read_log", "content": body}]
+        context.plan(msgs)
+        sent = context.view(msgs)
+        assert sent[-1]["content"] == body and _paired(sent)
+        assert not context.plan(msgs)
+        if i:
+            assert sent[-3]["content"].startswith(context.STUB_NOTE)
+
+
+def test_unseen_parallel_results_survive_both_tiers_until_consumed(monkeypatch):
+    monkeypatch.setenv("R2G_CONTEXT_COMPACT_CHARS", "3000")
+    monkeypatch.setenv("R2G_CONTEXT_MAX_CHARS", "6000")
+    msgs = _turn(0, 5000) + _turn(1, 9000, n_tools=3)[:-1]
+    before = [m["content"] for m in msgs[-3:]]
+    assert context.plan(msgs)
+    sent = context.view(msgs)
+    assert _paired(sent) and [m["content"] for m in sent[-3:]] == before
+    assert not context.plan(msgs)
+    msgs.append({"role": "assistant", "content": "answer"})
+    assert context.plan(msgs) and context.view_size(msgs) <= 6000
+    assert [m["content"] for m in msgs[-4:-1]] == before

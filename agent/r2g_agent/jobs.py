@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS events (
   stage TEXT, kind TEXT, message TEXT, data TEXT
 );
 CREATE INDEX IF NOT EXISTS ev_job ON events (job_id, id);
+CREATE INDEX IF NOT EXISTS ev_design ON events (job_id, design, id);
 CREATE TABLE IF NOT EXISTS job_cancellations (
   job_id TEXT PRIMARY KEY, requested REAL NOT NULL
 );
@@ -336,6 +337,13 @@ class JobStore:
             c.execute("INSERT INTO events (job_id, design, ts, stage, kind, message, data) VALUES (?,?,?,?,?,?,?)",
                       (jid, design, time.time(), stage, kind, message, json.dumps(data or {})))
             c.execute("UPDATE jobs SET updated=? WHERE id=?", (time.time(), jid))
+
+    def design_events(self, jid: str, design: str, limit: int = 15) -> list[dict]:
+        """Newest events for one design, returned in chronological order."""
+        with self._conn() as c:
+            rows = c.execute("SELECT stage,kind,message FROM events WHERE job_id=? AND design=? "
+                             "ORDER BY id DESC LIMIT ?", (jid, design, limit)).fetchall()
+        return [dict(row) for row in reversed(rows)]
 
     def events(self, jid: str, after: int = 0, limit: int = 500, tail: int = 0) -> list[dict]:
         """Events after id `after`; with `tail`, only the last `tail` of them (a

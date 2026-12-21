@@ -6,7 +6,8 @@ model call the loop asks for a *wire view* of it, built in two tiers:
 1. **Old tool results become stubs.** Tool results dominate a long conversation (up to
    MAX_TOOL_RESULT_CHARS each, re-sent on every call). Once the full-length results pass
    `compact_at`, all but the newest few (`KEEP_RECENT`, `KEEP_SHARE`) are sent as a one-line stub (tool, arguments,
-   the result's short scalar fields). The model can call the tool again when it needs the detail.
+   the result's short scalar fields). The latest batch of tool replies stays whole until the model has
+   had a chance to read it, even if the view exceeds the soft limit.
 2. **Oldest turns are omitted.** If the view is still over `max_chars`, whole turns are left out
    from the oldest end, down to `OMIT_TO` of the limit, and the first turn that is sent starts with
    a digest of what was left out: the earlier requests and every job id they produced, so "the job
@@ -60,6 +61,64 @@ def _size(m: dict) -> int:
     return n
 
 
+def failure_fields(detail: dict) -> dict:
+    """Keep evidence near the end of a large design record accessible to the model."""
+    out = {k: detail[k] for k in ("failed_stage", "reason") if detail.get(k)}
+    for key, fields in (("signoff", ("drc", "drc_violations", "lvs", "lvs_mismatches")),
+                        ("verify", ("passed", "total", "failed_checks"))):
+        row = detail.get(key)
+        if isinstance(row, dict):
+            out[key] = {k: row[k] for k in fields if k in row}
+    attempts = detail.get("repair")
+    if isinstance(attempts, list) and attempts and isinstance(attempts[-1], dict):
+        out["last_repair"] = {k: attempts[-1][k] for k in ("strategy", "before", "after", "verdict")
+                              if k in attempts[-1]}
+    return out
+
+
+def tool_body(obj, limit: int) -> str:
+    """Clip oversized results without cutting off the error at the end of a stage log."""
+    def encode(value):
+        return json.dumps(value, ensure_ascii=False, default=str)
+
+    body = encode(obj)
+    if len(body) <= limit:
+        return body
+    if isinstance(obj, dict) and "verdicts" in obj and "groups" in obj:
+        # Never cut the list of failures halfway through a JSON object. Preserve
+        # the names needing follow-up even if the examples do not fit.
+        summary = {k: v for k, v in obj.items() if k not in ("groups", "verdicts")}
+        summary.update(truncated=True, unconfirmed=[v["design"] for v in obj["verdicts"]
+                                                   if not v.get("grounded")])
+        for fields in (None, ("class", "stage", "error_code", "count", "designs", "grounded"),
+                       ("class", "stage", "error_code", "count", "grounded")):
+            groups = obj["groups"]
+            if fields:
+                groups = [{k: g[k] for k in fields if k in g} for g in groups]
+            body = encode(dict(summary, groups=groups))
+            if len(body) <= limit:
+                return body
+    if isinstance(obj, dict) and isinstance(obj.get("log_tail"), str):
+        tail = obj["log_tail"]
+        # JSON escaping can make the same text much longer on the wire.
+        n = min(len(tail), limit)
+        while n > 0:
+            body = encode({"stage": obj.get("stage"), "truncated": True, "log_tail": tail[-n:]})
+            if len(body) <= limit:
+                return body
+            n = min(n - 1, n * (limit - 64) // len(body))
+    if isinstance(obj, dict) and isinstance(obj.get("detail"), dict) and "design" in obj:
+        core = {k: obj[k] for k in ("design", "status", "stage") if k in obj}
+        core.update(truncated=True, detail=failure_fields(obj["detail"]))
+        events = obj.get("events") or []
+        if isinstance(events, list):
+            for n in (5, 1, 0):
+                body = encode(dict(core, events=events[-n:] if n else []))
+                if len(body) <= limit:
+                    return body
+    return body[:limit - 14] + "...(truncated)"
+
+
 def stub(m: dict, call: dict | None) -> str:
     """One line standing in for a tool result: which call it was and its short scalar fields."""
     args = json.dumps((call or {}).get("arguments") or {}, ensure_ascii=False)[:160]
@@ -70,6 +129,10 @@ def stub(m: dict, call: dict | None) -> str:
         obj = None
     if isinstance(obj, dict):
         keep = {}
+        if isinstance(obj.get("detail"), dict):
+            keep.update(failure_fields(obj["detail"]))
+            if isinstance(keep.get("reason"), str):
+                keep["reason"] = keep["reason"][:STUB_FIELD_CHARS]
         for k, v in obj.items():
             if isinstance(v, (str, int, float, bool)) or v is None:
                 keep[k] = v if not isinstance(v, str) or len(v) <= STUB_FIELD_CHARS else v[:STUB_FIELD_CHARS] + "..."
@@ -78,7 +141,8 @@ def stub(m: dict, call: dict | None) -> str:
         head = json.dumps(keep, ensure_ascii=False)
     else:
         head = body[:240].replace("\n", " ")
-    return ("%s %s(%s) -> %s" % (STUB_NOTE, m.get("name"), args, head))[:STUB_CHARS + len(STUB_NOTE)]
+    short = ("%s %s(%s) -> %s" % (STUB_NOTE, m.get("name"), args, head))[:STUB_CHARS + len(STUB_NOTE)]
+    return short if len(short) < len(body) else body
 
 
 def _calls(messages: list[dict]) -> dict:
@@ -112,7 +176,24 @@ def plan(messages: list[dict]) -> bool:
     changed = False
     live = [m for m in messages if not m.get("_omitted")]
     full = [m for m in live if m.get("role") == "tool" and not m.get("_compacted")]
-    if len(full) > KEEP_RECENT and sum(len(m.get("content") or "") for m in full) > compact_at:
+    # The loop appends all replies to one assistant message before calling the
+    # model again. Neither tier may stub that trailing, as-yet unseen batch.
+    pending = set()
+    for m in reversed(live):
+        if m.get("role") != "tool":
+            break
+        pending.add(id(m))
+    calls = _calls(live)
+    # A small model can overflow after only two results. Never replace a short result
+    # with a longer stub, or count an incompressible result towards the next trigger.
+    def saving(m):
+        return len(m.get("content") or "") - len(stub(m, calls.get(m.get("tool_call_id"))))
+
+    total = sum(_size(m) for m in full)
+    if len(full) > 1 and total > compact_at:
+        full = [m for m in full if saving(m) > 0]
+        total = sum(_size(m) for m in full)
+    if len(full) > 1 and total > compact_at:
         # keep the newest results whole, but only up to KEEP_SHARE of the threshold: what is kept is
         # the headroom before the next compaction, and a compaction that fires every other call
         # rewrites the cached prefix every other call
@@ -123,9 +204,11 @@ def plan(messages: list[dict]) -> bool:
                 break
             keep += 1
         for m in full[:len(full) - keep]:
-            m["_compacted"] = True
-        changed = True
-    if view_size(messages) > max_chars:
+            if id(m) not in pending:
+                m["_compacted"] = True
+                changed = True
+    size = view_size(messages)
+    if size > max_chars:
         starts = [i for i in _turn_starts(messages) if not messages[i].get("_omitted")]
         # leave out whole turns from the oldest end (a turn = a user message and everything up to
         # the next one, so a tool call is never separated from its result); the newest turn is always sent
@@ -134,8 +217,22 @@ def plan(messages: list[dict]) -> bool:
                 if not m.get("_omitted"):
                     m["_omitted"] = True
                     changed = True
-            if view_size(messages) <= max_chars * OMIT_TO:
+            size = view_size(messages)
+            if size <= max_chars * OMIT_TO:
                 break
+    # If a single turn is still too large, shorten its tools oldest first. User
+    # instructions and call/result pairs stay intact, so this remains a soft limit.
+    if size > max_chars:
+        for m in full:
+            if id(m) in pending or m.get("_omitted") or m.get("_compacted"):
+                continue
+            delta = saving(m)
+            if delta > 0:
+                m["_compacted"] = True
+                changed = True
+                size -= delta
+                if size <= max_chars:
+                    break
     return changed
 
 

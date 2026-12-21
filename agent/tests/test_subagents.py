@@ -66,7 +66,8 @@ def test_tool_groups_verdicts_and_feeds_the_cost_ledger(tmp_path, fake_adapter):
         def __init__(self):
             self.sub = PerDesignModel(); self.n = 0
         def stream(self, messages, specs, system=""):
-            if specs and {s["name"] for s in specs} <= set(subagents.READ_ONLY):
+            # A sub-agent's final call can legitimately have no tools.
+            if system == subagents.SYSTEM:
                 yield from self.sub.stream(messages, specs, system); return
             self.n += 1
             if self.n == 1:
