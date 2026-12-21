@@ -31,7 +31,9 @@ def factors(option, context):
         fit=min(1.,_number(residual.get('gain_ns'))/gap) if gap else 0.
         pressure=sum(residual.get('violations',{}).values())
         risk=pressure/(1+pressure) if pressure else min(1.,_number(residual.get('excess_fraction')))
-        relevance=1.
+        # Soft rank only. A stalled extrapolation is still an agent option.
+        coverage=residual.get('coverage',1.)
+        relevance=(1.+min(1.,_number(coverage)))/2
         kind=residual['goal']
     elif edit.get('R2G_FA_MODE')=='full':
         # A count of mapped half adders cannot establish critical-path benefit.
@@ -88,6 +90,9 @@ def factors(option, context):
     score=fit*relevance*(1.-min(1.,risk))
     # Area evidence travels only with the proposal that keeps this mapping.
     detail={}
+    if residual and 'lever' in residual:
+        detail.update(lever=residual['lever'],coverage=residual.get('coverage'),
+                      observed_response=residual.get('response'),review_only=residual.get('review_only',False))
     if kind=='resize':
         # A residual timing deficit can still yield retained progress. An
         # area violation cannot. Compare support to the uncovered fraction
@@ -116,7 +121,8 @@ def factors(option, context):
                 score/=1+cost
     if option.get('pack'):
         # Exploratory combinations carry extra uncertainty. No efficacy inferred.
-        if 'TNS_END_PERCENT' in edit:score/=1+1/len(edit)
+        if 'TNS_END_PERCENT' in edit and (not residual or residual.get('lever')!='placement'):
+            score/=1+1/len(edit)
         if kind=='other_logic' and not trade and gap:
             # Scale exposure by requested mapping change relative to the measured gap.
             # This is a search heuristic, never evidence of a WNS improvement.

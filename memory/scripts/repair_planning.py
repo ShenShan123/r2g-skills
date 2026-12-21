@@ -91,7 +91,14 @@ def plan(ctx, options, remaining, *, adaptive=False):
         out['spacing'] = conflict
     if residual:
         out['why']='Rejected gain only. Retry from verified recovery with targeted compensation.'
-        out['rejected_trial']=residual
+        # Full actuation receipts and slope estimates stay in the ledger.
+        # A proxy for area recovery must not look like an observed result.
+        out['rejected_trial']={k:v for k,v in residual.items() if k in
+            ('goal','stage','gain_ns','violations','excess_um2','lever','review_only')}
+        if residual.get('lever')=='placement':
+            out['why']='Address earlier placement growth. Later stages may consume the savings.'
+        elif residual.get('review_only'):
+            out['why']='Measured endpoint response looks insufficient. Choose another lever or explicitly override.'
     elif remaining_logic and not path and not conflict and not trade:
         out['why']=f'Residual setup gap {gap:.3f} ns. Re-evaluate logic ({logic:.3f} ns) on the current path.'
     elif trade:

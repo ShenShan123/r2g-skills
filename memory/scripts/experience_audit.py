@@ -149,7 +149,10 @@ class Round:
         self.goal=goal
         for o,_,_ in pool:
             if goal and not allowed(o):
-                self.engineer(o)['filter']='outside_authorized_goal'
+                binding=o.get('_binding',{})
+                review=binding.get('residual',{}).get('review_only')
+                self.engineer(o)['filter']=('weak_area_response_needs_review'
+                    if review and goal=='area_recovery' else 'outside_authorized_goal')
             else:
                 self.engineer(o).setdefault('filter','duplicate_action')
         for o,score,_ in rows:

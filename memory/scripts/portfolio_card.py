@@ -11,7 +11,7 @@ from trial_selection import describe
 
 import portfolio_evidence as evidence
 
-VERSION = 'portfolio-v10'
+VERSION = 'portfolio-v11'
 CROSS_GOAL='setup_then_area'
 ADAPTIVE='setup_then_compensate'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
@@ -45,7 +45,9 @@ def eligible_for_goal(option,goal,parent):
     b=option.get('_binding',{})
     residual=b.get('residual')
     if residual:
-        return bool(goal in ('area_recovery','drv_recovery') and goal==residual.get('goal')
+        # A weak same-input response warrants a fresh agent decision.
+        # Keep the option available outside delegated execution.
+        return bool(not residual.get('review_only') and goal in ('area_recovery','drv_recovery') and goal==residual.get('goal')
                     and parent and parent==b.get('trial_run') and b.get('proof') and b.get('current')
                     and b.get('restoration') and number(residual.get('gain_ns')) and residual['gain_ns']>0)
     if goal=='area_recovery':
@@ -258,6 +260,8 @@ class PortfolioCard(DynamicCard):
             if record:
                 self.event('engineering_scope_check',dict(goal=b.goal,parent=b.parent,
                     available=len(initial_pool),in_scope=len(pool),
+                    needs_agent_review=[o['id'] for o,_,_ in initial_pool
+                        if o.get('_binding',{}).get('residual',{}).get('review_only')],
                     outside_scope=[o['id'] for o,_,_ in initial_pool if not eligible_for_goal(o,b.goal,b.parent)]))
         # A retained step can expose the same edit through both catalogues.
         # Preserve the more specific, already bound offer and count the edit once.

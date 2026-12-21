@@ -541,7 +541,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
-        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10'):
+        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11'):
             from compact_engineer_request import messages as compact_messages
             messages=compact_messages(H.CFG['platform'],observation,transcript,context)
         else:
@@ -624,7 +624,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                         row['declined_identity']=memory.offers[declined]['identity']
                         if offered and offered['tool_id']!=declined:memory.offer=offered
                     del args['decline_tool_id']
-        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10') and hasattr(memory,'log_choices'):
+        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11') and hasattr(memory,'log_choices'):
             memory.log_choices(row,error)
         transcript.append({'role':'assistant','content':content})
         if error:

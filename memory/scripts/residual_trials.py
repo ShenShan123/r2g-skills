@@ -1,4 +1,4 @@
-"""Reconstruct an optional counter-trial from a single owned rejection.
+"""Bind each optional compensation to its own rejected run.
 
 A gain on a discarded layout is never current progress. Only a measured
 recovery with the same physical inputs may reuse its exact edit.
@@ -12,7 +12,8 @@ from pathlib import Path
 from bound_signoff import read_transition
 from effective_actions import active
 from engineering_pack import PACK, number
-from trial_phases import INVALID, joint_binding, measure
+from trial_phases import INVALID, joint_binding, measure, placement_budget
+from area_response import placement_opportunity, response
 from t2a_envelope import effective_config, check_config
 
 
@@ -104,6 +105,7 @@ def diagnose(project,x,manifest):
         return
     route=read('logs/5_1_grt.log')
     change={}
+    area=None
     if goal=='drv_recovery':
         detail=json.loads((reject/'reports/acceptance.json').read_bytes())['checks']['A8_drv_limits']['detail']
         early=json.loads(read('logs/5_1_grt.json'))
@@ -149,21 +151,43 @@ def diagnose(project,x,manifest):
         else:
             old=float(effective['TNS_END_PERCENT']['value'])
             scope=timing_scope(phases,old)
-            if not scope or effective['ENABLE_PLACE_REPAIR_TIMING']['value']=='1':
+            if first not in ('cts','globalroute') or effective['ENABLE_PLACE_REPAIR_TIMING']['value']=='1':
                 return
             for log in (read('logs/4_1_cts.log'),route):
                 line=_single(log,r'^repair_timing .+$')
                 if float(_single(line,r' -repair_tns +(\S+)'))!=old:
                     return
-            change['TNS_END_PERCENT']=str(scope)
+            if scope:
+                change['TNS_END_PERCENT']=str(scope)
+            # A first crossing at CTS does not prove that CTS generated
+            # most of the growth. Recheck upstream resize retention too.
+            budget=placement_budget(phases)
+            opportunity=placement_opportunity(budget,effective['GPL_TIMING_DRIVEN']['value'],
+                                               effective['GPL_KEEP_OVERFLOW']['value'])
+            if opportunity:
+                cmd=_single(read('logs/3_3_place_gp.log'),r'^global_placement .+$').split()
+                if '-timing_driven' not in cmd or '-keep_resize_below_overflow' in cmd:
+                    opportunity=0.
+            if not (change or opportunity):
+                return
+            area=dict(scope=old,placement_coverage=opportunity,budget=budget)
+            # Missing physical identity must not supply a response trend.
+            for file in ('results/1_2_yosys.v','results/3_5_place_dp.odb'):
+                path=run/file
+                if path.is_file() and path.resolve()==path and path.stat().st_size:
+                    with path.open('rb') as stream:
+                        h=sha256()
+                        for chunk in iter(lambda:stream.read(1<<20),b''):
+                            h.update(chunk)
+                        hashes[file]=h.hexdigest()
         end=phases['series']['finish']['area']
         facts=dict(stage=first,excess_um2=round(end-phases['limit'],2),
                    excess_fraction=(end-phases['limit'])/end)
     return dict(goal=goal,changes=change,original=edit,stage=x['rerun_from'],facts=facts,
-                proof=g['hashes'],files=hashes,trial_run=post['run'],pre=original)
+                proof=g['hashes'],files=hashes,trial_run=post['run'],pre=original,area=area)
 
 
-def build(m,x,record):
+def _verified(m,x,record):
     p=Path(m.base.project)
     if not record or diagnose(p,x,m.manifest)!=record:
         return
@@ -175,7 +199,6 @@ def build(m,x,record):
             or live['setup_wns']>=0 or obs['setup_wns']<=live['setup_wns']
             or obs['setup_tns']<=live['setup_tns'] or record['pre']['config_sha256']!=proof['config_sha256']):
         return
-    drv=record['goal']=='drv_recovery'
     joint=joint_binding(p,snap,live,proof,obs,dict(hashes=record['proof']),residual_goal=record['goal'])
     if not joint:
         return
@@ -186,23 +209,64 @@ def build(m,x,record):
     rejected=effective_config((snap/'rejected/constraints/config.mk').read_text())
     if rejected!={**config,**record['original']}:
         return
-    edit={**record['original'],**record['changes']}
+    return live,proof,joint,state,config,rejected
+
+
+def _point(x,record,verified):
+    if not record.get('area'):
+        return
+    _,_,_,state,_,cfg=verified
+    ph=x['trial_phases']
+    return dict(state=state,controls={k:v for k,v in cfg.items() if k!='TNS_END_PERCENT'},
+                step=x['sequence'],scope=record['area']['scope'],run=record['trial_run'],
+                netlist=record['files'].get('results/1_2_yosys.v'),
+                placement=record['files'].get('results/3_5_place_dp.odb'),
+                limit=ph['limit'],excess=ph['series']['finish']['area']-ph['limit'])
+
+
+def _card(m,x,record,verified,changes,trend=None):
+    live,proof,joint,state,config,_=verified
+    obs=x['attempt_observation']
+    p=Path(m.base.project)
+    drv=record['goal']=='drv_recovery'
+    # Every proposal keeps the measured parent, not an approximation.
+    if not changes or any(k in config and config[k]==v for k,v in changes.items()):
+        return
+    edit={**record['original'],**changes}
     if (not set(edit)<=set(m.manifest['allowlist'])
-            or any(config.get(k)==v for k,v in record['changes'].items())
             or not check_config(m.manifest,{**config,**edit},env=m.base.env,project=p)['ok']):
         return
-    data=record['facts']
+    data=dict(record['facts'])
+    placement=bool(record['area'] and 'GPL_KEEP_OVERFLOW' in changes)
     why=(f"Rolled back: setup WNS {live['setup_wns']:.3f} to {obs['setup_wns']:.3f} ns. ")
     if drv:
         why+=f"GRT clean, final DRV {data['violations']}. Retry with route guardbands."
         risk='Extra resizing may cost area or timing. Verify extracted DRV, hold and setup.'
     else:
-        why+=f"Cell area first exceeded at {data['stage']}, final excess {data['excess_um2']} um2. Limit resize scope."
-        risk='Less resizing may lose timing gain. Recheck setup, hold, DRV and all areas.'
+        why+=f"Cell area first exceeded at {data['stage']}, final excess {data['excess_um2']} um2. "
+        if trend:
+            data['response']=trend
+            why+=f"Endpoint scope {trend['prior_pct']:g}% to {trend['trial_pct']:g}% changed cell area by {-trend['saved_um2']:+g} um2. "
+        if placement:
+            budget=record['area']['budget']
+            data.update(lever='placement',coverage=record['area']['placement_coverage'],
+                        gpl_growth_um2=round(budget['gross'],2),
+                        downstream_growth_um2=round(budget['downstream_growth'],2))
+            why+=f"GPL added up to {data['gpl_growth_um2']} um2. Defer resize retention."
+            risk='Later stages can add area back. Verify timing, DRV and all areas.'
+        else:
+            if record['area']:
+                data['lever']='endpoints'
+                if trend:
+                    data.update(coverage=trend['coverage'],review_only=trend['review_only'])
+            why+='Limit resize scope.'
+            risk='Fewer endpoints may not reduce resizing. Verify timing, DRV and all areas.'
     residual=dict(goal=record['goal'],gain_ns=obs['setup_wns']-live['setup_wns'],**data)
     binding=dict(current=proof['config_sha256'],trial_run=obs['run'],proof=record['proof'],
                  state=state,files=record['files'],restoration=joint,residual=residual)
-    return dict(id='compensate_drv' if drv else 'compensate_area',source_ids=['rsz'],
+    name='compensate_drv' if drv else 'compensate_area'
+    return dict(id='defer_placement_resize' if placement else name,
+                source_ids=['gpl','place','rsz'] if placement else ['rsz'],
                 risk=risk,current_match=why,authority='optional_reference',test_only=True,
                 verified_success_on_target=False,pack=PACK['version'],_binding=binding,run_tag=live['run'],
                 proposed_operation=dict(operation='repair',arguments=dict(
@@ -210,10 +274,26 @@ def build(m,x,record):
 
 
 def options(m):
-    for x,record in reversed(getattr(m,'rejections',[])):
+    # Bind both measurements to the current recovered state. This list is
+    # reconstructed again before application, including the comparison.
+    verified=[]
+    for x,record in getattr(m,'rejections',[]):
         try:
-            candidate=build(m,x,record)
-            if candidate:
-                yield candidate
+            state=_verified(m,x,record)
+            if state:
+                verified.append((x,record,state,_point(x,record,state)))
         except INVALID:
             continue
+    points=[point for *_,point in verified if point]
+    for x,record,state,point in reversed(verified):
+        trend=response(point,points) if point else None
+        alternatives=[record['changes']]
+        if point and record['area']['placement_coverage']>0:
+            alternatives.append({'GPL_KEEP_OVERFLOW':'0.0'})
+        for changes in alternatives:
+            try:
+                card=_card(m,x,record,state,changes,trend)
+                if card:
+                    yield card
+            except INVALID:
+                continue
