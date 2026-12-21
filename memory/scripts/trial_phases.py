@@ -161,7 +161,7 @@ def compensation(project,manifest,current,options,trial,*,snapshot=None):
     return _assess(project,manifest,current,options,trial,snapshot=snapshot,structure=False)
 
 
-def joint_binding(project, pre_dir, live, proof, post, post_proof):
+def joint_binding(project, pre_dir, live, proof, post, post_proof, *, residual_goal=None):
     """Independently bind the archived failing state, rejected edit and restoration."""
     from continuity import recovery_id
     from t2a_runtime import _charged_recovery
@@ -183,16 +183,20 @@ def joint_binding(project, pre_dir, live, proof, post, post_proof):
     if matches!=[active/'r2g_action.json']:
         return
     pre,origin=read_transition(project,None,snapshot=pre_dir,verify_drc=True)
+    expected={'A8_drv_limits'} if residual_goal=='drv_recovery' else set()
+    if residual_goal is not None and (residual_goal not in ('drv_recovery','area_recovery')
+            or pre.get('failed_checks')!=['A6_setup']):
+        return
     if (pre.get('status')!='MEASURED_SIGNOFF' or pre['run']==post['run']
             or pre!={**live,'run':pre['run']} or origin['config_sha256']!=proof['config_sha256']
             or len({x['hashes']['drc_deck'] for x in (origin,proof,post_proof)})!=1
             or post['setup_violations']>pre['setup_violations']
             or post['hold_check']!='pass' or live['hold_check']!='pass'
-            or set(post['failed_checks'])-set(pre['failed_checks'])):
+            or (set(post['failed_checks'])-set(pre['failed_checks']))!=expected):
         return
     prior=pre.get('drc_counts') or {}
     counts=post.get('drc_counts') or {}
-    if not prior or any(n>prior.get(k,0) for k,n in counts.items()):
+    if (not prior and residual_goal is None) or any(n>prior.get(k,0) for k,n in counts.items()):
         return
     return {'pre_run':pre['run'],'recovery_action':action,'drc_before':prior,'drc_after':counts,
             'deck':proof['hashes']['drc_deck'],

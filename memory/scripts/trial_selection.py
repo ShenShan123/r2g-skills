@@ -24,10 +24,19 @@ def factors(option, context):
     mapped=edit.get('ADDER_MAP_FILE')==''
     # A different synthesis may remove a structural source of area excess.
     # The rejected mapping gives sensitivity evidence only for its own change.
-    if edit.get('R2G_FA_MODE')=='full':
+    residual=binding.get('residual')
+    if residual:
+        # Measured timing leverage, discounted for exposure to late regression.
+        # Never impute the new combination's effect from its rejected parent.
+        fit=min(1.,_number(residual.get('gain_ns'))/gap) if gap else 0.
+        pressure=sum(residual.get('violations',{}).values())
+        risk=pressure/(1+pressure) if pressure else min(1.,_number(residual.get('excess_fraction')))
+        relevance=1.
+        kind=residual['goal']
+    elif edit.get('R2G_FA_MODE')=='full':
         # A count of mapped half adders cannot establish critical-path benefit.
         return dict(target='unproven_structure',fit=0.,relevance=0.,risk=risk,score=0.,changes=len(edit))
-    if (option.get('id')=='pin_spacing' and edit=={'R2G_PIN_AVOID':'1'}
+    elif (option.get('id')=='pin_spacing' and edit=={'R2G_PIN_AVOID':'1'}
             and binding.get('pin_conflict') and binding['pin_conflict']==context.get('pin_conflict')):
         fit=relevance=1.
         kind='pin_spacing'

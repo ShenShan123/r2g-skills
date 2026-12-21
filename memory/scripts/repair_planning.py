@@ -44,6 +44,15 @@ def order(ctx, selected, rows, goal):
     """Preserve the history lane. Bring a supported structural step forward
     before polishing a netlist which would be discarded by that same step.
     """
+    # Don't let SUM-path promotion resurrect a discarded parent's mapping
+    # ahead of its correction. Keep a higher-scoring trial if one exists.
+    supported=[(o,s) for o,s,_ in rows if s>0 and o.get('_binding',{}).get('residual')]
+    if supported:
+        correction,score=max(supported,key=lambda pair:pair[1])
+        best=max((s for o,s,lane in rows if lane=='trial' and o in selected),default=0.)
+        if score>=best:
+            return [correction]+[o for o in selected if o is not correction][:1]
+        return [selected[0],correction] if correction not in selected else selected
     if goal or not selected:
         return selected
     path = priority_context(ctx)
@@ -58,7 +67,7 @@ def order(ctx, selected, rows, goal):
     return selected
 
 
-def plan(ctx, options, remaining):
+def plan(ctx, options, remaining, *, adaptive=False):
     """Only name actual offers after byte filtering and live token binding."""
     if not options:
         return
@@ -68,14 +77,24 @@ def plan(ctx, options, remaining):
     bind = option.get('_binding', {})
     trade = bind.get('tradeoff') or {}
     edit = args(option)['set']
-    if not (path or conflict or trade):
+    logic=ctx.get('facts',{}).get('logic_ns')
+    residual=bind.get('residual')
+    gap=ctx.get('deficit_ns')
+    remaining_logic=(adaptive and ctx.get('setup') and number(gap) and gap>0
+                     and number(logic) and logic>0)
+    if not (path or conflict or trade or remaining_logic or residual):
         return
     out = dict(suggest=option['id'], optional=True)
     if path:
         out['sum_path_proxy_only'] = path
     if conflict:
         out['spacing'] = conflict
-    if trade:
+    if residual:
+        out['why']='Rejected gain only. Retry from verified recovery with targeted compensation.'
+        out['rejected_trial']=residual
+    elif remaining_logic and not path and not conflict and not trade:
+        out['why']=f'Residual setup gap {gap:.3f} ns. Re-evaluate logic ({logic:.3f} ns) on the current path.'
+    elif trade:
         out['why'] = 'Rolled-back timing gain. Rebuild with cell-area compensation from restored inputs.'
     elif path and edit.get('ADDER_MAP_FILE') == '':
         out['why'] = 'Test the SUM mapping before fine tuning. Check cell growth at floorplan and placement.'
@@ -96,7 +115,10 @@ def plan(ctx, options, remaining):
             out['if_retained'] = 'Recheck the new worst path before targeting residual logic or wire delay.'
         if path and edit.get('ADDER_MAP_FILE') == '' and not trade:
             out['if_area_rejected'] = 'Restore. Only compensate a measured timing gain. Check all three areas.'
-        if remaining >= 3 and not trade and path and option['id'] != 'pin_spacing':
+        if adaptive and remaining>=2 and option['id']!='pin_spacing':
+            out['if_drv_rejected']='Restore. Check extracted slew/cap vs GRT before trying guardbands.'
+            out['optional_arguments']=dict(local_goal='setup_then_compensate',local_trials=min(3,remaining-1))
+        elif remaining >= 3 and not trade and path and option['id'] != 'pin_spacing':
             out['optional_arguments'] = dict(local_goal='setup_then_area',local_trials=2)
     return out
 

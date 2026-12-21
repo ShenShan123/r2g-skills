@@ -11,14 +11,18 @@ from trial_selection import describe
 
 import portfolio_evidence as evidence
 
-VERSION = 'portfolio-v9'
+VERSION = 'portfolio-v10'
 CROSS_GOAL='setup_then_area'
+ADAPTIVE='setup_then_compensate'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
       'left_um2 is the remaining allowance. Donor growth uses initial floorplan, not current area. '
       'With local_trials>0 optionally set local_goal to area_recovery or setup_progress. '
       'Optional local_goal="setup_then_area", local_trials=2 permits one setup trial after retained '
       'progress, then one area compensation only if timing improves but cell area fails. '
       'Both spend that same grant. A direct area rejection permits just the compensation. '
+      'Optional local_goal="setup_then_compensate" with local_trials=N permits setup after retained progress, '
+      'or retry a measured setup gain rolled back for cell area or final DRV with targeted compensation. '
+      'drv_recovery permits only DRV compensation. Same shared cap. '
       'No grant by default. Avoid mixing unrelated edits.')
 
 def parse_goal(content):
@@ -26,7 +30,7 @@ def parse_goal(content):
     except (ValueError,TypeError):return content,None
     a=d.get('arguments') if isinstance(d,dict) else None
     if not isinstance(a,dict) or 'local_goal' not in a:return content,None
-    if (a['local_goal'] not in ('area_recovery','setup_progress',CROSS_GOAL) or
+    if (a['local_goal'] not in ('area_recovery','setup_progress',CROSS_GOAL,ADAPTIVE,'drv_recovery') or
             (a['local_goal']==CROSS_GOAL and a.get('local_trials')!=2) or
             type(a.get('local_trials'))!=int or not 1<=a['local_trials']<=10):
         return content,None  # strict decoder rejects unconsumed fields
@@ -39,6 +43,11 @@ def identity(o):
 
 def eligible_for_goal(option,goal,parent):
     b=option.get('_binding',{})
+    residual=b.get('residual')
+    if residual:
+        return bool(goal in ('area_recovery','drv_recovery') and goal==residual.get('goal')
+                    and parent and parent==b.get('trial_run') and b.get('proof') and b.get('current')
+                    and b.get('restoration') and number(residual.get('gain_ns')) and residual['gain_ns']>0)
     if goal=='area_recovery':
         t=b.get('tradeoff') or {}
         return bool(parent and b.get('trial_run')==parent and b.get('proof') and b.get('current')
@@ -54,6 +63,7 @@ class GoalDelegation(Delegation):
     goal=None
     parent=None
     cross=False
+    adaptive=False
 
     def narrow(self,x):
         obs=x.get('attempt_observation') or {}
@@ -75,13 +85,16 @@ class GoalDelegation(Delegation):
         requested=row.get('local_goal')
         self.cross=requested==CROSS_GOAL and type(n) is int and n==2
         x=row.get('execution') or {}
+        self.adaptive=requested==ADAPTIVE and type(n) is int and 1<=n<=10
         allowed=self.narrow(x) if n else None
+        if self.adaptive or requested=='drv_recovery':
+            allowed=self.next_goal(x,allowed)
         if self.cross:
             if allowed=='area_recovery' and self.improved_over_area(x):
                 n=1
             elif allowed!='setup_progress' or not self.kept_setup(x):
                 allowed=None
-        if n and (not allowed or (requested and requested!=allowed and not self.cross)):
+        if n and (not allowed or (requested and requested!=allowed and not self.cross and not self.adaptive)):
             self.log('engineering_goal_not_bound',sequence=row['sequence'],requested_goal=requested,
                      requested_trials=n,authorized=0,observed=allowed)
             n=0
@@ -114,13 +127,30 @@ class GoalDelegation(Delegation):
                 and (x.get('journal_ref') or {}).get('action_id') and
                 (x.get('attempt_evidence') or {}).get('run')==obs.get('run'))
 
+    def next_goal(self,x,observed):
+        from residual_trials import goal_for
+        if observed=='setup_progress' and self.kept_setup(x):
+            return observed
+        return goal_for(x)
+
     def advance(self,row):
         x=row['execution']
         row['local_goal']=self.goal
         if not self.pending:
             return
         observed=self.narrow(x)
-        if self.cross:
+        if self.adaptive:
+            next_goal=self.next_goal(x,observed)
+            if not next_goal:
+                self.cancel('no_verified_progress_or_compensation')
+                return
+            prior=self.parent
+            previous=self.goal
+            self.goal=next_goal
+            self.parent=x['attempt_observation']['run']
+            self.log('engineering_goal_transition',prior=prior,parent=self.parent,
+                     from_goal=previous,goal=self.goal,consent=ADAPTIVE,sequence=row['sequence'])
+        elif self.cross:
             if (self.goal=='setup_progress' and observed=='area_recovery'
                     and self.improved_over_area(x)):
                 prior=self.parent
@@ -151,6 +181,7 @@ class PortfolioCard(DynamicCard):
         self.menu=[]
         self.offers={}
         self.failed_mappings={}
+        self.rejections=[]
         self.state_warnings=[]
 
     def coupled_trial(self, parents):
@@ -180,6 +211,17 @@ class PortfolioCard(DynamicCard):
 
     def observe_decision(self,row):
         super().observe_decision(row)
+        import residual_trials as rt
+        x=row.get('execution') or {}
+        if rt.goal_for(x):
+            try:
+                record=rt.diagnose(self.base.project,x,self.manifest)
+            except rt.INVALID:
+                record=None
+            if record:
+                self.rejections.append((x,record))
+            self.event('engineering_residual_review',dict(sequence=row['sequence'],
+                       goal=rt.goal_for(x),bound=bool(record),evidence=record,write_back=False))
         item=evidence.failed_mapping(self.base.project,row.get('execution'))
         if item:
             bucket=self.failed_mappings.setdefault(item['state'],[])
@@ -198,7 +240,9 @@ class PortfolioCard(DynamicCard):
         super().record_route(route,**details)
 
     def add_trials(self, combos):
-        return bound_trials(self, combos)
+        from residual_trials import options
+        yield from bound_trials(self, combos)
+        yield from options(self)
 
     def compare(self, offered, ranked_trials, record):
         b = self.engineering_delegation
@@ -211,6 +255,10 @@ class PortfolioCard(DynamicCard):
         initial_pool=pool
         if b.goal:
             pool = [row for row in pool if eligible_for_goal(row[0], b.goal, b.parent)]
+            if record:
+                self.event('engineering_scope_check',dict(goal=b.goal,parent=b.parent,
+                    available=len(initial_pool),in_scope=len(pool),
+                    outside_scope=[o['id'] for o,_,_ in initial_pool if not eligible_for_goal(o,b.goal,b.parent)]))
         # A retained step can expose the same edit through both catalogues.
         # Preserve the more specific, already bound offer and count the edit once.
         unique = {}
@@ -293,12 +341,13 @@ class PortfolioCard(DynamicCard):
         self.offers={}
         self.engineering_delegation.goal=self.engineering_delegation.parent=None
         self.engineering_delegation.cross=False
+        self.engineering_delegation.adaptive=False
         ctx=self.base.repair_context or {}
         if ctx.get('setup') and self.last.get('envelope',{}).get('status')=='PASS':
             observation['area_budget']=area_view(self.last['envelope']['area']['metrics'])
         text=super().agent_context(observation,gateway)
         from repair_planning import plan
-        route = plan(ctx,[item['card'] for item in self.offers.values()],self.engineering_delegation.left)
+        route = plan(ctx,[item['card'] for item in self.offers.values()],self.engineering_delegation.left,adaptive=True)
         if route:
             observation['repair_plan']=route
             self.event('engineering_repair_plan',dict(run=ctx.get('proof',{}).get('run'),

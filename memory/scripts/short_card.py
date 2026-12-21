@@ -197,7 +197,8 @@ class ShortCard(EngineerMemory):
                 self.abstain=True
                 if record:
                     resize=[r for r in ranking if r['target']=='resize']
-                    reason=('insufficient_area_compensation' if any(r.get('area') for r in resize)
+                    reason=('no_bound_goal_candidate' if getattr(getattr(self,'engineering_delegation',None),'goal',None)
+                            else 'insufficient_area_compensation' if any(r.get('area') for r in resize)
                             else 'unknown_area_support' if resize else 'no_supported_gain')
                     self.event('engineering_skill_abstained',{'run':self.last['judged_run'],
                                'reason':reason,'route':'no_experience_online'})

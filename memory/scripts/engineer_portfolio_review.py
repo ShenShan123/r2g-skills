@@ -68,12 +68,15 @@ def collect(path, control):
         x=d.get('execution') or {}
         obs=x.get('attempt_observation') or {}
         steps.append(dict(step=d.get('sequence'),edit=x.get('effective_delta'),status=x.get('status'),
+                          goal=d.get('local_goal'),delegated_by=d.get('delegated_by'),skill=d.get('skill'),
                           flow=x.get('flow_launched'),rolled_back=x.get('rolled_back'),
                           trial_wns=obs.get('setup_wns'),failures=obs.get('failed_checks'),
                           violations=obs.get('area_violations')))
     return dict(status=status,comparable=not checks,issues=checks,wns=wns,
                 minutes=round(r['wall_s']/60,1) if r.get('wall_s') else None,
                 plans=[dict(run=e['run'],plan=e['plan']) for e in events if e.get('type')=='engineering_repair_plan'],
+                grants=[{k:e.get(k) for k in ('origin','requested','authorized','pending','reason','type')}
+                        for e in events if e.get('type') in ('engineering_delegation','engineering_delegation_ended')],
                 routes=dict(routes),steps=steps,experience_omission=summary,card_review=card_review(events),reason=r.get('reason'),**costs)
 
 
@@ -163,6 +166,20 @@ def render(target, previous, baseline):
         for i,entry in enumerate(group['新 TEHM'].get('plans',[]),1):
             p=entry['plan']
             md.append(f"- {name} 建议 {i} · {p['suggest']} · {p['why']} {p.get('if_retained','')} {p.get('if_area_rejected','')}")
+    md+=['','## 后续试验与回滚','']
+    for name,group in rows.items():
+        result=group['新 TEHM']
+        for grant in result.get('grants',[]):
+            if grant.get('reason'):
+                md.append(f"- {name} 第 {grant['origin']} 步的后续试验停止，原因为 {grant['reason']}。")
+            elif grant.get('requested'):
+                md.append(f"- {name} 第 {grant['origin']} 步请求授权 {grant['requested']} 次，实际获准 {grant['authorized']} 次。")
+        for step in result.get('steps',[]):
+            if step.get('delegated_by') is None:
+                continue
+            md.append(f"- {name} 第 {step['step']} 步跟进第 {step['delegated_by']} 步，"
+                      f"目标 {step['goal']}，动作 {step['skill']}，启动 flow {step['flow']}，"
+                      f"试验 WNS {step['trial_wns']} ns，回滚 {step['rolled_back']}。")
     md+=omission_table(rows)
     folder=target/'review'
     folder.mkdir(exist_ok=True)

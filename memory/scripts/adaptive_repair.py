@@ -106,7 +106,7 @@ def area_hint(ctx,verdict,trials):
     for x in reversed(trials):
         data=anchor(ctx,verdict,x)
         if not data:continue
-        core,gap=data
+        _,gap=data
         a=x.get('applied') or {}
         edit=x.get('effective_delta',a.get('set') or a.get('config_edits') or {})
         if a.get('unset') or not set(edit)-{UTIL}:continue
@@ -114,9 +114,7 @@ def area_hint(ctx,verdict,trials):
             u=float(edit.get(UTIL,ctx.get('utilization')))
             if not 0<u<=100:continue
         except (TypeError,ValueError):continue
-        floor=core['final']*u/(core['ref']*(1+core['cap']))
         return dict(trial=x.get('sequence'),stdcell_excess_um2=gap,
-                    approximate_min_core_util_pct_same_mapping=round(floor,2),
                     warning='Changing utilization alone cannot raise the stdcell cap. Identify cell savings or change mapping. New netlist invalidates geometry estimate.')
 
 

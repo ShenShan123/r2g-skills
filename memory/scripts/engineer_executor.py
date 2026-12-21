@@ -138,11 +138,22 @@ def audit(stage, cfg, logs, objects):
                 'Invalid early repair cell policy')
         out['cell_policy'] = dict(sha256=sha,patterns=int(count),before=int(before),
                                   after=int(after),introduced=int(added))
+    if stage=='route':
+        for name in ('SLEW','CAP'):
+            key='R2G_ROUTE_'+name+'_MARGIN'
+            if not cfg.get(key):
+                continue
+            lines=re.findall(r'^repair_design .+$',log('5_1_grt.log'),re.M)
+            require(len(lines)==1,'Expected one route repair_design')
+            values=re.findall(r' -'+name.lower()+r'_margin +(\S+)',lines[0])
+            require(len(values)==1 and Decimal(values[0])==Decimal(cfg[key]),'Route argument mismatch '+key)
+            out[key]=cfg[key]
     if stage=='cts' or (stage=='place' and cfg.get('ENABLE_PLACE_REPAIR_TIMING')=='1'):
         text=log('4_1_cts.log' if stage=='cts' else '3_6_place_repair_timing.log')
         for key,flag in [('TNS_END_PERCENT','-repair_tns'),('SETUP_SLACK_MARGIN','-setup_margin')]:
             if key not in cfg or (stage=='place' and key=='SETUP_SLACK_MARGIN'):continue
-            if cfg[key] not in ('5','0.2'):continue
+            if not cfg[key] or (key=='SETUP_SLACK_MARGIN' and cfg[key]!='0.2'):continue
+            if key=='TNS_END_PERCENT' and cfg[key]=='100':continue
             commands=re.findall(r'^repair_timing .+$',text,re.M)
             require(bool(commands),'Missing repair_timing')
             for line in commands:
