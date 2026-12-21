@@ -22,6 +22,7 @@ import json
 import os
 import shutil
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -50,6 +51,12 @@ STATES = ("pending", "flow", "signoff", "fixing", "clean", "escalated",
 # single-instance guard (flock + pgrep, 2026-07-04) means no live worker can own
 # it then. See Ledger.reclaim_orphans (failure-patterns.md #31).
 TRANSIENT_STATES = ("flow", "signoff", "fixing")
+
+
+def _clear_prior_attempt(entry: dict) -> None:
+    """Pending work must not inherit an earlier verdict, measured run or fix session."""
+    for key in ("judged", "ab_run_id", "ab_fix_session_id", "ab_session_error", "ab_cancelled"):
+        entry.pop(key, None)
 
 
 class Ledger:
@@ -85,7 +92,7 @@ class Ledger:
                 # is NEVER recorded -> it can never promote and _ab_coverage_gap is starved
                 # of the trials it counts (2026-06-27 audit; the large-pin place class).
                 if e.get("state") == "pending":
-                    cur.pop("judged", None)
+                    _clear_prior_attempt(cur)
 
     def _append(self, obj: dict) -> None:
         with self.path.open("a", encoding="utf-8") as f:
@@ -103,7 +110,7 @@ class Ledger:
             # RE-RUNS; drop the prior wave's stale 'judged' so its new verdict is re-recorded
             # (mirrors __init__'s reload invariant; 2026-06-27).
             if e.get("state") == "pending":
-                cur.pop("judged", None)
+                _clear_prior_attempt(cur)
             self._append(e)
 
     def set_state(self, design: str, state: str, **extra) -> None:
@@ -144,7 +151,7 @@ class Ledger:
                     cur.update(e)
                     # mirror the add()/reload pending invariant: a re-queued A/B
                     # arm must be RE-judged, not skipped as already-judged
-                    cur.pop("judged", None)
+                    _clear_prior_attempt(cur)
                     self._append(e)
                     reclaimed.append(design)
         if reclaimed:
@@ -304,6 +311,12 @@ _NONDIVERGENT_STRATEGIES = _recipe_lifecycle_mod.NONDIVERGENT_STRATEGIES
 # not learnable from the available subjects/harness — stop re-planning it (bug #1)
 # WITHOUT demoting it (bug #2: inconclusive is non-terminal); surface it once instead.
 AB_INCONCLUSIVE_MAX = 3
+# Prefer other subjects after a treatment veto. Permit one retry in a scarce
+# pool, then wait for new subjects or a new generation in this round.
+_AB_SUBJECT_VETO_LIMIT = 2
+# Bound the entire recipe generation too. Six subject trials leave room for
+# a fresh pair after two vetoed pairs, independent of pool size or repeat count.
+_AB_TREATMENT_VETO_LIMIT = 6
 
 # Every strategy the apply layers can actually EXECUTE: the diagnose signoff catalog +
 # the engineer-loop backend-abort/DRC strategies. A candidate whose strategy is neither
@@ -472,8 +485,13 @@ def _enqueue_check_mismatch(conn, symptom_id: str, strategy: str) -> str | None:
     return None
 
 
+_AB_TREATMENT_ENV = ("R2G_AB_TREATMENT", "R2G_AB_ARM_ID", "R2G_AB_FIX_SESSION_ID")
+
+
 def _run_fix(entry: dict) -> int:
     env = dict(os.environ)
+    for k in _AB_TREATMENT_ENV:          # never inherit an arm's treatment binding from the caller
+        env.pop(k, None)
     fix_args = [
         "bash", _script("R2G_LOOP_FIX", FLOW / "fix_signoff.sh"),
         entry["project_path"], entry["platform"], "--check",
@@ -487,8 +505,28 @@ def _run_fix(entry: dict) -> int:
             # Recipe; arm B below remains the sole intervention.
             fix_args.extend(["--max-iters", "0"])
         else:
+            # Dedicated treatment arm: the candidate is the ONLY recipe it may apply, in every
+            # iteration; an ineligible candidate STOPs (no fallback), and each fix_log row is
+            # tagged with this repeat so the judge can verify what was really applied
+            # (_ab_treatment_unverified; 2026-12-20 final review, finding 1).
             env["R2G_FIX_RANK_FIRST"] = entry["strategy"]
+            env["R2G_AB_TREATMENT"] = entry["strategy"]
+            env["R2G_AB_ARM_ID"] = entry.get("design") or Path(entry["project_path"]).name
+            # Directory and design names survive replanning. Bind the journal to this
+            # launch instead, using the same session id that fix_signoff writes.
+            entry["ab_fix_session_id"] = env["R2G_AB_FIX_SESSION_ID"] = secrets.token_hex(8)
     rc = subprocess.run(fix_args, env=env).returncode
+    if "R2G_AB_FIX_SESSION_ID" in env:
+        # The checker-only timing follow-up replaces the comparison file. Capture
+        # the treatment's own reconciliation before starting that second session.
+        from ingest_run import _session_compare
+        try:
+            sid, regressions = _session_compare(Path(entry["project_path"]))
+        except (AttributeError, TypeError, ValueError):
+            sid, regressions = None, []
+        entry["ab_session_error"] = (
+            "unverified" if sid != entry["ab_fix_session_id"] else
+            "regression" if regressions else None)
     if entry.get("check") == "timing":
         # A timing reflow changes placement/routing, so WNS closure alone cannot
         # certify a signoff-safe result. Measure DRC/LVS after every timing path,
@@ -498,6 +536,8 @@ def _run_fix(entry: dict) -> int:
         measure_env = dict(env)
         measure_env.pop("R2G_FIX_EXCLUDE", None)
         measure_env.pop("R2G_FIX_RANK_FIRST", None)
+        for k in _AB_TREATMENT_ENV:
+            measure_env.pop(k, None)
         measured = subprocess.run(
             ["bash", _script("R2G_LOOP_FIX", FLOW / "fix_signoff.sh"),
              entry["project_path"], entry["platform"], "--check", "both",
@@ -519,6 +559,8 @@ def _run_backend_signoff_measurement(entry: dict) -> int:
     env = dict(os.environ)
     env.pop("R2G_FIX_EXCLUDE", None)
     env.pop("R2G_FIX_RANK_FIRST", None)
+    for k in _AB_TREATMENT_ENV:
+        env.pop(k, None)
     return subprocess.run(
         ["bash", _script("R2G_LOOP_FIX", FLOW / "fix_signoff.sh"),
          entry["project_path"], entry["platform"], "--check", "both",
@@ -1752,7 +1794,11 @@ def process_one(led: Ledger, entry: dict, conn, *,
     reused_flow_rc = entry.pop("reuse_existing_flow_returncode", None)
     flow_run = None                 # the run THIS invocation produced (None: reused evidence or ambiguous)
     if reused_flow_rc is None:
-        led.set_state(design, "flow")
+        if entry.get("kind") == "ab_arm":
+            # A failed launch or missing ingest must not select an older run.
+            led.set_state(design, "flow", ab_run_id=None, ab_fix_session_id=None, ab_session_error=None)
+        else:
+            led.set_state(design, "flow")
         _runs_before = _all_run_names(entry["project_path"]) if Path(entry["project_path"]).is_dir() else set()
         rc = _run_flow(entry)
         flow_run = _invocation_run(entry, _runs_before)
@@ -2014,7 +2060,12 @@ def process_one(led: Ledger, entry: dict, conn, *,
         return "clean"
     led.set_state(design, "fixing")
     fix_rc = _run_fix(entry)
-    _ingest(entry)
+    run_id = _ingest(entry)
+    if entry.get("kind") == "ab_arm":
+        # Persist before publishing a terminal state to the incremental judge.
+        led.set_state(design, "fixing", ab_run_id=run_id,
+                      ab_fix_session_id=entry.get("ab_fix_session_id"),
+                      ab_session_error=entry.get("ab_session_error"))
     post_fix_status = _signoff_status(entry)
     if fix_rc == 0 and _all_signoff_clean(post_fix_status):
         _mark_clean(led, conn, design, "signoff fix cleared residual")
@@ -2457,6 +2508,110 @@ def _ab_control_intervened(arm_a_samples: list[dict | None],
     return None
 
 
+# The shell writes an iteration even when the reflow failed or the accepted
+# bundle was restored. Only measured, retained interventions can be credited.
+_NO_GAIN_TREATMENTS = ("no_improvement", "antenna_nonconverged")
+_RETAINED_TREATMENTS = ("cleared", "applied", *_NO_GAIN_TREATMENTS)
+
+
+def _ab_treatment_unverified(arm_b_entries: list[dict], strategy: str | None,
+                             arm_check: str | None = None, *, win: bool = False) -> str | None:
+    """Require the exact candidate in this execution of every signoff B repeat."""
+    invalid, win_veto = _ab_treatment_vetoes(arm_b_entries, strategy, arm_check)
+    return invalid or (win_veto if win else None)
+
+
+def _ab_treatment_vetoes(arm_b_entries: list[dict], strategy: str | None,
+                          arm_check: str | None) -> tuple[str | None, str | None]:
+    """Return (invalid comparison, win-only veto) after checking every repeat.
+
+    A measured, retained change can be negative evidence even if the session
+    regressed. Never let that hide missing evidence from a later repeat.
+    """
+    if arm_check in BACKEND_ABORT_ARM_CHECKS:
+        return None, None
+    win_veto = None
+    for e in arm_b_entries:
+        design, sid = e.get("design"), e.get("ab_fix_session_id")
+        missing = f"treatment_log_missing:{design}"
+        if not sid or not design or not strategy:
+            return missing, None
+        error = e.get("ab_session_error")
+        if error == "regression":
+            win_veto = win_veto or f"treatment_session_regression:{design}"
+        elif error:
+            return f"treatment_session_{error}:{design}", None
+        actions = []
+        seen = False
+        try:
+            with (Path(e["project_path"]) / "reports" / "fix_log.jsonl").open(encoding="utf-8") as log:
+                for line in log:
+                    if not line.strip():
+                        continue
+                    row = json.loads(line)
+                    if not isinstance(row, dict) or row.get("fix_session_id") != sid:
+                        continue
+                    seen = True
+                    if row.get("ab_arm") != design or row.get("ab_treatment") != strategy:
+                        return missing, None
+                    if row.get("strategy") == "none" and str(row.get("verdict")).startswith("stop_"):
+                        continue
+                    if row.get("strategy") != strategy:
+                        return f"treatment_unrelated:{design}:{row.get('strategy')}", None
+                    actions.append(row)
+        except (OSError, ValueError, KeyError, TypeError):
+            return missing, None
+        if not seen:
+            return missing, None
+        if any(r.get("verdict") == "regression" or r.get("global_regressions") for r in actions):
+            return f"treatment_rollback:{design}", None
+        if not actions or any(r.get("verdict") not in _RETAINED_TREATMENTS for r in actions):
+            return f"treatment_missing:{design}", None
+        if all(r["verdict"] in _NO_GAIN_TREATMENTS for r in actions):
+            win_veto = win_veto or f"treatment_no_gain:{design}"
+    return None, win_veto
+
+
+def _ab_complete_batch(entries: list[dict]) -> bool:
+    """Require one A and one B for every planned repeat, even after restart."""
+    k = entries[0]["ab_batch_repeats"]
+    return (len(entries) == 2 * k and all(e.get("ab_batch_repeats") == k for e in entries)
+            and {(e["arm"], e["repeat"]) for e in entries}
+            == {(arm, r) for arm in ("A", "B") for r in range(k)})
+
+
+def _ab_treatment_streak(conn, key: dict, generation: int | None) -> list[str]:
+    """Recent treatment vetoes, newest first, across ledgers sharing this store.
+
+    One row per judged subject, regardless of repeats. Only a valid comparison
+    breaks the streak. A win-only restriction on a genuine tie is not a veto.
+    Legacy records without a generation stamp cannot be assigned to this scope.
+    """
+    if conn is None:
+        return []
+    rows = conn.execute(
+        "SELECT verdict, metrics_json FROM ab_trials WHERE symptom_id=? AND "
+        "design_class=? AND platform=? AND strategy=? ORDER BY trial_id DESC",
+        (key["symptom_id"], key["design_class"], key["platform"], key["strategy"]))
+    streak = []
+    for verdict, raw in rows:
+        try:
+            m = json.loads(raw)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(m, dict) or "recipe_generation" not in m or m["recipe_generation"] != generation:
+            continue
+        reason = str(m.get("veto") or m.get("reason") or "")
+        if verdict == "inconclusive" and reason.startswith("treatment_"):
+            streak.append(reason)
+            if len(streak) >= _AB_TREATMENT_VETO_LIMIT:
+                break
+        elif (verdict in ("win", "loss", "inconclusive") and not m.get("veto")
+              and m.get("provenance_complete") and not (verdict == "win" and m.get("win_veto"))):
+            break
+    return streak
+
+
 def _ab_coverage_gap(conn, key: dict) -> bool:
     """True if an A/B trial for this candidate cannot produce a decisive verdict and so
     must NOT be planned (2026-06-24 audit, bugs #1/#2). Two cases: (1) the strategy
@@ -2494,6 +2649,10 @@ def _ab_coverage_gap(conn, key: dict) -> bool:
                 jv = int(m.get("judge_version") or 1)
             except (TypeError, ValueError, AttributeError):
                 m, jv = {}, 1
+            # A treatment veto tells us about this attempt on this subject.
+            # It cannot establish that the recipe ties on eligible designs.
+            if str(m.get("veto") or m.get("reason") or "").startswith("treatment_"):
+                continue
             # A v2 timing/DRC inconclusive was judged on reaching ZERO; the v3 reduction
             # judge can decide such a trial, so (like pre-v2 ones) it does not count
             # toward the cap. Every other check's v2 verdict means the same under v3.
@@ -2593,6 +2752,30 @@ def plan_arms_for_candidates(led: Ledger, conn, *, n_ab_designs: int = 2,
     from collections import Counter as _Counter
     round_platform = _ledger_round_platform(led)
     round_subject_paths = _ledger_round_subject_paths(led)
+    # Index once per drain. Only the B-side first repeat carries the subject's
+    # consecutive veto count. This survives a restart without counting repeats
+    # as independent trials or carrying exclusions into another campaign.
+    vetoes, unfinished = {}, {}
+    for e in led.entries():
+        if e.get("kind") != "ab_arm" or not e.get("ab_key"):
+            continue
+        scope = (tuple(sorted(e["ab_key"].items())), e.get("recipe_generation"))
+        if not e.get("judged") and e.get("ab_subject_path") and e.get("ab_batch_repeats"):
+            unfinished.setdefault((scope, e["ab_subject_path"]), []).append(e)
+        if (e.get("arm") == "B" and e.get("repeat") == 0
+                and e.get("ab_subject_path") and e.get("treatment_veto_streak")):
+            vetoes.setdefault(scope, {})[e["ab_subject_path"]] = e["treatment_veto_streak"]
+    outstanding = set()
+    for (scope, _), entries in unfinished.items():
+        # Planning and marking judged both append one arm at a time. After a
+        # crash, a partial cohort must neither block the key forever nor mix
+        # terminal evidence with a newly planned arm.
+        if _ab_complete_batch(entries) or any(e["state"] in TRANSIENT_STATES for e in entries):
+            outstanding.add(scope)
+            continue
+        for e in entries:
+            state = "abandoned" if e["state"] == "pending" else e["state"]
+            led.set_state(e["design"], state, judged=True, ab_cancelled="incomplete_batch")
     _skipped_offplatform: _Counter = _Counter()
     # Self-heal: park pre-filter NONDIVERGENT candidate rows (guaranteed-inconclusive
     # arms) out of the work queue so they stop being re-skipped every drain — the
@@ -2669,10 +2852,43 @@ def plan_arms_for_candidates(led: Ledger, conn, *, n_ab_designs: int = 2,
                 except Exception:               # surfacing must never break the drain
                     pass
             continue
+        _rgen = _recipe_generation(conn, key)
+        scope = (tuple(sorted(key.items())), _rgen)
+        prior = vetoes.get(scope, {})
         try:
+            check = _symptom_check(conn, key.get("symptom_id"), key.get("strategy"))
+            batch_size = n_ab_designs
+            if check not in BACKEND_ABORT_ARM_CHECKS:
+                streak = _ab_treatment_streak(conn, key, _rgen)
+                remaining = _AB_TREATMENT_VETO_LIMIT - len(streak)
+                if remaining <= 0:
+                    import escalations
+                    design = (f"recipe:{key['strategy']}:{key['symptom_id']}:"
+                              f"{key['design_class']}:{key['platform']}:gen{_rgen}")
+                    print(f"[loop] A/B ab_treatment_ineligible: {design} ({len(streak)} vetoes)")
+                    escalations.open_escalation(
+                        conn, design=design, project_path="", run_id=None,
+                        reason="ab_treatment_ineligible", symptom_id=key["symptom_id"],
+                        notes=json.dumps({**key, "recipe_generation": _rgen,
+                                          "treatment_vetoes": streak}, sort_keys=True))
+                    continue
+                # A restart may find an unfinished batch. Finish those arms
+                # before assigning new subjects against the same budget.
+                if scope in outstanding:
+                    continue
+                batch_size = min(batch_size, remaining)
+            if batch_size <= 0:
+                continue
+            fresh = round_subject_paths.difference(prior)
             trial = ab_runner.plan_trial(
-                conn, **key, n_designs=n_ab_designs,
-                allowed_project_paths=round_subject_paths)
+                conn, **key, n_designs=batch_size, allowed_project_paths=fresh)
+            if trial is None and prior:
+                retry = {path for path, count in prior.items()
+                         if count < _AB_SUBJECT_VETO_LIMIT and path in round_subject_paths}
+                if retry:
+                    trial = ab_runner.plan_trial(
+                        conn, **key, n_designs=batch_size, allowed_project_paths=fresh | retry,
+                        retry_project_paths=retry)
         except Exception as exc:
             # plan_trial can raise TRANSIENTLY (a read racing the campaign's concurrent
             # heuristics.json/ingest writes — observed as an intermittent KeyError). ISOLATE
@@ -2722,10 +2938,6 @@ def plan_arms_for_candidates(led: Ledger, conn, *, n_ab_designs: int = 2,
         trial_h6 = hashlib.sha1(
             "|".join([key["symptom_id"], key["design_class"], key["platform"],
                       key["strategy"]]).encode("utf-8")).hexdigest()[:6].upper()
-        # Resolve the fix-loop check from the strategy + symptom ONCE per trial so a
-        # route/place backend-abort arm is driven by the dedicated apply-then-flow
-        # runner and a timing arm by fix_signoff --check timing (2026-06-24).
-        check = _symptom_check(conn, key.get("symptom_id"), key.get("strategy"))
         for d in trial["designs"]:
             src = Path(d["project_path"])
             d_recipe_delta = (_structured_strategy_delta(src, key["strategy"])
@@ -2824,9 +3036,12 @@ def plan_arms_for_candidates(led: Ledger, conn, *, n_ab_designs: int = 2,
                     # under, so a trial whose recipe was RE-LEARNED (changed) between
                     # planning and judging can be detected as stale and cancelled rather
                     # than judged against a moved target.
-                    _rgen = _recipe_generation(conn, key)
-                    if _rgen is not None:
-                        arm_entry["recipe_generation"] = _rgen
+                    if check not in BACKEND_ABORT_ARM_CHECKS:
+                        subject = str(src.resolve())
+                        arm_entry.update(ab_subject_path=subject, ab_batch_repeats=k)
+                        if arm == "B" and r == 0:
+                            arm_entry["treatment_veto_streak"] = prior.get(subject, 0)
+                    arm_entry["recipe_generation"] = _rgen
                     # 2026-07-16 issue 6: the lifecycle status_version at plan time.
                     # generation never moves on promote/demote, so this is the stamp
                     # that lets the judge see a demotion land mid-trial and cancel
@@ -3280,9 +3495,9 @@ def _detect_repair_cycle(conn, project_path: str) -> str | None:
 
 
 def _arm_metric(conn, project_path: str, *, timing: bool = False,
-                synth: bool = False,
+                synth: bool = False, run_id: str | None = None,
                 target: tuple[str, str | None] | None = None) -> dict | None:
-    """Latest run row for an arm dir -> the metric dict judge_repeated consumes
+    """Bound run (latest for legacy callers) for an arm dir -> the metric dict judge_repeated consumes
     (or None if the arm produced no judgeable run). outcome_score is captured as
     an ORDERING HINT only — the verdict never depends on it (invariant H4).
 
@@ -3305,8 +3520,9 @@ def _arm_metric(conn, project_path: str, *, timing: bool = False,
         "SELECT run_id, total_elapsed_s, fix_iters_to_clean, drc_status, "
         "lvs_status, rcx_status, lvs_mismatch_class, orfs_status, outcome_score, "
         "wns_ns, timing_tier, tns_ns, drc_violations "
-        "FROM runs WHERE project_path=? ORDER BY julianday(ingested_at) DESC LIMIT 1",
-        (project_path,)).fetchone()
+        "FROM runs WHERE project_path=? AND (? IS NULL OR run_id=?) "
+        "ORDER BY julianday(ingested_at) DESC LIMIT 1",
+        (project_path, run_id, run_id)).fetchone()
     if row is None:
         return None
     cols = ("run_id", "total_elapsed_s", "fix_iters_to_clean", "drc_status",
@@ -3451,6 +3667,9 @@ def judge_finished_trials(led: Ledger, conn) -> None:
         if any(c.get("state") not in _TERMINAL and not c.get("judged")
                for c in cohort.get(tkey, ())):
             continue        # a repeat is still running: judge the FULL cohort later
+        batch = pair["A"] + pair["B"]
+        if batch[0].get("ab_batch_repeats") and not _ab_complete_batch(batch):
+            continue  # the next planner retires the interrupted batch
         # A timing recipe's arms both reach a GDS (a timing miss never aborts the flow),
         # so judge on the ingested timing verdict (wns_ns/timing_tier), not is_success.
         timing = strat in _TIMING_STRATEGIES
@@ -3465,8 +3684,13 @@ def judge_finished_trials(led: Ledger, conn) -> None:
         arm_check = pair["B"][0].get("check")
 
         def _metric_for_arm(e: dict) -> dict | None:
+            if "ab_run_id" in e and not e["ab_run_id"]:
+                return None
+            binding = {"run_id": e["ab_run_id"]} if "ab_run_id" in e else {}
             metric = _arm_metric(conn, e["project_path"], timing=timing,
-                                 synth=synth, target=target)
+                                 synth=synth, target=target, **binding)
+            if metric is not None and e.get("ab_fix_session_id"):
+                metric = {**metric, "fix_session_id": e["ab_fix_session_id"]}
             if metric is not None and arm_check in ("route", "place"):
                 # ORFS pass alone is deliberately accepted by knowledge_db for
                 # legacy history, but it is insufficient for NEW backend A/B
@@ -3544,17 +3768,17 @@ def judge_finished_trials(led: Ledger, conn) -> None:
         # when the arms' SPEC diverged (relaxed clock / enlarged die / an unrelated edit
         # arm A lacked) or arm B introduced a NEW DRC class arm A did not have. Neither
         # confound may promote OR demote — the trial is invalid, not decisive.
-        veto = None
-        if verdict in ("win", "loss"):
-            # Control contamination first: if arm A repaired anything it was
-            # never a control, so every downstream comparison is moot.
-            # The ledger entry may carry no `check` (it is derived, not stored),
-            # so resolve it the way the planner does before scoping the veto --
-            # an unresolved check would read as a signoff arm and veto a
-            # legitimate backend-abort win.
-            _check_eff = arm_check or _symptom_check(
-                conn, (pair["B"][0].get("ab_key") or {}).get("symptom_id"), strat)
-            veto = _ab_control_intervened(samples["A"], _check_eff)
+        # Persist evidence vetoes even on statistical ties. Offline reconciliation
+        # may recompute the score, but cannot reconstruct missing interventions.
+        _check_eff = arm_check or _symptom_check(
+            conn, (pair["B"][0].get("ab_key") or {}).get("symptom_id"), strat)
+        win_veto = None
+        veto = _ab_control_intervened(samples["A"], _check_eff)
+        if not veto and _check_eff not in BACKEND_ABORT_ARM_CHECKS:
+            if any(m is None for arm in samples.values() for m in arm):
+                veto = "treatment_incomplete_pair"
+            else:
+                veto, win_veto = _ab_treatment_vetoes(pair["B"], strat, _check_eff)
         if verdict in ("win", "loss") and not veto:
             # No intervention to measure -> the verdict describes flow jitter.
             veto = _ab_no_contrast(pair["A"][0]["project_path"],
@@ -3571,15 +3795,16 @@ def judge_finished_trials(led: Ledger, conn) -> None:
                 veto = _arm_baseline_divergence(pair["A"][0]["project_path"],
                                                 pair["B"][0]["project_path"],
                                                 arm_check)
-        if verdict == "win" and not veto:
+        if verdict == "win" and not veto and not win_veto:
             veto = _ab_new_drc_regression(conn, arm_a_run_id, arm_b_run_id)
-        if verdict == "win" and not veto:
+        if verdict == "win" and not veto and not win_veto:
             # Global-acceptability veto (2026-07-16 issue 4): clearing the target
             # symptom while breaking LVS/timing/ORFS elsewhere is not a win.
             veto = _ab_global_regression(conn, arm_a_run_id, arm_b_run_id)
-        if veto:
-            verdict = "inconclusive"     # invalid trial: neither promotes nor demotes
-            reason = veto
+        blocked = veto or (win_veto if verdict == "win" else None)
+        if blocked:
+            verdict = "inconclusive"
+            reason = blocked
         # Deterministic trial identity (P0-16): a crash/retry that re-judges the SAME
         # planned trial (same arm runs) reuses this uuid -> record_trial is idempotent.
         _rid_parts = (sorted(str(x) for x in a_run_ids)
@@ -3619,7 +3844,8 @@ def judge_finished_trials(led: Ledger, conn) -> None:
                      # count, 2026-12-13); 2 = pass/fail symptom-target verdict.
                      "judge_version": 3 if reduction else 2, "reason": reason,
                      "reduction": reduction,
-                     "veto": veto,
+                     "veto": veto, "win_veto": win_veto,
+                     "recipe_generation": _planned_gen,
                      # Before/after global signoff vectors (2026-07-16 issue 4):
                      # the cross-check state each arm ended in, for replay/review
                      # of exactly what the global-regression veto compared.
@@ -3631,7 +3857,12 @@ def judge_finished_trials(led: Ledger, conn) -> None:
             trial_uuid=trial_uuid)
         for entries in pair.values():
             for e in entries:
-                led.set_state(e["design"], e["state"], judged=True)
+                extra = {}
+                if e.get("ab_subject_path") and e["arm"] == "B" and e.get("repeat") == 0:
+                    previous = e.get("treatment_veto_streak", 0)
+                    extra["treatment_veto_streak"] = (
+                        previous + 1 if (blocked or "").startswith("treatment_") else 0)
+                led.set_state(e["design"], e["state"], judged=True, **extra)
 
 
 def ab_workers() -> int:

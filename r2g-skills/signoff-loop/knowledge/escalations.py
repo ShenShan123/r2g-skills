@@ -48,6 +48,9 @@ REASONS = ("unknown_symptom", "catalog_exhausted", "unseen_crash",
            # full signoff per repeat for a guaranteed-inconclusive verdict. Skipped +
            # surfaced, left 'candidate' (inconclusive is non-terminal) (2026-06-24).
            "ab_coverage_gap",
+           # The recipe generation repeatedly failed to yield a usable
+           # treatment. Pause planning while keeping candidate status.
+           "ab_treatment_ineligible",
            # A place backend abort that survived the auto die-resize retry: FLW-0024
            # (cells exceed even the auto-sized die) or PPL-0024 (IO pins exceed even the
            # enlarged perimeter). KNOWN, recipe-backed residuals — NOT unseen crashes; the

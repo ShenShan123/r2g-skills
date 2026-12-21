@@ -7,6 +7,8 @@ counts those strings, so a recipe sat `promoted` on noise (`ab_corpus:3w1l`) wit
 no re-judge path. ab_runner.reconcile_verdicts re-derives each verdict from the stored
 metrics and reverts the now-evidence-less promotion. These tests lock that.
 """
+import pytest
+
 import ab_runner
 import knowledge_db
 import recipe_lifecycle
@@ -100,3 +102,81 @@ def test_reconcile_keeps_sparse_metric_verdict(tmp_path):
                            arm_b_run_id=None, metrics={})
     out = ab_runner.reconcile_verdicts(conn)
     assert out["verdicts_flipped"] == []
+
+
+def _two_subjects(conn, tmp_path, verdict, metrics):
+    # Use distinct owned arms so a provenance or replication guard cannot mask a missed veto.
+    key = dict(symptom_id="gate", design_class="logic/small", platform="asap7",
+               strategy="asap7_gate_gap_close")
+    assert recipe_lifecycle.enqueue_candidate(conn, **key)
+    for i in range(2):
+        for arm in "AB":
+            conn.execute(
+                "INSERT INTO runs (run_id, project_path, platform, ingested_at) VALUES (?,?,?,?)",
+                (f"{arm}{i}", str(tmp_path / f"design{i}_ab{arm}_asap7_ga_0"), key["platform"],
+                 "2026-12-20T12:00:00Z"))
+        ab_runner.record_trial(conn, key=key, verdict=verdict, arm_a_run_id=f"A{i}",
+                               arm_b_run_id=f"B{i}", metrics=metrics)
+    return key
+
+
+@pytest.mark.parametrize("veto", ["treatment_missing:d0", "treatment_unrelated:d0:pad1",
+                                  "route_regression:0->14", None])
+def test_replay_respects_veto_despite_winning_samples(tmp_path, monkeypatch, veto):
+    monkeypatch.setenv("R2G_AB_MIN_INDEPENDENT_WINS", "2")
+    conn = _conn(tmp_path)
+    verdict = "inconclusive" if veto else "win"
+    key = _two_subjects(conn, tmp_path, verdict, {
+        "A_samples": [_samp(100, success=False)], "B_samples": [_samp(100)], "veto": veto})
+    for dry_run in (True, False, False):
+        assert not ab_runner.reconcile_verdicts(conn, dry_run=dry_run)["verdicts_flipped"]
+        assert recipe_lifecycle.get_status(conn, **key) == ("candidate" if veto else "promoted")
+
+
+@pytest.mark.parametrize("decisive", ["win", "loss"])
+def test_veto_blocks_stale_votes_and_reconcile_repairs_them(tmp_path, monkeypatch, decisive):
+    monkeypatch.setenv("R2G_AB_MIN_INDEPENDENT_WINS", "2")
+    conn = _conn(tmp_path)
+    # Even a sparse record retains the explicit veto.
+    key = _two_subjects(conn, tmp_path, decisive, {"veto": "treatment_missing:d0"})
+    assert conn.execute("SELECT DISTINCT verdict FROM ab_trials").fetchall() == [("inconclusive",)]
+    # Simulate an older reconciliation that changed only the verdict. Direct lifecycle
+    # consumption must ignore the stray vote before the next maintenance pass.
+    conn.execute("UPDATE ab_trials SET verdict=?", (decisive,))
+    conn.commit()
+    assert ab_runner.judge_recipe(conn, **key) is None
+    assert recipe_lifecycle.get_status(conn, **key) == "candidate"
+    if decisive == "win":
+        recipe_lifecycle.promote(conn, evidence="ab_corpus:2w0l", **key)
+    else:
+        recipe_lifecycle.demote(conn, reason="ab_corpus:0w2l", **key)
+    before = conn.execute("SELECT verdict, metrics_json FROM ab_trials ORDER BY trial_id").fetchall()
+    preview = ab_runner.reconcile_verdicts(conn, dry_run=True)["verdicts_flipped"]
+    assert len(preview) == 2 and all(f["to"] == "inconclusive" for f in preview)
+    assert conn.execute("SELECT verdict, metrics_json FROM ab_trials ORDER BY trial_id").fetchall() == before
+    assert recipe_lifecycle.get_status(conn, **key) == ("promoted" if decisive == "win" else "shadow")
+    assert ab_runner.reconcile_verdicts(conn)["verdicts_flipped"] == preview
+    assert not ab_runner.reconcile_verdicts(conn)["verdicts_flipped"]
+    conn.close()
+    conn = _conn(tmp_path)
+    assert recipe_lifecycle.get_status(conn, **key) == "candidate"
+    assert conn.execute("SELECT verdict, metrics_json FROM ab_trials ORDER BY trial_id").fetchall() == [
+        ("inconclusive", raw) for _, raw in before]
+
+
+@pytest.mark.parametrize("full_samples", [True, False])
+def test_win_only_veto_blocks_stale_votes_and_survives_replay(tmp_path, monkeypatch, full_samples):
+    monkeypatch.setenv("R2G_AB_MIN_INDEPENDENT_WINS", "2")
+    conn = _conn(tmp_path)
+    metrics = {"win_veto": "treatment_session_regression:d0"}
+    if full_samples:
+        metrics.update(A_samples=[_samp(100, success=False)], B_samples=[_samp(100)])
+    key = _two_subjects(conn, tmp_path, "win", metrics)
+    assert conn.execute("SELECT DISTINCT verdict FROM ab_trials").fetchall() == [("inconclusive",)]
+    conn.execute("UPDATE ab_trials SET verdict='win'")
+    conn.commit()
+    assert ab_runner.judge_recipe(conn, **key) is None
+    assert recipe_lifecycle.get_status(conn, **key) == "candidate"
+    changes = ab_runner.reconcile_verdicts(conn)["verdicts_flipped"]
+    assert len(changes) == 2 and all(f["to"] == "inconclusive" for f in changes)
+    assert not ab_runner.reconcile_verdicts(conn)["verdicts_flipped"]

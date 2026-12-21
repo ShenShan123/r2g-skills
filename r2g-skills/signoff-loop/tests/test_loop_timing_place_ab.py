@@ -267,8 +267,10 @@ def test_run_fix_timing_ab_arm_adds_checker_only_strict_signoff(monkeypatch):
     assert rc == 0
     assert calls[0][0][-2:] == ["--check", "timing"]
     assert calls[0][1]["R2G_FIX_RANK_FIRST"] == "setup_slack_margin"
+    assert calls[0][1]["R2G_AB_TREATMENT"] == "setup_slack_margin"     # strict: no fallback recipe
     assert calls[1][0][-4:] == ["--check", "both", "--max-iters", "0"]
     assert "R2G_FIX_RANK_FIRST" not in calls[1][1]
+    assert "R2G_AB_TREATMENT" not in calls[1][1]                       # checker-only pass
 
 
 def test_run_fix_timing_control_arm_is_measurement_only(monkeypatch):

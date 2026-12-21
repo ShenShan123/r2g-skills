@@ -3379,6 +3379,41 @@ The probe passes a fixed marker for the inherited definition so that GNU Make ca
 The file must establish ASAP7 independently and agree with the ledger and the failed run's metadata.
 See `tests/test_asap7_cts_recovery.py`.
 
+#### Sub-case: A/B trial credited the planned recipe for a different intervention (2026-12-20 final review)
+
+**Symptom:** arm B was asked for `asap7_gate_gap_close`, but a user `POST_GLOBAL_ROUTE_TCL` made it ineligible, so
+selection fell through to `asap7_gate_pad1_um`; B cleaned, A failed, and the trial recorded a win for gap_close. Later
+fix iterations could likewise apply a second, unrelated recipe.
+**Root cause:** arm B set only `R2G_FIX_RANK_FIRST`, which is a preference (live fallback by design), and the judge
+recorded the planned key without checking what B applied.
+**Treatment isolation.** Each signoff or timing B arm can apply only its designated strategy. If it is ineligible,
+`diagnose --ab-treatment` returns STOP. The launch has its own fix session ID, even when replanning uses the same
+directory. The ledger binds that session to the measured run before the arm becomes terminal. A timing arm captures
+the treatment comparison before its checker-only pass replaces the comparison file.
+
+**Judging.** The judge checks each repeat against its session, arm and strategy. Rollback, per-action regression,
+failed reflow or missing evidence invalidate both directions. A retained intervention with a session-level
+regression can support a loss. A repeat with only `no_improvement` or `antenna_nonconverged` has the same restriction.
+These cases block a win even if the measured score improved. Trial metrics store `veto` for an invalid comparison
+and `win_veto` for a restriction on wins. Recording, reconciliation and lifecycle voting enforce both fields.
+Backend-abort arms use their dedicated runner.
+
+**Replanning.** A treatment veto leaves the recipe eligible for a different subject. The planner first seeks a
+fresh group in the current ledger, then allows one retry per project if needed. Within a match tier it prefers
+fresh subjects and breaks ties by cost. A trial counts once per design, regardless of the number of repeats.
+
+The planner pauses a recipe after six consecutive treatment vetoes for the same symptom, class, platform,
+strategy and recipe generation. It limits the next batch to the remaining allowance. Two rejected pairs still
+leave room for a third pair. The next planning pass opens one `ab_treatment_ineligible` escalation with the
+reasons, including `treatment_rollback` for rolled-back actions. The recipe stays a candidate. A valid comparison,
+including a measured tie, breaks the streak. A new generation gets a fresh allowance. The trial store preserves
+the count across ledger changes. Earlier rows without a generation stamp do not contribute to this count.
+
+A complete unfinished batch resumes before more work is scheduled. An interrupted batch with missing arm
+entries cannot vote and is retired on replanning. An entirely unmeasurable side still follows the existing
+no-trial recovery path. The separate cap for genuine inconclusive comparisons still applies.
+See `tests/test_ab_treatment_isolation.py` and `tests/test_ab_reconcile_verdicts.py`.
+
 ### Unconstrained Timing (Silent Clock Mismatch)
 
 **Symptoms:**

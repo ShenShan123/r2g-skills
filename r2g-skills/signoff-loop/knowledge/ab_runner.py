@@ -585,8 +585,9 @@ def _is_flowable(project_path: str, *, strict: bool = False) -> bool:
 
 def plan_trial(conn, *, symptom_id: str, design_class: str, platform: str,
                strategy: str, n_designs: int = N_DESIGNS_DEFAULT,
-               allowed_project_paths: set[str] | None = None) -> dict | None:
-    """Returns {designs, arm_a, arm_b, match_level} or None if no match."""
+               allowed_project_paths: set[str] | None = None,
+               retry_project_paths: set[str] | None = None) -> dict | None:
+    """Plan within the allowed paths. Prefer fresh projects to retries in each tier."""
     def _q(extra_sql: str, params: tuple) -> list[dict]:
         cur = conn.execute(
             "SELECT r.design_name, r.project_path, r.cell_count "
@@ -613,6 +614,9 @@ def plan_trial(conn, *, symptom_id: str, design_class: str, platform: str,
                 and _is_flowable(x[1])]
 
     def _trial(designs, level):
+        if retry_project_paths:
+            # Stable sort keeps the cheapest-first order within each group.
+            designs.sort(key=lambda d: os.path.realpath(d["project_path"]) in retry_project_paths)
         return {
             "designs": designs[:n_designs],
             "match_level": level,
@@ -782,6 +786,11 @@ def _journal_verdict(key: dict, verdict: str, tid: int) -> None:
         pass
 
 
+def _vetoed(metrics: dict, verdict: str) -> bool:
+    """A retained regression or lack of gain rules out a win, even on replay."""
+    return bool(metrics.get("veto") or (verdict == "win" and metrics.get("win_veto")))
+
+
 def record_trial(conn, *, key: dict, verdict: str, arm_a_run_id: str | None,
                  arm_b_run_id: str | None, metrics: dict,
                  match_level: str | None = None,
@@ -802,6 +811,9 @@ def record_trial(conn, *, key: dict, verdict: str, arm_a_run_id: str | None,
                          and _arms_owned(conn, key, arm_a_run_id, arm_b_run_id))
     metrics = _json_safe(dict(metrics))
     metrics["provenance_complete"] = prov_complete
+    # Keep the samples and reason for audit even for a raw numeric verdict.
+    if _vetoed(metrics, verdict):
+        verdict = "inconclusive"
     if verdict in ("win", "loss") and not prov_complete:
         print(f"WARNING: decisive A/B trial for {key.get('strategy')} "
               f"({key.get('symptom_id')}) lacks two distinct REAL runs OWNED by "
@@ -902,12 +914,16 @@ def judge_recipe(conn, *, symptom_id: str, design_class: str, platform: str,
     # being written off.
     excluded_legacy = 0
 
-    def _verifiable(mj, a_rid, b_rid) -> bool:
+    def _verifiable(mj, a_rid, b_rid, verdict) -> bool:
         nonlocal excluded_legacy
         try:
             m = json.loads(mj) if mj else {}
         except (TypeError, ValueError):
             m = {}
+        # An older replay may have changed the verdict without clearing its
+        # original veto. Never let that row vote for promotion or demotion.
+        if not isinstance(m, dict) or _vetoed(m, verdict):
+            return False
         pc = m.get("provenance_complete")
         if pc is False:
             return False
@@ -929,7 +945,7 @@ def judge_recipe(conn, *, symptom_id: str, design_class: str, platform: str,
     # (each such row already counted once).
     net: dict[str, int] = {}
     for v, mj, a_rid, b_rid, tid in rows:
-        if v not in ("win", "loss") or not _verifiable(mj, a_rid, b_rid):
+        if v not in ("win", "loss") or not _verifiable(mj, a_rid, b_rid, v):
             continue
         subj = _trial_subject(conn, a_rid, b_rid, tid)
         net[subj] = net.get(subj, 0) + (1 if v == "win" else -1)
@@ -1016,9 +1032,9 @@ def auto_demote_on_regression(conn, *, key: dict, window: int = 2) -> bool:
 # ab_corpus:3w1l where every trial's arms diverged only on wall_s by 2-11s).
 #
 # reconcile_verdicts() re-derives each trial's verdict from its stored
-# metrics_json via the CURRENT judge_repeated — ONLY for trials carrying full
-# A_samples/B_samples (sparse-metric trials keep their stored verdict; honesty:
-# never invent a verdict from missing data) — then re-runs judge_recipe per
+# metrics_json via the CURRENT judge_repeated for trials with full samples.
+# Full vetoes force inconclusive. A win_veto only excludes a win. Sparse records keep their
+# stored verdict. Reconciliation then re-runs judge_recipe per
 # affected key. Because judge_recipe leaves an already-promoted/shadow recipe
 # UNCHANGED when its corpus nets to ZERO decisive evidence, this also EXPLICITLY
 # reverts such an ab_corpus-provenanced recipe back to `candidate` so it
@@ -1028,15 +1044,22 @@ def auto_demote_on_regression(conn, *, key: dict, window: int = 2) -> bool:
 
 def _recompute_verdict(metrics_json: str | None, stored: str) -> str:
     """Re-derive a trial's verdict from its stored A_samples/B_samples via the
-    CURRENT judge_repeated; keep the stored verdict when samples are absent."""
+    CURRENT judge_repeated. Vetoes take precedence even on sparse records."""
     try:
         m = json.loads(metrics_json) if metrics_json else {}
     except (TypeError, ValueError):
         return stored
-    a, b = m.get("A_samples"), m.get("B_samples")
-    if not isinstance(a, list) or not isinstance(b, list) or not a or not b:
+    if not isinstance(m, dict):
         return stored
-    return judge_repeated(a, b)
+    # The sample judge cannot reconstruct eligibility, rollback or regression
+    # checks from final scores. A persisted veto survives every re-score.
+    if m.get("veto"):
+        return "inconclusive"
+    a, b = m.get("A_samples"), m.get("B_samples")
+    verdict = stored
+    if isinstance(a, list) and isinstance(b, list) and a and b:
+        verdict = judge_repeated(a, b)
+    return "inconclusive" if _vetoed(m, verdict) else verdict
 
 
 def reconcile_verdicts(conn, *, dry_run: bool = False) -> dict:

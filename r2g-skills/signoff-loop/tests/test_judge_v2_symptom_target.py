@@ -14,6 +14,7 @@ These tests lock:
     candidate queue (previously 4 rows were re-skipped every drain, forever).
 """
 import json
+from pathlib import Path
 
 import ab_runner
 import engineer_loop
@@ -196,7 +197,13 @@ def test_judge_finished_trials_records_v2_metadata(tmp_path):
                  "platform": "sky130hd", "kind": "ab_arm", "arm": arm,
                  "strategy": "antenna_diode_repair", "repeat": 0,
                  "check": "both", "ab_key": key, "match_level": "exact"})
-        led.set_state(f"d_ab{arm}_ant_0", "clean")
+        led.set_state(f"d_ab{arm}_ant_0", "clean", ab_run_id="ra" if arm == "A" else "rb",
+                      ab_fix_session_id="session-b" if arm == "B" else None)
+    # arm B's own fix loop applied exactly the planned recipe (tagged row; _ab_treatment_unverified)
+    (Path(pb) / "reports").mkdir(parents=True)
+    (Path(pb) / "reports" / "fix_log.jsonl").write_text(json.dumps(
+        {"iter": 1, "strategy": "antenna_diode_repair", "verdict": "cleared",
+         "ab_arm": "d_abB_ant_0", "ab_treatment": "antenna_diode_repair", "fix_session_id": "session-b"}) + "\n")
     engineer_loop.judge_finished_trials(led, conn)
     row = conn.execute(
         "SELECT verdict, metrics_json FROM ab_trials").fetchone()

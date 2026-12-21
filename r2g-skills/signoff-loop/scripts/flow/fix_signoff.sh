@@ -189,9 +189,13 @@ LOG="$REPORTS/fix_log.jsonl"
 
 # Stable episode id for this fixing run (spec §5.1). All iterations of this
 # invocation share it; the ingester groups fix_events by it.
-FIX_SESSION_ID="$(python3 -c 'import hashlib,sys,time
+if [[ -n "${R2G_AB_ARM_ID:-}" && -n "${R2G_AB_FIX_SESSION_ID:-}" ]]; then
+  FIX_SESSION_ID="$R2G_AB_FIX_SESSION_ID"
+else
+  FIX_SESSION_ID="$(python3 -c 'import hashlib,sys,time
 h=hashlib.sha1(); h.update(sys.argv[1].encode()); h.update(sys.argv[2].encode())
 h.update(str(time.time()).encode()); print(h.hexdigest()[:16])' "$PROJECT_DIR" "$CHECK")"
+fi
 
 _count() {  # read current violation count from a report json
   python3 -c 'import json,sys
@@ -428,6 +432,10 @@ o=dict(check=check,iter=int(it),strategy=strategy,
        cumulative_config=json.dumps(cum,sort_keys=True),
        config_delta=config_delta, env_flags=json.dumps(env_flags,sort_keys=True),
        predicates=preds, global_regressions=global_regs, ts=ts)
+# A/B treatment binding (2026-12-20 final review): the arm repeat that ran this iteration and the one
+# strategy it was allowed, so the judge credits a candidate only for interventions THIS repeat made.
+if os.environ.get("R2G_AB_ARM_ID"):
+    o["ab_arm"]=os.environ["R2G_AB_ARM_ID"]; o["ab_treatment"]=os.environ.get("R2G_AB_TREATMENT") or None
 open(logp,"a").write(json.dumps(o)+"\n")
 # Learned-recipe reuse evidence (knowledge/learned_recipes.py): a learned recipe that CLEARED the
 # check is a reuse success; one that applied without effect / did not improve / regressed is a reuse
@@ -552,7 +560,8 @@ except Exception: print("")' "$antenna_marker")"
     sym="$(_compute_symptom_id "$check" "$before_vclass" "$R2G_LOG_PREDICATES")"
     local all_excl="${tried}${R2G_FIX_EXCLUDE:+${tried:+,}$R2G_FIX_EXCLUDE}"
     line="$("$DIAGNOSE" "$PROJECT_DIR" --check "$check" --exclude "$all_excl" \
-            ${R2G_FIX_RANK_FIRST:+--rank-first "$R2G_FIX_RANK_FIRST"} --next)"
+            ${R2G_FIX_RANK_FIRST:+--rank-first "$R2G_FIX_RANK_FIRST"} \
+            ${R2G_AB_TREATMENT:+--ab-treatment "$R2G_AB_TREATMENT"} --next)"
     # Split on tab WITHOUT collapsing empty middle fields. `read` with a
     # whitespace IFS (tab) would merge consecutive tabs, dropping an empty
     # rerun_from column and shifting recheck into rerun; map tabs to a
@@ -584,7 +593,8 @@ except Exception: print("")' "$antenna_marker")"
     # gate (2026-07-16 issue 6) blocks candidate/shadow recipes, and arm B of an
     # A/B trial must be able to force exactly the candidate under test.
     if ! apply_out="$("$DIAGNOSE" "$PROJECT_DIR" --check "$check" \
-          ${R2G_FIX_RANK_FIRST:+--rank-first "$R2G_FIX_RANK_FIRST"} --apply "$sid")"; then
+          ${R2G_FIX_RANK_FIRST:+--rank-first "$R2G_FIX_RANK_FIRST"} \
+          ${R2G_AB_TREATMENT:+--ab-treatment "$R2G_AB_TREATMENT"} --apply "$sid")"; then
       echo "[$check] apply '$sid' failed; aborting" >&2
       _log_iter "$check" "$it" "$sid" "$before" "$before" "apply_failed" "$rerun" "$before_vclass" "$before_cats" "{}"; return 1
     fi

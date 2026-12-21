@@ -2658,7 +2658,19 @@ def main(argv=None) -> int:
     ap.add_argument("--exclude", default="", help="comma-separated strategy ids to skip")
     ap.add_argument("--rank-first", default=None,
                     help="force this strategy id to the head of the ranked plan (A/B arm B)")
+    ap.add_argument("--ab-treatment", default=None,
+                    help="dedicated A/B arm B: this strategy is the ONLY intervention allowed. "
+                         "--next prints it or STOP (never a fallback recipe); --apply refuses "
+                         "any other id. Implies --rank-first.")
     args = ap.parse_args(argv)
+    # A/B treatment isolation (2026-12-20 final review, finding 1): --rank-first alone lets
+    # selection fall through to an ordinary recipe when the candidate is ineligible (e.g. a user
+    # POST_GLOBAL_ROUTE_TCL blocks gap_close -> pad1_um applied) and lets later fix iterations try
+    # other recipes, and the judge then credited the PLANNED candidate. Live runs keep fallback.
+    if args.ab_treatment:
+        if args.rank_first and args.rank_first != args.ab_treatment:
+            ap.error("--rank-first and --ab-treatment name different strategies")
+        args.rank_first = args.ab_treatment
     heuristics_path = Path(
         os.environ.get("R2G_HEURISTICS_PATH")
         or (Path(__file__).resolve().parents[2] / "knowledge" / "heuristics.json")
@@ -2800,6 +2812,12 @@ def main(argv=None) -> int:
         rest = [s for s in plan["strategies"] if s["id"] != args.rank_first]
         plan["strategies"] = head + rest
 
+    if args.apply and args.ab_treatment and args.apply != args.ab_treatment:
+        print(json.dumps({"status": "ab_treatment_mismatch", "applied": None,
+                          "strategy": args.apply, "ab_treatment": args.ab_treatment}))
+        print(f"ERROR: A/B treatment arm may apply only '{args.ab_treatment}', "
+              f"not '{args.apply}'", file=sys.stderr)
+        return 7
     if args.apply:
         strat = next((s for s in plan["strategies"] if s["id"] == args.apply), None)
         if strat is None:
@@ -3016,6 +3034,15 @@ def main(argv=None) -> int:
         # consumers get the priority-ranked candidates AND the matching prose
         # rationale in one JSON object (spec 2026-06-09 §4.4).
         print(json.dumps(plan, indent=2))
+        return 0
+
+    if args.next and args.ab_treatment:
+        forced = next((s for s in plan.get("strategies", [])
+                       if s["id"] == args.ab_treatment and s.get("auto_apply")), None)
+        if forced is None:      # ineligible / excluded / already applied: stop, never fall back
+            print(f"STOP\t{plan['status']}\tab_treatment_unavailable:{args.ab_treatment}")
+        else:
+            print(f"{forced['id']}\t{forced.get('rerun_from') or ''}\t{forced['recheck']}")
         return 0
 
     if args.next:
