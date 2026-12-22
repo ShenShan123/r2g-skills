@@ -1,0 +1,137 @@
+{
+  "recipe_id": "8e70f497d62f0662",
+  "platform": "nangate45",
+  "signature": {
+    "check": "lvs",
+    "class": "symmetric_matcher",
+    "predicates": {
+      "nets_balanced": true,
+      "same_cell_swap_present": true
+    }
+  },
+  "edits": {
+    "ABC_AREA": "0"
+  },
+  "minimum_independent_units": 2,
+  "donors_deepseek_subset": [
+    {
+      "design": "nangate45_C01862",
+      "model": "DeepSeek",
+      "independent_unit_sha256": "dc9301c105d030a6f49eeafccdc14f1fddf1ac6482bd8fed8d6803d9038f536b",
+      "lvs_before": 31,
+      "lvs_after": 0,
+      "drc_after": "clean",
+      "outcome": "dual_clean",
+      "recipe": "8e70f497d62f0662",
+      "config_delta": {
+        "ABC_AREA": "0"
+      },
+      "report_digests": {
+        "result.json": "d7b6ae82cfb4b29ce90307c5f6aa2fc51ba0c425f766510ea5e69f27416e807b",
+        "llm/r2g_context/lvs.json": "e41ca49f7ad635adaf35d3943f425c04ec9fc4e1cf6cbcf3ecfd5e04dae0663e",
+        "llm/reports/lvs.json": "1315a7ac646e3bf2da7add63355114307c5ad51ff1a49053f8db3d7277770321",
+        "llm/reports/drc.json": "3d3614bc393512445e9a906500ff943e54e1339606b97a43f34af7e0955baec5"
+      }
+    },
+    {
+      "design": "nangate45_C02330",
+      "model": "DeepSeek",
+      "independent_unit_sha256": "5062b3fb5393ed296e74f18a281e93e8a56e182f737cdf73464d6b0046ee15f5",
+      "lvs_before": 33,
+      "lvs_after": 0,
+      "drc_after": "clean",
+      "outcome": "dual_clean",
+      "recipe": "8e70f497d62f0662",
+      "config_delta": {
+        "ABC_AREA": "0"
+      },
+      "report_digests": {
+        "result.json": "810943c7f95481479aad58e5b20498d73233348d9472433170afd1c0679bc182",
+        "llm/r2g_context/lvs.json": "41a6b221d438d76651170b95ea66ad1cbce888c3cfa186a3a98a1da256f10c51",
+        "llm/reports/lvs.json": "03ba0d8a0cfc79d349b7b982deade3226cff9bbc3165db6d715cb40783c67449",
+        "llm/reports/drc.json": "a192abd52273895f4c06c345c16368463a80578ce82c2f154f07d6df18c2e4f4"
+      }
+    }
+  ],
+  "recipient": {
+    "case": "nangate45_C00295",
+    "job": "11080800-5aacf3",
+    "status": "passed",
+    "top": "cxl_ucie_bridge",
+    "signoff": {
+      "drc": "clean",
+      "drc_violations": 0,
+      "lvs": "clean",
+      "lvs_mismatches": 0,
+      "drc_scope": null,
+      "dual_clean": true
+    },
+    "repair": [
+      {
+        "strategy": "antenna_diode_repair",
+        "check": "drc",
+        "iter": 1,
+        "verdict": "cleared",
+        "before": "17",
+        "after": "0",
+        "from_stage": "route",
+        "violation_class": "METAL5_ANTENNA",
+        "config_delta": "{\"SKIP_ANTENNA_REPAIR\": \"1\", \"MAX_REPAIR_ANTENNAS_ITER_DRT\": \"10\"}"
+      },
+      {
+        "strategy": "learned:8e70f497d62f0662",
+        "check": "lvs",
+        "iter": 1,
+        "verdict": "cleared",
+        "before": "6",
+        "after": "0",
+        "from_stage": "synth",
+        "violation_class": "symmetric_matcher",
+        "config_delta": "{\"ABC_AREA\": \"0\"}"
+      },
+      {
+        "strategy": "none",
+        "check": "drc",
+        "iter": 1,
+        "verdict": "stop_clean",
+        "before": "0",
+        "after": "0",
+        "from_stage": null,
+        "violation_class": null,
+        "config_delta": "{}"
+      }
+    ],
+    "events": [
+      {
+        "stage": "signoff",
+        "kind": "start",
+        "message": "签核 DRC/LVS"
+      },
+      {
+        "stage": "signoff",
+        "kind": "warn",
+        "message": "DRC fail（17 处），LVS fail"
+      },
+      {
+        "stage": "repair",
+        "kind": "start",
+        "message": "自动修复：诊断 → 修改 → 重跑 → 重新签核"
+      },
+      {
+        "stage": "repair",
+        "kind": "ok",
+        "message": "修复成功，DRC/LVS 均已清零"
+      },
+      {
+        "stage": "done",
+        "kind": "ok",
+        "message": "完成：DRC/LVS 签核通过（仅签核，不生成数据集）"
+      }
+    ],
+    "sha256": {
+      "11080800-5aacf3.events.json": "7022bb93f567fab558ecd6666fba7e01a3c82756015fc109d34a4ee3b3faba50",
+      "11080800-5aacf3.job.json": "0e28e2c4712c0e17e7febef5f66c2f1eb2797dff3a0e9e2a8f585cab7d0a4768"
+    },
+    "independent_unit_sha256": "05b3b5f70d1c1477f044ced2746a2c3ba249067d4095bb64456e82daa267f116"
+  }
+}

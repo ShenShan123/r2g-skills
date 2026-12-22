@@ -1,0 +1,298 @@
+check,ok
+manifest.status ok,True
+manifest.label_health all ok,True
+b node counts,True
+b edge count,True
+b x1 uniform graph_id,True
+b x1 == manifest.graph_id,True
+b y0 == node_type,True
+b node_name block order,True
+b.y1[gate] non-NaN count,True
+b.y1[gate] sampled values,True
+b.y2[gate] non-NaN count,True
+b.y2[gate] sampled values,True
+b.y4[net] non-NaN count,True
+b.y4[net] sampled values,True
+b.y3[pin] non-NaN count,True
+b.y3[pin] sampled values,True
+c node counts,True
+c edge count,True
+c edge_attr == folded pin features,True
+c.y1[gate] non-NaN count,True
+c.y1[gate] sampled values,True
+c.y2[gate] non-NaN count,True
+c.y2[gate] sampled values,True
+c.y4[net] non-NaN count,True
+c.y4[net] sampled values,True
+d node counts,True
+d edge count (clique formula),True
+d.y1[gate] non-NaN count,True
+d.y1[gate] sampled values,True
+d.y2[gate] non-NaN count,True
+d.y2[gate] sampled values,True
+d.y3[pin] non-NaN count,True
+d.y3[pin] sampled values,True
+e node counts,True
+e edge count (clique formula),True
+e.y3[pin] non-NaN count,True
+e.y3[pin] sampled values,True
+f node counts,True
+f edge count (clique formula),True
+f edge_attr == connecting net features,True
+f.y1[gate] non-NaN count,True
+f.y1[gate] sampled values,True
+f.y2[gate] non-NaN count,True
+f.y2[gate] sampled values,True
+graph_kind consistent across views (all hetero or all homo),True
+manifest[b] nodes/edges match tensors,True
+manifest[c] nodes/edges match tensors,True
+manifest[d] nodes/edges match tensors,True
+manifest[e] nodes/edges match tensors,True
+manifest[f] nodes/edges match tensors,True
+top.b edges symmetric (undirected both ways),True
+top.b no self-loops,True
+top.b node_name block-positional order,True
+top.b node_name unique within each type block,True
+top.c edges symmetric (undirected both ways),True
+top.c no self-loops,True
+top.c node_name block-positional order,True
+top.c node_name unique within each type block,True
+top.d edges symmetric (undirected both ways),True
+top.d no self-loops,True
+top.d node_name block-positional order,True
+top.d node_name unique within each type block,True
+top.e edges symmetric (undirected both ways),True
+top.e no self-loops,True
+top.e node_name block-positional order,True
+top.e node_name unique within each type block,True
+top.f edges symmetric (undirected both ways),True
+top.f no self-loops,True
+top.f node_name block-positional order,True
+top.f node_name unique within each type block,True
+top.c hetero edge stores aligned (index/attr/type/y/y_raw rows equal),True
+"top.c hetero relations symmetric ((a,rel,b)==(b,rel,a) count)",True
+top.c hetero edge_y width==5 & ground-cap col all-NaN,True
+top.d hetero edge stores aligned (index/attr/type/y/y_raw rows equal),True
+"top.d hetero relations symmetric ((a,rel,b)==(b,rel,a) count)",True
+top.d hetero edge_y width==5 & ground-cap col all-NaN,True
+top.e hetero edge stores aligned (index/attr/type/y/y_raw rows equal),True
+"top.e hetero relations symmetric ((a,rel,b)==(b,rel,a) count)",True
+top.e hetero edge_y width==5 & ground-cap col all-NaN,True
+top.f hetero edge stores aligned (index/attr/type/y/y_raw rows equal),True
+"top.f hetero relations symmetric ((a,rel,b)==(b,rel,a) count)",True
+top.f hetero edge_y width==5 & ground-cap col all-NaN,True
+top.b hetero rc stores aligned + symmetric,True
+top.c hetero rc stores aligned + symmetric,True
+top.d hetero rc stores aligned + symmetric,True
+top.e hetero rc stores aligned + symmetric,True
+top.f hetero rc stores aligned + symmetric,True
+top.d net-edge edge_attr == connecting net features,True
+top.d gate_pin-edge edge_attr == zeros,True
+top.e gate-edge edge_attr == owning gate features,True
+top.e net-edge edge_attr == connecting net features,True
+"hetero manifest graph_kind in {hetero, both}",True
+hetero.b node types == view blocks,True
+hetero.b gate node count,True
+hetero.b gate x width==9 (graph_id+8 feats),True
+hetero.b gate y width==5,True
+hetero.b gate y_raw width==5,True
+hetero.b net node count,True
+hetero.b net x width==9 (graph_id+8 feats),True
+hetero.b net y width==5,True
+hetero.b net y_raw width==5,True
+hetero.b iopin node count,True
+hetero.b iopin x width==9 (graph_id+8 feats),True
+hetero.b iopin y width==5,True
+hetero.b iopin y_raw width==5,True
+hetero.b pin node count,True
+hetero.b pin x width==9 (graph_id+8 feats),True
+hetero.b pin y width==5,True
+hetero.b pin y_raw width==5,True
+hetero.b edge relations reference present node types,True
+hetero.b manifest node_types match tensor,True
+hetero.b manifest edge_types match tensor,True
+hetero.c node types == view blocks,True
+hetero.c gate node count,True
+hetero.c gate x width==9 (graph_id+8 feats),True
+hetero.c gate y width==5,True
+hetero.c gate y_raw width==5,True
+hetero.c net node count,True
+hetero.c net x width==9 (graph_id+8 feats),True
+hetero.c net y width==5,True
+hetero.c net y_raw width==5,True
+hetero.c iopin node count,True
+hetero.c iopin x width==9 (graph_id+8 feats),True
+hetero.c iopin y width==5,True
+hetero.c iopin y_raw width==5,True
+hetero.c edge relations reference present node types,True
+hetero.c manifest node_types match tensor,True
+hetero.c manifest edge_types match tensor,True
+hetero.d node types == view blocks,True
+hetero.d gate node count,True
+hetero.d gate x width==9 (graph_id+8 feats),True
+hetero.d gate y width==5,True
+hetero.d gate y_raw width==5,True
+hetero.d iopin node count,True
+hetero.d iopin x width==9 (graph_id+8 feats),True
+hetero.d iopin y width==5,True
+hetero.d iopin y_raw width==5,True
+hetero.d pin node count,True
+hetero.d pin x width==9 (graph_id+8 feats),True
+hetero.d pin y width==5,True
+hetero.d pin y_raw width==5,True
+hetero.d edge relations reference present node types,True
+hetero.d manifest node_types match tensor,True
+hetero.d manifest edge_types match tensor,True
+hetero.e node types == view blocks,True
+hetero.e iopin node count,True
+hetero.e iopin x width==9 (graph_id+8 feats),True
+hetero.e iopin y width==5,True
+hetero.e iopin y_raw width==5,True
+hetero.e pin node count,True
+hetero.e pin x width==9 (graph_id+8 feats),True
+hetero.e pin y width==5,True
+hetero.e pin y_raw width==5,True
+hetero.e edge relations reference present node types,True
+hetero.e manifest node_types match tensor,True
+hetero.e manifest edge_types match tensor,True
+hetero.f node types == view blocks,True
+hetero.f gate node count,True
+hetero.f gate x width==9 (graph_id+8 feats),True
+hetero.f gate y width==5,True
+hetero.f gate y_raw width==5,True
+hetero.f iopin node count,True
+hetero.f iopin x width==9 (graph_id+8 feats),True
+hetero.f iopin y width==5,True
+hetero.f iopin y_raw width==5,True
+hetero.f edge relations reference present node types,True
+hetero.f manifest node_types match tensor,True
+hetero.f manifest edge_types match tensor,True
+feat.net nodes all signal (net_type_id==0),True
+"feat.gate orientation_id in [0,7]",True
+"feat.gate placement_status_id in {0,1} (final DEF placed/fixed)",True
+feat.gate cell_type_id >= 0 (no unmapped -1),True
+"feat.iopin pin_direction_id in [0,3]",True
+"feat.pin pin_type_id in [0,14]",True
+feat.gate placement_status_id == DEF PLACED/FIXED,True
+"feat.net fanout == max(0, pin_count-1)",True
+"feat.net num_layer in [0,|routing layers|]; routed nets >= 1",True
+"feat.iopin nearest_tap_distance bounded (>= nearest cell, <= die diag)",True
+feat.features_stats.json matches recomputed CSV distributions,True
+feat.labels_stats.json matches recomputed CSV distributions,True
+graph.schema_version supported (generation matches the tensor contract),True
+signoff.drc clean (dataset built on a signed-off design),True
+signoff.lvs clean (dataset built on a signed-off design),True
+signoff.provenance recorded (drc/lvs reports or manifest signoff_health),True
+signoff.gate verdict pass (manifest signoff_health),True
+signoff.binding bound (DEF binding not lost by the extractor),True
+signoff.geometry io_count == nodes_iopin rows,True
+signoff.geometry macro_count == DEF BLOCK-class instances,True
+signoff.geometry sequential_count == liberty-sequential instances,True
+signoff.timing Path_Delay==clk_period-slack (6_final.sdc) & label==log1p,True
+signoff.timing metadata freq_Hz is Hz for the clk period in ns (liberty time unit; within 30x),True
+"signoff.metadata C_total within [Σground+Σcoupling, Σground+2Σcoupling]",True
+"signoff.equiv_res label bounded by SPEF *RES (0<r<=ΣR, scale sane)",True
+manifest has rc_health,True
+b rc_edge_* present + consistent shapes,True
+b manifest rc_edges == tensor,True
+c rc_edge_* present + consistent shapes,True
+c manifest rc_edges == tensor,True
+d rc_edge_* present + consistent shapes,True
+d manifest rc_edges == tensor,True
+e rc_edge_* present + consistent shapes,True
+e manifest rc_edges == tensor,True
+f rc_edge_* present + consistent shapes,True
+f manifest rc_edges == tensor,True
+b y_raw present + shape==y,True
+b y_raw NaN-parity with y (all slots),True
+"b y[:,3] == log1p(y_raw)",True
+"b y[:,4] == log1p(y_raw)",True
+"b y[:,5] == log1p(y_raw)",True
+b rc_edge_y_raw present + shape==rc_edge_y,True
+"b rc_edge_y[:,1] == log1p(rc_edge_y_raw)",True
+"b rc_edge_y[:,2] == log1p(rc_edge_y_raw)",True
+c y_raw present + shape==y,True
+c y_raw NaN-parity with y (all slots),True
+"c y[:,4] == log1p(y_raw)",True
+"c y[:,5] == log1p(y_raw)",True
+c edge_y_raw present + shape==edge_y,True
+c edge_y_raw NaN-parity with edge_y,True
+"c edge_y[:,3] == log1p(edge_y_raw)",True
+c rc_edge_y_raw present + shape==rc_edge_y,True
+"c rc_edge_y[:,1] == log1p(rc_edge_y_raw)",True
+d y_raw present + shape==y,True
+d y_raw NaN-parity with y (all slots),True
+"d y[:,3] == log1p(y_raw)",True
+"d y[:,5] == log1p(y_raw)",True
+d edge_y_raw present + shape==edge_y,True
+d edge_y_raw NaN-parity with edge_y,True
+"d edge_y[:,4] == log1p(edge_y_raw)",True
+d rc_edge_y_raw present + shape==rc_edge_y,True
+"d rc_edge_y[:,1] == log1p(rc_edge_y_raw)",True
+"d rc_edge_y[:,2] == log1p(rc_edge_y_raw)",True
+e y_raw present + shape==y,True
+e y_raw NaN-parity with y (all slots),True
+"e y[:,3] == log1p(y_raw)",True
+"e y[:,5] == log1p(y_raw)",True
+e edge_y_raw present + shape==edge_y,True
+e edge_y_raw NaN-parity with edge_y,True
+"e edge_y[:,4] == log1p(edge_y_raw)",True
+e rc_edge_y_raw present + shape==rc_edge_y,True
+"e rc_edge_y[:,1] == log1p(rc_edge_y_raw)",True
+"e rc_edge_y[:,2] == log1p(rc_edge_y_raw)",True
+f y_raw present + shape==y,True
+f y_raw NaN-parity with y (all slots),True
+f edge_y_raw present + shape==edge_y,True
+f edge_y_raw NaN-parity with edge_y,True
+"f edge_y[:,4] == log1p(edge_y_raw)",True
+f rc_edge_y_raw present + shape==rc_edge_y,True
+b ground cap y5 == log1p(SPEF ground) on net nodes,True
+b coupling edge count == SPEF cross-net signal pairs,True
+b coupling edges cross-net + label==log1p(SPEF coupling),True
+b resistance edges intra-net + non-negative label,True
+b rc_edge_y type/col separation,True
+d ground cap y5 broadcast to pins == net ground cap,True
+b ground cap y_raw == raw SPEF ground fF,True
+b coupling rc_edge_y_raw == raw SPEF coupling fF,True
+global_feat == metadata row,True
+netlist_graph cell count vs independent regex,True
+netlist_graph bipartite symmetric,True
+netlist_graph sampled port connectivity,True
+sum_pin_cap_fF p50 in physical range (0.3..100 fF),True
+hpwl_um >= 0,True
+num_drivers column not all-zero (>=1 on some signal net),True
+ext.nodes_gate rows == DEF COMPONENTS (truncation guard),True
+ext.gate area == liberty area,True
+ext.gate power == liberty leakage,True
+ext.gate x/y == DEF PLACED / dbu,True
+ext.gate orientation == DEF,True
+ext.cell_type_id single id per master,True
+ext.distinct liberty masters get distinct ids,True
+ext.sum_pin_cap_fF == Σ liberty load caps (sampled nets),True
+ext.nodes_net rows == DEF NETS (truncation guard),True
+ext.net pin_count == DEF conns,True
+ext.net num_drivers vs liberty/DEF dirs,True
+ext.net num_sinks vs liberty/DEF dirs,True
+ext.net hpwl == recomputed pin-center HPWL (LEF geometry; cell-origin fallback),True
+ext.net connects_macro_flag == DEF∩LEF-BLOCK truth,True
+ext.net num_drivers==0 nets genuinely have no driver (no-fill honesty),True
+ext.nodes_iopin rows == DEF PINS (truncation guard),True
+ext.iopin x/y/direction == DEF PINS,True
+ext.metadata num_cells/num_nets/num_ios == DEF section counts,True
+ext.metadata dbu == DEF UNITS,True
+ext.metadata die w/h == DEF DIEAREA,True
+ext.metadata tracks_per_layer numeric mean (was string→0 bug),True
+ext.global_feat[12] tracks nonzero,True
+ext.metadata V_nom == liberty nom_voltage,True
+ext.congestion cell_congestion == independent radius-4 bbox recompute,True
+ext.congestion label == mean sqrt(gaussian_util) over bbox,True
+ext.congestion label_raw == mean sqrt(util) over bbox,True
+ext.wirelength um == independent DEF route length (sampled),True
+ext.wirelength label == log1p(um),True
+ext.timing covers every sequential instance,True
+ext.irdrop canonical header (not a raw PDNSim dump),True
+ext.irdrop IR_Drop_mV physical (0..20% of supply),True
+"ext.irdrop label == log1p(IR/P95) above noise floor, else 0",True
+ext.b edges symmetric (undirected both ways),True
+ext.b no self-loops,True
+ext.b node_name unique within each type block,True
