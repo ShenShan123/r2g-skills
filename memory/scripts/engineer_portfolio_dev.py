@@ -24,6 +24,7 @@ from engineer_component_dev import (CODE, ROOT, SKILL, create_cell, digest, exec
 from dynamic_card import VERSION as DYNAMIC
 from engineer_binding import bind_memory
 from engineer_delegation import LIMIT, POLICY
+import repair_residual
 from portfolio_card import VERSION as PORTFOLIO
 from skill_observation import observation_for, select
 from t2_agent_dispatch import episode_budget
@@ -147,6 +148,7 @@ def prepare(previous, tools, evidence, first_cpu, only_design=None):
                platform='sky130hd',clock_ns=5,paper_data=False,write_back=False,model=harness.LLM_API_MODEL,
                max_requests_per_episode=3,max_engineer_trials=LIMIT,delegation_policy=POLICY,
                dynamic_policy=DYNAMIC,portfolio_policy=PORTFOLIO,online=online,
+               recovery_policy='bound-pending-restoration-v2',residual_metric=repair_residual.VERSION,
                pins={**external,**{str(p):digest(p) for p in files}})
     save(ROOT/'registration.json',reg)
     (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
@@ -277,6 +279,7 @@ def worker(index):
             settle(row,project)
         except Exception as exc:
             row.update(underlying_status=row['status'],status='ACCOUNTING_FAILURE',accounting_error=str(exc))
+        row['repair_residual']=repair_residual.measure(row,(row.get('final_observation') or {}).get('setup_wns'))
         row.update(ended=time.time(),wall_s=time.time()-row['started'])
         save(dest,row)
 
@@ -307,9 +310,10 @@ def dispatch():
                 row.update(status='TECHNICAL_WORKER_EXIT',exit_code=p.returncode,ended=time.time())
                 if (project/'reports/resource_ledger.jsonl').exists():
                     settle(row,project)
+                row['repair_residual']=repair_residual.unknown('no_terminal_observation')
                 save(path,row)
             rows.append({k:row.get(k) for k in ('name','status','reason','initial','costs','token_usage',
-                                                'engineer_charges','final_observation','wall_s')})
+                                                'engineer_charges','final_observation','repair_residual','wall_s')})
         save(ROOT/'comparison.json',dict(paper_data=False,portfolio_policy=PORTFOLIO,rows=rows))
         save(ROOT/'state.json',dict(phase='RUNNING' if workers else 'ENDED',pid=os.getpid(),
              active={name:p.pid for name,p in workers.items()},registered=len(reg['jobs']),finished=len(rows)))

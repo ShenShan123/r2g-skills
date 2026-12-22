@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import time
 
+import repair_residual
+
 
 def read(path):
     return json.loads(path.read_bytes())
@@ -46,10 +48,10 @@ def trial_result(x):
 
 def collect(path, control):
     if not path.is_file() or not path.stat().st_size:
-        return dict(status='WAITING', comparable=False)
+        return dict(status='WAITING', comparable=False,repair_residual=repair_residual.unknown('waiting'))
     r=read(path)
     if r['status']=='RUNNING':
-        return dict(status='RUNNING', comparable=False)
+        return dict(status='RUNNING', comparable=False,repair_residual=repair_residual.unknown('pending_signoff'))
     checks=[]
     costs=r.get('costs') or {}
     final=r.get('final') or {}
@@ -87,6 +89,12 @@ def collect(path, control):
     if type(wns) not in (int,float) or not abs(wns)<1e30:
         checks.append('wns')
         wns=None
+    residual=repair_residual.measure(r,wns)
+    if 'repair_residual' in r and residual!=r['repair_residual']:
+        checks.append('residual')
+        residual=repair_residual.unknown('receipt_mismatch')
+    if 'pair' in checks or 'status' in checks or 'ledger' in checks:
+        residual=repair_residual.unknown('unverified_comparison')
     steps=[]
     for d in (r.get('agent_run') or {}).get('decisions',[]):
         x=d.get('execution') or {}
@@ -96,13 +104,35 @@ def collect(path, control):
                           flow=x.get('flow_launched'),rolled_back=x.get('rolled_back'),
                           trial_wns=obs.get('setup_wns'),failures=obs.get('failed_checks'),
                           violations=obs.get('area_violations'),**trial_result(x)))
-    return dict(status=status,comparable=not checks,issues=checks,wns=wns,
+    return dict(status=status,comparable=not checks,issues=checks,wns=wns,repair_residual=residual,
                 minutes=round(r['wall_s']/60,1) if r.get('wall_s') else None,
                 plans=[dict(run=e['run'],plan=e['plan']) for e in events if e.get('type')=='engineering_repair_plan'],
                 grants=[{k:e.get(k) for k in ('origin','requested','authorized','pending','reason','type')}
                         for e in events if e.get('type') in ('engineering_delegation','engineering_delegation_ended')],
                 routes=dict(routes),steps=steps,experience_omission=summary,card_review=card_review(events),reason=r.get('reason'),**costs)
 
+
+
+def residual_table(rows):
+    md=['','## 修复残余','',
+        '残余率按终验仍失败的初始检查项数除以初始失败检查项数计算。每项检查只计一次。新增失败及面积超限另列。即使残余率为零，仍以严格终验判定成功。',
+        'Setup 缺口残余按最终负 WNS 的绝对值除以初始负 WNS 的绝对值计算。时序达标记为 0%，大于 100% 表示恶化。仅用终验状态，不计已回滚动作。','',
+        '|设计|版本|初始故障残余率 ↓|仍未通过|新增失败|Setup 缺口残余 ↓|',
+        '|---|---|---:|---|---|---:|']
+    for name,group in rows.items():
+        for label,r in group.items():
+            m=r.get('repair_residual') or {}
+            if m.get('status')!='MEASURED':
+                state='待终验' if r['status'] in ('RUNNING','WAITING') else 'UNKNOWN'
+                md.append(f'|{name}|{label}|{state}|—|—|—|')
+                continue
+            remaining='、'.join(m['remaining']) or '无'
+            new='、'.join(m['new']) or '无'
+            rate=f"{len(m['remaining'])}/{len(m['initial'])}（{m['fraction']:.1%}）"
+            deficit=m['setup_deficit_fraction']
+            wns=f'{deficit:.1%}' if deficit is not None else '不适用'
+            md.append(f'|{name}|{label}|{rate}|{remaining}|{new}|{wns}|')
+    return md
 
 
 def omission_table(rows):
@@ -184,6 +214,7 @@ def render(target, previous, baseline):
                              +'。动作相同不证明模型依赖了该经验。')
         for tr in review.get('transitions',[]):
             notes.append(f"- {name} 在第 {tr['sequence']} 步依据 {tr['consent']} 转向 {tr['goal']}。实际执行和验收另计。")
+    md+=residual_table(rows)
     md+=['','## 新版减对照','']+(notes or ['待新版完成签核及核账后计算。'])
     md+=['','## 修复顺序建议','']
     for name,group in rows.items():
