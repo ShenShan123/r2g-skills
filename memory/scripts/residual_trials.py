@@ -13,7 +13,7 @@ from bound_signoff import read_transition
 from effective_actions import active
 from engineering_pack import PACK, number
 from trial_phases import INVALID, joint_binding, measure, placement_budget
-from area_response import placement_opportunity, response
+from area_response import placement_opportunity, response, placement_response
 from t2a_envelope import effective_config, check_config
 
 
@@ -168,11 +168,22 @@ def diagnose(project,x,manifest):
                 cmd=_single(read('logs/3_3_place_gp.log'),r'^global_placement .+$').split()
                 if '-timing_driven' not in cmd or '-keep_resize_below_overflow' in cmd:
                     opportunity=0.
-            if not (change or opportunity):
+            # Record failed deferred trials even if no further edit can be made.
+            gp=_single(read('logs/3_3_place_gp.log'),r'^global_placement .+$').split()
+            keep=effective['GPL_KEEP_OVERFLOW']['value']
+            mode=None
+            flag='-keep_resize_below_overflow'
+            if '-timing_driven' in gp:
+                if keep in ('',None) and flag not in gp:
+                    mode='default'
+                elif (keep in ('0','0.0') and gp.count(flag)==1 and
+                      float(gp[gp.index(flag)+1])==0):
+                    mode='defer'
+            if not (change or opportunity or mode=='defer'):
                 return
-            area=dict(scope=old,placement_coverage=opportunity,budget=budget)
+            area=dict(scope=old,keep=mode,placement_coverage=opportunity,budget=budget)
             # Missing physical identity must not supply a response trend.
-            for file in ('results/1_2_yosys.v','results/3_5_place_dp.odb'):
+            for file in ('results/1_2_yosys.v','results/2_1_floorplan.odb','results/3_5_place_dp.odb'):
                 path=run/file
                 if path.is_file() and path.resolve()==path and path.stat().st_size:
                     with path.open('rb') as stream:
@@ -220,11 +231,15 @@ def _point(x,record,verified):
     return dict(state=state,controls={k:v for k,v in cfg.items() if k!='TNS_END_PERCENT'},
                 step=x['sequence'],scope=record['area']['scope'],run=record['trial_run'],
                 netlist=record['files'].get('results/1_2_yosys.v'),
+                common={k:v for k,v in cfg.items() if k not in ('TNS_END_PERCENT','GPL_KEEP_OVERFLOW')},
+                keep=record['area'].get('keep'),floorplan=record['files'].get('results/2_1_floorplan.odb'),
+                stages={k:[v['area'],v['setup_ns']] for k,v in ph['series'].items()},
+                wns=x['attempt_observation']['setup_wns'],tns=x['attempt_observation']['setup_tns'],
                 placement=record['files'].get('results/3_5_place_dp.odb'),
                 limit=ph['limit'],excess=ph['series']['finish']['area']-ph['limit'])
 
 
-def _card(m,x,record,verified,changes,trend=None):
+def _card(m,x,record,verified,changes,trend=None,placement_trend=None):
     live,proof,joint,state,config,_=verified
     obs=x['attempt_observation']
     p=Path(m.base.project)
@@ -244,7 +259,7 @@ def _card(m,x,record,verified,changes,trend=None):
         risk='Extra resizing may cost area or timing. Verify extracted DRV, hold and setup.'
     else:
         why+=f"Cell area first exceeded at {data['stage']}, final excess {data['excess_um2']} um2. "
-        if trend:
+        if trend and not placement:
             data['response']=trend
             why+=f"Endpoint scope {trend['prior_pct']:g}% to {trend['trial_pct']:g}% changed cell area by {-trend['saved_um2']:+g} um2. "
         if placement:
@@ -252,7 +267,14 @@ def _card(m,x,record,verified,changes,trend=None):
             data.update(lever='placement',coverage=record['area']['placement_coverage'],
                         gpl_growth_um2=round(budget['gross'],2),
                         downstream_growth_um2=round(budget['downstream_growth'],2))
-            why+=f"GPL added up to {data['gpl_growth_um2']} um2. Defer resize retention."
+            if placement_trend:
+                d=placement_trend
+                data.update(response=d,coverage=d['coverage'],review_only=d['review_only'])
+                why+=(f"Related GPL test at {d['scope']:g}% endpoints: placement area delta "
+                      f"{d['deltas']['globalplace']['area_um2']:+g}, final {-d['saved_um2']:+g} um2, "
+                      f"final setup delta {d['deltas']['finish']['setup_ns']:+.3f} ns. Reassess.")
+            else:
+                why+=f"GPL added up to {data['gpl_growth_um2']} um2. Defer resize retention."
             risk='Later stages can add area back. Verify timing, DRV and all areas.'
         else:
             if record['area']:
@@ -287,12 +309,13 @@ def options(m):
     points=[point for *_,point in verified if point]
     for x,record,state,point in reversed(verified):
         trend=response(point,points) if point else None
+        gp=placement_response(point,points) if point else None
         alternatives=[record['changes']]
         if point and record['area']['placement_coverage']>0:
             alternatives.append({'GPL_KEEP_OVERFLOW':'0.0'})
         for changes in alternatives:
             try:
-                card=_card(m,x,record,state,changes,trend)
+                card=_card(m,x,record,state,changes,trend,gp)
                 if card:
                     yield card
             except INVALID:

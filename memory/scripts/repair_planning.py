@@ -25,8 +25,20 @@ def weigh(option, score, ctx):
         reasons['no_pin_target'] = .5
     if path:
         exposure = min(1., path['sum_delay_ns']/ctx['deficit_ns'])
+        binding=option.get('_binding',{})
+        budget=(binding.get('tradeoff') or {}).get('placement_budget') or {}
         if edit.get('ADDER_MAP_FILE') == '':
-            reasons['remap_exposure'] = 1 + exposure
+            cover=budget.get('coverage')
+            if (ctx.get('product_hint') and number(cover) and 0<=cover<=1 and
+                    number(budget.get('excess')) and budget['excess']>0):
+                # A timing gain does not cancel the measured area liability.
+                # Coverage is a proxy, never a guarantee about a new mapping.
+                reasons['remap_exposure']=1+exposure*cover
+                reasons['parent_area_pressure']=1/(2-cover)
+            else:
+                reasons['remap_exposure'] = 1 + exposure
+        elif binding.get('product_hint') and binding['product_hint']==ctx.get('product_hint'):
+            reasons['product_endpoints']=1+min(1.,path['gap_ns']/path['sum_delay_ns'])
         elif family(edit) in ('early_repair', 'cts', 'abc'):
             reasons['unchanged_sum_mapping'] = 1/(1+exposure)
     if not reasons:
@@ -47,6 +59,8 @@ def order(ctx, selected, rows, goal):
     # Don't let SUM-path promotion resurrect a discarded parent's mapping
     # ahead of its correction. Keep a higher-scoring trial if one exists.
     supported=[(o,s) for o,s,_ in rows if s>0 and o.get('_binding',{}).get('residual')]
+    if not goal:
+        supported=[(o,s) for o,s in supported if not o['_binding']['residual'].get('review_only')]
     if supported:
         correction,score=max(supported,key=lambda pair:pair[1])
         best=max((s for o,s,lane in rows if lane=='trial' and o in selected),default=0.)
@@ -54,6 +68,21 @@ def order(ctx, selected, rows, goal):
             return [correction]+[o for o in selected if o is not correction][:1]
         return [selected[0],correction] if correction not in selected else selected
     if goal or not selected:
+        return selected
+    # An alternative synthesis may target the same arithmetic cone
+    # without retaining a parent mapping already rejected for area.
+    hint=ctx.get('product_hint')
+    structural=[(o,s) for o,s,lane in rows if lane=='trial' and s>0 and hint
+                and o.get('_binding',{}).get('product_hint')==hint]
+    if structural and not ctx.get('pin_conflict'):
+        probe,score=max(structural,key=lambda x:x[1])
+        rest=[o for o in selected if o is not probe]
+        best=max((v for o,v,lane in rows if o in rest and lane=='trial'),default=0.)
+        if not rest or (score>=best and all(lane=='trial' for o,_,lane in rows if o in rest)):
+            return [probe]+rest[:1]
+        from engineering_pack import NEAR_RATIO
+        if probe in selected or score>=best*NEAR_RATIO:
+            return [rest[0],probe]
         return selected
     path = priority_context(ctx)
     if path:
@@ -95,10 +124,14 @@ def plan(ctx, options, remaining, *, adaptive=False):
         # A proxy for area recovery must not look like an observed result.
         out['rejected_trial']={k:v for k,v in residual.items() if k in
             ('goal','stage','gain_ns','violations','excess_um2','lever','review_only')}
-        if residual.get('lever')=='placement':
+        if residual.get('review_only') and residual.get('lever')=='placement':
+            out['why']='Placement savings reversed downstream with worse final timing. Reconsider the mapping.'
+        elif residual.get('lever')=='placement':
             out['why']='Address earlier placement growth. Later stages may consume the savings.'
         elif residual.get('review_only'):
             out['why']='Measured endpoint response looks insufficient. Choose another lever or explicitly override.'
+    elif bind.get('product_hint'):
+        out['why']='Pre-opt product matches both path endpoints. Test recoding without discarding the platform adder map.'
     elif remaining_logic and not path and not conflict and not trade:
         out['why']=f'Residual setup gap {gap:.3f} ns. Re-evaluate logic ({logic:.3f} ns) on the current path.'
     elif trade:
@@ -156,3 +189,28 @@ def coverage(option, ctx, history):
     if binding.get('pressure'):
         info['active_pressure'] = binding['pressure']
     return info
+
+
+def continuation_cost(option,ctx,score):
+    """Compare within a score lane. No conversion of time to tokens or probability."""
+    from engineer_executor import restart
+    order=('synth','floorplan','place','cts','route','finish')
+    seconds=ctx.get('stage_seconds') or {}
+    action=args(option)
+    start=restart(action.get('rerun_from'),action)
+    if start not in order or not all(number(seconds.get(k)) and seconds[k]>=0 for k in order):
+        return score,None
+    full=sum(seconds[k] for k in order)
+    if not full:
+        return score,None
+    work=sum(seconds[k] for k in order[order.index(start):])
+    residual=option.get('_binding',{}).get('residual') or {}
+    exposure=1.-min(1.,max(0.,score))
+    if residual.get('review_only'):
+        exposure=1.
+    # Use observed stage time as the marginal cost proxy. A rollback
+    # additionally requires a full reflow. Neither term includes signoff.
+    weight=1/(1+exposure*work/full)
+    return score*weight,dict(stage=start,score_before_cost=score,work_s_proxy=work,
+                             rollback_extra_s_proxy=full,weight=weight,
+                             review_only=bool(residual.get('review_only')))

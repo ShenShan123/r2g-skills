@@ -117,3 +117,40 @@ def rebound(project,verdict,kept,*,snapshot=None):
                 'prior_run_evidence':proof['hashes']}
     except INVALID:
         return
+
+
+def restoration_identity(project,turn,verdict,*,snapshot=None):
+    """Full-signoff DEV only. A clean reflow must reproduce the saved physical state."""
+    from effective_actions import active
+    result=dict(turn=turn,status='UNKNOWN')
+    try:
+        old=project/'reports/t2a-rollback'/turn
+        if not (turn.startswith('turn-') and turn[5:].isdigit() and old.resolve()==old):
+            return result
+        prior,a=read_transition(project,None,snapshot=old,verify_drc=True)
+        now,b=read_transition(project,verdict,snapshot=snapshot,verify_drc=True,
+                              action_id=recovery_id(project,turn))
+        if any(x.get('status')!='MEASURED_SIGNOFF' for x in (prior,now)):
+            return dict(result,reason='unmeasured')
+        left,right=[project/'backend'/x['run'] for x in (prior,now)]
+        result.update(before=left.name,after=right.name)
+        if (left==right or not _charged_recovery(project,right,0)
+                or load(right/'cleanup.json')!={'from_stage':'','clean_all_rc':0,'status':'PASS'}):
+            return dict(result,reason='ownership')
+        states=[active(project,root,proof) for root,proof in ((old,a),(snapshot or project,b))]
+        if not all(states):
+            return dict(result,reason='unbound_inputs')
+        artifacts={}
+        for name in ('1_2_yosys.v','1_synth.odb','2_1_floorplan.odb','3_5_place_dp.odb','6_final.def'):
+            paths=[root/'results'/name for root in (left,right)]
+            if any(p.resolve()!=p or not p.stat().st_size for p in paths):
+                return dict(result,reason='missing_artifact')
+            artifacts[name]=[digest(p) for p in paths]
+        changed=[name for name,(x,y) in artifacts.items() if x!=y]
+        if states[0]!=states[1]:
+            changed.append('bound_inputs_or_layout')
+        if now!={**prior,'run':now['run']}:
+            changed.append('measured_signoff')
+        return dict(result,artifacts=artifacts,changed=changed,status='MISMATCH' if changed else 'MATCH')
+    except INVALID as exc:
+        return dict(result,reason=type(exc).__name__)

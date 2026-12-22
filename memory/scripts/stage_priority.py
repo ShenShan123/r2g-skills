@@ -6,7 +6,7 @@ from hashlib import sha256
 from trial_phases import STAGES, INVALID, next_pair
 
 
-def measured(run, observed, verdict):
+def measured(run, observed, verdict, *, allow_suffix=False):
     """Accept only complete, owned, ordered stages whose final values match signoff."""
     try:
         if observed['status']!='MEASURED_SIGNOFF' or observed['run']!=run.name or verdict['judged_run']!=run.name:
@@ -20,18 +20,25 @@ def measured(run, observed, verdict):
             hashes[name]=sha256(data).hexdigest()
             return data
         stages=list(map(json.loads,read('stage_log.jsonl').splitlines()))
-        if ([s['stage'] for s in stages]!=['synth','floorplan','place','cts','route','finish']
+        order=['synth','floorplan','place','cts','route','finish']
+        fresh=[s['stage'] for s in stages]
+        if (not fresh or fresh!=(order[-len(fresh):] if allow_suffix else order)
                 or any(s['status']!=0 for s in stages)):
             return
         area=verdict['envelope']['area']['metrics']['stdcell']
         if area['ref_stage']!='initial_2_1_floorplan' or not (area['ref']>0 and area['cap']>=0):
             return
         stages=list(STAGES)
-        cts,=[x for x in map(json.loads,read('executor.jsonl').splitlines()) if x['stage']=='cts']
-        if cts['cts_input']=='3_6_place_repair_timing':
-            stages.insert(3,cts['cts_input'])
-        elif cts['cts_input']!='3_5_place_dp':
-            return
+        # Incremental reports may contain inherited rows. Never compare them.
+        start={'synth':0,'floorplan':0,'place':1,'cts':3,'route':4,'finish':5}[fresh[0]]
+        stages=stages[start:]
+        if 'cts' in fresh:
+            cts,=[x for x in map(json.loads,read('executor.jsonl').splitlines()) if x['stage']=='cts']
+            if cts['cts_input']=='3_6_place_repair_timing':
+                if 'place' in fresh:
+                    stages.insert(stages.index('4_1_cts'),cts['cts_input'])
+            elif cts['cts_input']!='3_5_place_dp':
+                return
         rows={}
         for stage in stages:
             pairs=json.loads(read('logs/'+stage+'.json'),object_pairs_hook=list)
@@ -104,3 +111,23 @@ def discount(option, context, score):
         return score,None
     return score/(1.+risk),dict(run=profile['run'],window=[start,end],area_delta_um2=a1-a0,
             setup_delta_ns=w1-w0,final_margin_um2=limit-area,soft_risk=risk,prior_score=score)
+
+
+def contrast(project,previous,prior_verdict,attempted,verdict):
+    """Across runs, use only freshly executed stages with matching signoff units."""
+    try:
+        a,b=[measured(project/'backend'/obs['run'],obs,v,allow_suffix=True)
+             for obs,v in ((previous,prior_verdict),(attempted,verdict))]
+        if (not a or not b or a['run']==b['run'] or a['limit']!=b['limit']):
+            return dict(status='UNKNOWN')
+        deltas={k:dict(stdcell_um2=round(v[0]-a['rows'][k][0],3),
+                       setup_ns=round(v[1]-a['rows'][k][1],6))
+                for k,v in b['rows'].items() if k in a['rows']}
+        final=deltas['6_report']
+        return dict(status='MEASURED',prior=a['run'],trial=b['run'],deltas=deltas,
+                    stdcell_limit_um2=a['limit'],final_headroom_um2=round(a['limit']-b['rows']['6_report'][0],3),
+                    area_savings_lost=final['stdcell_um2']>=0 and any(x['stdcell_um2']<0 for x in deltas.values()),
+                    setup_gain_lost=final['setup_ns']<=0 and any(x['setup_ns']>0 for x in deltas.values()),
+                    evidence=[a['hashes'],b['hashes']])
+    except INVALID:
+        return dict(status='UNKNOWN')

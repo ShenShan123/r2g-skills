@@ -35,6 +35,12 @@ def factors(option, context):
         coverage=residual.get('coverage',1.)
         relevance=(1.+min(1.,_number(coverage)))/2
         kind=residual['goal']
+    elif (option.get('id')=='booth_mul' and edit=={'R2G_USE_BOOTH':'1'}
+            and binding.get('product_hint') and binding['product_hint']==context.get('product_hint')
+            and binding['product_hint'] in facts.get('booth_shapes_preopt',[])):
+        fit=min(1.,logic/gap) if gap else 0.
+        relevance=logic/(logic+gap) if logic else 0.
+        kind='product_path_hypothesis'
     elif edit.get('R2G_FA_MODE')=='full':
         # A count of mapped half adders cannot establish critical-path benefit.
         return dict(target='unproven_structure',fit=0.,relevance=0.,risk=risk,score=0.,changes=len(edit))
@@ -91,6 +97,9 @@ def factors(option, context):
     # Area evidence travels only with the proposal that keeps this mapping.
     detail={}
     if residual and 'lever' in residual:
+        measured=residual.get('response') or {}
+        if measured.get('weight'):
+            score*=measured['weight']
         detail.update(lever=residual['lever'],coverage=residual.get('coverage'),
                       observed_response=residual.get('response'),review_only=residual.get('review_only',False))
     if kind=='resize':
@@ -181,7 +190,9 @@ def describe(option):
     elif 'R2G_FA_MODE' in edit:
         change='Keep platform map. Extract only half adders instead of disabling all adder mapping.'
     else:
-        change='Keep platform map. Test Booth on variable multipliers. Criticality unknown.'
+        change=('Keep platform map. Test Booth alone on a product matching the path endpoints.'
+                if binding.get('product_hint') else
+                'Keep platform map. Test Booth on variable multipliers. Criticality unknown.')
     joint=binding.get('joint')
     drc='' if not joint else f" DRC {sum(joint['drc_before'].values())} to {sum(joint['drc_after'].values())}."
     note=(f"Rolled back remap improved WNS by {trial['wns_gain']:.3f} ns.{drc} "

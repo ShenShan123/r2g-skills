@@ -11,7 +11,7 @@ from trial_selection import describe
 
 import portfolio_evidence as evidence
 
-VERSION = 'portfolio-v11'
+VERSION = 'portfolio-v12'
 CROSS_GOAL='setup_then_area'
 ADAPTIVE='setup_then_compensate'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
@@ -201,6 +201,11 @@ class PortfolioCard(DynamicCard):
 
     def bind_repair_context(self,context,verdict):
         super().bind_repair_context(context,verdict)
+        # Reuse only the latest complete stage-time sample in this episode.
+        # It confers no evidence about the new layout or its repairability.
+        costs=(context or {}).get('stage_seconds',{})
+        if all(k in costs for k in ('synth','floorplan','place','cts','route','finish')):
+            self.cost_sample=(context['proof']['run'],dict(costs))
         self.state_warnings=[]
         if not self.failed_mappings or not (context or {}).get('setup'):
             return
@@ -276,7 +281,12 @@ class PortfolioCard(DynamicCard):
         import repair_planning as planning
         stages={}
         adjustments={}
+        costs={}
         context=getattr(self.base,'repair_context',None) or {}
+        cost_context=context
+        sample=getattr(self,'cost_sample',None)
+        if sample:
+            cost_context=dict(context,stage_seconds=sample[1])
         for o,s,source in unique.values():
             value,detail=discount(o,context,evidence.discount(o,s,failures))
             if detail:
@@ -284,6 +294,9 @@ class PortfolioCard(DynamicCard):
             value,reason=planning.weigh(o,value,context)
             if reason:
                 adjustments[identity(o)]=reason
+            value,cost=planning.continuation_cost(o,cost_context,value)
+            if cost:
+                costs[identity(o)]=dict(cost,sample_run=sample[0] if sample else context.get('proof',{}).get('run'))
             rows.append((o,value,source))
         selected = planning.order(context, evidence.suggestions(rows), rows, b.goal)
         if b.goal:
@@ -297,6 +310,7 @@ class PortfolioCard(DynamicCard):
             self.event('engineering_menu',dict(
                 candidates=[dict(skill=o['id'], score=s, score_source=source,
                                  coverage=planning.coverage(o,context,getattr(self,'adder_evidence',{})),
+                                 continuation_cost=costs.get(identity(o)),
                                  plan_adjustment=adjustments.get(identity(o)),
                                  stage_adjustment=stages.get(identity(o)),
                                  mechanism=family(args(o)['set'])) for o,s,source in rows],
@@ -318,6 +332,7 @@ class PortfolioCard(DynamicCard):
         return hits[0] if len(hits)==1 else None
 
     def present_menu(self,observation):
+        from engineer_executor import restart
         cards=[]
         self.offers={}
         from experience_audit import current
@@ -325,7 +340,7 @@ class PortfolioCard(DynamicCard):
             offer=self._offer(o,token)
             a=args(o)
             card=dict(id=o['id'],tool_id=offer['tool_id'],source='engineer_experience',
-                       authority='optional_reference',set=a['set'],unset=[],rerun_from=a['rerun_from'],
+                       authority='optional_reference',set=a['set'],unset=[],rerun_from=restart(a['rerun_from'],a),
                        why=o.get('difference',o['current_match']),risk=o['risk'],
                        area=forecast(o, self.adder_evidence,
                                      (getattr(self.base, 'repair_context', None) or {}).get('deficit_ns')))

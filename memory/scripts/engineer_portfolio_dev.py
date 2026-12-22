@@ -178,6 +178,7 @@ def online_settings(project, job, reg):
         require(digest(path)==reg['component_evidence'],'Evidence drift')
         os.environ[EVIDENCE]=str(path)
     env = settings(project,job['cpus'],'base')
+    env['R2G_VERIFY_RESTORED_LAYOUT']='1'
     os.environ['R2G_ACTION_ID']=env['R2G_ACTION_ID']=job['name']+':initial'
     return env
 

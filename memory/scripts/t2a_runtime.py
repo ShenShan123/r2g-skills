@@ -531,6 +531,19 @@ def recover_execution(H, project, env, final=False):
         marker_data['failed_recovery']={'config_sha256':config_sha,'sdc_sha256':sdc_sha,'recovery_rc':code}
         temporary=marker.with_suffix('.tmp');temporary.write_text(A.stable(marker_data)+'\n');temporary.replace(marker)
         return {**verdict,'accepted':False,'execution_recovery':'UNVERIFIED'}
+    if env.get('R2G_VERIFY_RESTORED_LAYOUT')=='1':
+        from continuity import restoration_identity
+        identity=(restoration_identity(project,turn,verdict) if turn and len(new_runs)==1
+                  and next(iter(new_runs)).name==verdict.get('judged_run') else {'status':'UNKNOWN'})
+        event(H,project,'restoration_identity',identity)
+        if identity['status']!='MATCH':
+            marker_data['failed_recovery']=dict(config_sha256=config_sha,sdc_sha256=sdc_sha,
+                                                 recovery_rc=code,identity=identity)
+            temporary=marker.with_suffix('.tmp')
+            temporary.write_text(A.stable(marker_data)+'\n')
+            temporary.replace(marker)
+            return {**verdict,'accepted':False,'execution_recovery':'UNVERIFIED',
+                    'verification_stop':'restoration_identity_'+identity['status']}
     if measured_quality_failure:
         event(H,project,'restored_execution_quality_failure',{
             'run_dir':str(next(iter(new_runs))),'accepted':False,'continuation_only':True,

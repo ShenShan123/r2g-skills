@@ -53,15 +53,20 @@ def restart(stage, applied, config=None):
     if edits & {ABC,'ABC_AREA','ADDER_MAP_FILE','SWAP_ARITH_OPERATORS','OPENROAD_HIERARCHICAL',
                 'R2G_FA_MODE','R2G_USE_BOOTH','SYNTH_HIERARCHICAL'}:
         return 'synth'
-    if edits & {'CORE_UTILIZATION','DIE_AREA','CORE_AREA','CORE_ASPECT_RATIO','CORE_MARGIN'} and stage!='synth':
+    if edits & {'CORE_UTILIZATION','DIE_AREA','CORE_AREA','CORE_ASPECT_RATIO','CORE_MARGIN',
+                'MIN_ROUTING_LAYER','MAX_ROUTING_LAYER','ROUTING_LAYER_ADJUSTMENT'} and stage!='synth':
         return 'floorplan'
-    if stage in ('cts','route') and 'TNS_END_PERCENT' in edits and (config or {}).get('ENABLE_PLACE_REPAIR_TIMING')=='1':
-        return 'place'
-    if stage in ('cts','route') and edits & {'R2G_PIN_AVOID','GPL_KEEP_OVERFLOW','ENABLE_PLACE_REPAIR_TIMING',
+    # floorplan.tcl calls repair_timing_helper before placement in this flow.
+    if stage!='synth' and edits & {'SETUP_SLACK_MARGIN','TNS_END_PERCENT'}:
+        return 'floorplan'
+    if stage in ('cts','route','finish') and edits & {'R2G_PIN_AVOID','GPL_KEEP_OVERFLOW','ENABLE_PLACE_REPAIR_TIMING',
             'GPL_ROUTABILITY_DRIVEN','GPL_TIMING_DRIVEN','PLACE_DENSITY','PLACE_DENSITY_LB_ADDON',
             'CELL_PAD_IN_SITES_GLOBAL_PLACEMENT','CELL_PAD_IN_SITES_DETAIL_PLACEMENT'}:
         return 'place'
-    return 'cts' if stage=='route' and edits & {'SETUP_SLACK_MARGIN','TNS_END_PERCENT'} else stage
+    if stage=='finish' and edits & {'R2G_ROUTE_SLEW_MARGIN','R2G_ROUTE_CAP_MARGIN',
+            'MAX_REPAIR_ANTENNAS_ITER_GRT','MAX_REPAIR_ANTENNAS_ITER_DRT','SKIP_ANTENNA_REPAIR'}:
+        return 'route'
+    return stage
 
 
 def require(ok, msg):
@@ -147,6 +152,16 @@ def audit(stage, cfg, logs, objects):
             require(len(lines)==1,'Expected one route repair_design')
             values=re.findall(r' -'+name.lower()+r'_margin +(\S+)',lines[0])
             require(len(values)==1 and Decimal(values[0])==Decimal(cfg[key]),'Route argument mismatch '+key)
+            out[key]=cfg[key]
+    if stage=='floorplan' and cfg.get('REMOVE_ABC_BUFFERS')!='1':
+        text=log('2_1_floorplan.log')
+        for key,flag in [('TNS_END_PERCENT','-repair_tns'),('SETUP_SLACK_MARGIN','-setup_margin')]:
+            if cfg.get(key) in (None,''):
+                continue
+            commands=re.findall(r'^repair_timing .+$',text,re.M)
+            require(len(commands)==1,'Missing or ambiguous floorplan repair_timing')
+            values=re.findall(r' '+flag+r' +(\S+)',commands[0])
+            require(len(values)==1 and Decimal(values[0])==Decimal(cfg[key]),'Floorplan argument mismatch '+key)
             out[key]=cfg[key]
     if stage=='cts' or (stage=='place' and cfg.get('ENABLE_PLACE_REPAIR_TIMING')=='1'):
         text=log('4_1_cts.log' if stage=='cts' else '3_6_place_repair_timing.log')

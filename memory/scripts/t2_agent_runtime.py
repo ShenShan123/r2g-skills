@@ -322,6 +322,12 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
     row.update(comparison=comparison,target_progress=progress,verdict=verdict,status='FAILED_NATIVE' if known_native else 'UNVERIFIED' if unverified else
                'REGRESSION' if comparison['regressions'] else 'FAILED' if reject else 'RETAINED')
     row['rolled_back']=reject
+    if tracked and env.get('R2G_VERIFY_RESTORED_LAYOUT')=='1' and not unverified:
+        from stage_priority import contrast
+        feedback=contrast(project,previous,current_verdict,attempted,verdict)
+        row['stage_feedback']=feedback
+        T.event(H,project,'engineering_stage_feedback',dict(sequence=sequence,rolled_back=reject,
+                forecast=row.get('area_forecast'),feedback=feedback))
     if tracked and reject and row.get('prior_timing_delta') and attempted.get('area_violations'):
         from trial_phases import measure
         phases=measure(project,row)
@@ -541,7 +547,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
-        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11'):
+        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12'):
             from compact_engineer_request import messages as compact_messages
             messages=compact_messages(H.CFG['platform'],observation,transcript,context)
         else:
@@ -624,7 +630,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                         row['declined_identity']=memory.offers[declined]['identity']
                         if offered and offered['tool_id']!=declined:memory.offer=offered
                     del args['decline_tool_id']
-        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11') and hasattr(memory,'log_choices'):
+        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12') and hasattr(memory,'log_choices'):
             memory.log_choices(row,error)
         transcript.append({'role':'assistant','content':content})
         if error:

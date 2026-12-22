@@ -29,6 +29,7 @@ def path_evidence(report):
         # Re-size and buffering alone do not identify a new structural path.
         chain=[(pin, re.sub(r'_\d+$','',cell)) for _,pin,cell in arcs
                if not cell.startswith(('buf_', 'clkbuf_'))]
+        identity['registers']=[block.split()[0],endpoint.group(1)]
         identity['family']=sha256(json.dumps([names,chain]).encode()).hexdigest()
     return {**identity,'sum_arcs': len(sums), 'sum_delay_ns': round(sum(sums), 3),
             'logic_delay_ns': round(logic, 3),
@@ -74,7 +75,11 @@ def capture(project, verdict, *, snapshot=None):
         vals = re.findall(r'^'+label+r' max\s+(-?\d+(?:\.\d+)?)\s*$', report, re.M)
         if len(vals) != 1 or abs(float(vals[0])-observed[name]) > .005001:
             return out
-    stages = {s['stage']: s['status'] for s in map(json.loads, read('stage_log.jsonl').splitlines())}
+    rows=list(map(json.loads, read('stage_log.jsonl').splitlines()))
+    stages = {s['stage']: s['status'] for s in rows}
+    if len(stages)==len(rows):
+        out['stage_seconds']={s['stage']:s['elapsed_s'] for s in rows if s['status']==0
+                              and type(s.get('elapsed_s')) in (int,float) and 0<=s['elapsed_s']<1e30}
     if stages.get('finish') != 0 or stages.get('cts') != 0:
         return out
     cfg = json.loads((run/'effective-config.json').read_bytes())['effective']
@@ -120,6 +125,11 @@ def capture(project, verdict, *, snapshot=None):
                 for k in ('abc','fa_pre_mapped','preopt_mul_operands_not_path_proof','booth_shapes_preopt'):
                     facts.pop(k,None)
                 facts['abc_inherited']='UNKNOWN'
+        if facts.get('booth_shapes_preopt'):
+            from engineer_trials import path_multiplier,CANONICAL
+            shape=path_multiplier(read(CANONICAL),path.get('registers'))
+            if shape in facts['booth_shapes_preopt']:
+                out['product_hint']=shape
     out.update(facts=facts, path=path, deficit_ns=-observed['setup_wns'])
     return out
 
