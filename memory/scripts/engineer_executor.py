@@ -84,6 +84,17 @@ def audit(stage, cfg, logs, objects):
         script = 'abc_speed_gia_only.script' if swap else (
                 'abc_area.script' if cfg['ABC_AREA']=='1' else 'abc_speed.script')
         ps = cfg[ABC]
+        if ps=='5' and script=='abc_area.script':
+            # The original SDC-derived driver argument is not a 5 ps internal target.
+            path = objects / script
+            sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            require(sha=='58859a054b67f8334f9d20340657ef950f5acb865719c1ac303fd31f0cac03bf'
+                    and text.splitlines().count('R2G_STOCK_AREA '+sha)==1,
+                    'Unverified Table 2 stock script')
+            call, = re.findall(r'^abc(?:_new)? -script .*$',text,re.M)
+            require(call.startswith('abc -script '+str(path)+' ') and ' -D 5 ' in call+' ',
+                    'Wrong Table 2 ABC invocation')
+            return dict(stage='synth',abc_script=script,ps=None,sha256=sha,stock_driver_arg=5)
         require(ps in ('4000','4500','5000'), 'Unregistered delay target')
         raw = (objects/script).read_bytes()
         digest = hashlib.sha256(raw).hexdigest()

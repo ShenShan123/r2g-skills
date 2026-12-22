@@ -141,12 +141,13 @@ def prepare(previous, audit, sky, tools, width):
         save(control,dict(observation=expected,controls=base,repository=t['source_repository']))
         manifest['allowlist']['ADDER_MAP_FILE']=dict(type='enum',values=[''])
         dev.executor.configure(manifest)
+        manifest['initial_mapping']='table2-stock-area-v1'
         manifest['allowlist']['R2G_PIN_AVOID']=dict(type='enum',values=['1'])
         name=i+'--TEHM'
         cpus=list(range(64+8*(n%width),72+8*(n%width)))
         cfg=dev.create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
         project=ROOT/'episodes'/name
-        require(cfg.get('ABC_AREA')=='1' and cfg.get(dev.executor.ABC)=='5000' and cfg.get('ADDER_MAP_FILE')
+        require(cfg.get('ABC_AREA')=='1' and cfg.get(dev.executor.ABC)=='5' and cfg.get('ADDER_MAP_FILE')
                 and (project/'constraints/config.mk').read_text()==first['final_config'].replace(
                     raw['project']+'/',str(project)+'/'), 'Preflight configuration mismatch: '+i)
         paths=[control,project/'manifest.json',project/'constraints/config.mk',

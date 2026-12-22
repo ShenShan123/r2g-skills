@@ -17,6 +17,17 @@ import t2a_envelope as E
 def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def stock_mapping(manifest, config):
+    # Reproduce the unedited Table 2 synthesis even on a full rollback.
+    # Any explicit mapping change enters the engineering delay-binding contract.
+    if manifest.get('initial_mapping') != 'table2-stock-area-v1':
+        return False
+    keys = ('ABC_AREA', 'ABC_CLOCK_PERIOD_IN_PS', 'ADDER_MAP_FILE', 'R2G_FA_MODE',
+            'R2G_USE_BOOTH', 'SWAP_ARITH_OPERATORS', 'OPENROAD_HIERARCHICAL', 'SYNTH_HIERARCHICAL')
+    return (config.get('ABC_AREA') == '1' and
+            all(config.get(k) == manifest['initial_config'].get(k) for k in keys))
+
+
 def make_arguments(manifest, project, environment):
     """Bind explicitly selected, permitted knobs above platform Make defaults.
 
@@ -33,7 +44,7 @@ def make_arguments(manifest, project, environment):
         default=period(manifest)
         if ABC in immutable or default not in manifest['allowlist'][ABC]['values']:
             raise ValueError('ABC target outside contract')
-        if ABC not in keys:
+        if ABC not in keys and not stock_mapping(manifest,config):
             keys.append(ABC)
             config[ABC]=default
     return [k+'='+config[k] for k in keys]
@@ -45,7 +56,10 @@ def verify(manifest, project, executed, values, environment):
     if manifest.get('engineer_executor'):
         from engineer_executor import ABC,period
         row=values.get(ABC,{})
-        if row.get('origin')!='command line' or row.get('value')!=config.get(ABC,period(manifest)):
+        if stock_mapping(manifest, config):
+            if row.get('origin')!='file' or row.get('value')!='5' or period(manifest)!='5000':
+                errors.append({'kind':'stock_mapping_drift'})
+        elif row.get('origin')!='command line' or row.get('value')!=config.get(ABC,period(manifest)):
             errors.append({'kind':'unbound_abc_delay'})
 
     # run_orfs adds these as later command-line overrides, outside Make's query.

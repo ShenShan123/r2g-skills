@@ -30,3 +30,23 @@ def test_wrong_size_is_not_a_cohort(tmp_path):
     (tmp_path/'summary.csv').write_text('group,method,n,ids\nSKY100_three,TEHM,1,X\n')
     (tmp_path/'cells.csv').write_text('batch,arm\n')
     with pytest.raises(ValueError):cohort.roster(tmp_path)
+
+
+def test_stock_mapping_only_on_unchanged_synthesis():
+    from t2a_effective_config import stock_mapping
+    base={'ABC_AREA':'1'}
+    man=dict(initial_config=base,initial_mapping='table2-stock-area-v1')
+    assert stock_mapping(man,base)
+    assert stock_mapping(man,dict(base,CORE_UTILIZATION='25'))
+    assert not stock_mapping({},base)
+    for edit in [dict(ABC_AREA='0'),dict(ADDER_MAP_FILE=''),dict(ABC_CLOCK_PERIOD_IN_PS='5000'),
+                 dict(R2G_FA_MODE='half'),dict(R2G_USE_BOOTH='1')]:
+        assert not stock_mapping(man,{**base,**edit})
+
+
+def test_unverified_stock_script_rejected(tmp_path):
+    from engineer_executor import audit
+    (tmp_path/'abc_area.script').write_text('map')
+    (tmp_path/'1_2_yosys.log').write_text('R2G_STOCK_AREA bad')
+    with pytest.raises(ValueError,match='Unverified'):
+        audit('synth',dict(ABC_AREA='1',ABC_CLOCK_PERIOD_IN_PS='5'),tmp_path,tmp_path)
