@@ -119,7 +119,7 @@ def rebound(project,verdict,kept,*,snapshot=None):
         return
 
 
-def restoration_identity(project,turn,verdict,*,snapshot=None):
+def restoration_identity(project,turn,verdict,*,snapshot=None,pending_marker=None):
     """Full-signoff DEV only. A clean reflow must reproduce the saved physical state."""
     from effective_actions import active
     result=dict(turn=turn,status='UNKNOWN')
@@ -128,10 +128,20 @@ def restoration_identity(project,turn,verdict,*,snapshot=None):
         if not (turn.startswith('turn-') and turn[5:].isdigit() and old.resolve()==old):
             return result
         prior,a=read_transition(project,None,snapshot=old,verify_drc=True)
-        now,b=read_transition(project,verdict,snapshot=snapshot,verify_drc=True,
-                              action_id=recovery_id(project,turn))
-        if any(x.get('status')!='MEASURED_SIGNOFF' for x in (prior,now)):
-            return dict(result,reason='unmeasured')
+        if pending_marker is None:
+            now,b=read_transition(project,verdict,snapshot=snapshot,verify_drc=True,
+                                  action_id=recovery_id(project,turn))
+        else:
+            from bound_signoff import _read_pending_recovery
+            if snapshot is not None:
+                return dict(result,reason='snapshot_is_not_live_recovery')
+            try:
+                now,b=_read_pending_recovery(project,verdict,turn,pending_marker)
+            except ValueError as exc:
+                return dict(result,reason=str(exc))
+        for side,obs in [('prior',prior),('recovery',now)]:
+            if obs.get('status')!='MEASURED_SIGNOFF':
+                return dict(result,side=side,reason=obs.get('reason','unmeasured'))
         left,right=[project/'backend'/x['run'] for x in (prior,now)]
         result.update(before=left.name,after=right.name)
         if (left==right or not _charged_recovery(project,right,0)

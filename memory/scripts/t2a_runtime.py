@@ -460,7 +460,22 @@ def _recovery_stop(code):
 def recover_execution(H, project, env, final=False):
     marker=project/'reports/t2a-workspace-unsafe.json'
     if not marker.exists():return None
-    marker_data=json.loads(marker.read_text())
+    marker_bytes=marker.read_bytes()
+    marker_data=json.loads(marker_bytes)
+    verify_layout=env.get('R2G_VERIFY_RESTORED_LAYOUT')=='1'
+
+    def marker_changed():
+        if not verify_layout:
+            return False
+        try:
+            return marker.resolve()!=marker or marker.read_bytes()!=marker_bytes
+        except OSError:
+            return True
+
+    def conflict():
+        event(H,project,'restoration_marker_changed',{'reason':'rollback transaction changed'})
+        return dict(accepted=False,execution_recovery='UNVERIFIED',verification_stop='recovery_marker_changed')
+
     config_sha=hashlib.sha256((project/'constraints/config.mk').read_bytes()).hexdigest()
     sdc=project/'constraints/constraint.sdc'
     sdc_sha=hashlib.sha256(sdc.read_bytes()).hexdigest() if sdc.exists() else None
@@ -497,6 +512,8 @@ def recover_execution(H, project, env, final=False):
     code=H.run(['bash',H.FLOW/'run_orfs.sh',project,H.CFG['platform']],recovery_env,project/'eval_arm.log',timeout)
     event(H,project,'restored_state_reflow',{'rc':code,'purpose':purpose,'from_stage':'full_clean',
           'reason':'same restored config, not a new repair candidate'})
+    if marker_changed():
+        return conflict()
     if code:
         new_runs=set((project/'backend').glob('RUN_*'))-before
         baseline=marker_data.get('baseline_partial') or {}
@@ -505,7 +522,7 @@ def recover_execution(H, project, env, final=False):
         matching=bool(proof and baseline_now==baseline and baseline.get('status')=='KNOWN_INCOMPLETE' and all(
             baseline.get(k)==proof[k] for k in ('config_sha256','sdc_sha256','manifest_sha256')))
         charged=bool(proof and _charged_recovery(project,Path(proof['run_dir']),2))
-        if matching and charged and _refresh_partial_evidence(H,project,recovery_env,Path(proof['run_dir'])):
+        if not verify_layout and matching and charged and _refresh_partial_evidence(H,project,recovery_env,Path(proof['run_dir'])):
             event(H,project,'restored_partial_execution',{'baseline':baseline,'recovery':proof,
                   'accepted':False,'continuation_only':True,'no_extra_repair_opportunity':True})
             marker.unlink()
@@ -522,6 +539,8 @@ def recover_execution(H, project, env, final=False):
     H.run(['python3',H.SKILL/'scripts/extract/extract_ppa.py',project,project/'reports/ppa.json'],
           recovery_env,project/'eval_arm.log',600)
     verdict=H.final_verdict(project,recovery_env,project/'eval_arm.log')
+    if marker_changed():
+        return conflict()
     new_runs=set((project/'backend').glob('RUN_*'))-before
     measured_quality_failure=bool(len(new_runs)==1 and
         _completed_quality_failure(project,next(iter(new_runs)),recovery_env,verdict))
@@ -531,11 +550,13 @@ def recover_execution(H, project, env, final=False):
         marker_data['failed_recovery']={'config_sha256':config_sha,'sdc_sha256':sdc_sha,'recovery_rc':code}
         temporary=marker.with_suffix('.tmp');temporary.write_text(A.stable(marker_data)+'\n');temporary.replace(marker)
         return {**verdict,'accepted':False,'execution_recovery':'UNVERIFIED'}
-    if env.get('R2G_VERIFY_RESTORED_LAYOUT')=='1':
+    if verify_layout:
         from continuity import restoration_identity
-        identity=(restoration_identity(project,turn,verdict) if turn and len(new_runs)==1
+        identity=(restoration_identity(project,turn,verdict,pending_marker=marker_bytes) if turn and len(new_runs)==1
                   and next(iter(new_runs)).name==verdict.get('judged_run') else {'status':'UNKNOWN'})
         event(H,project,'restoration_identity',identity)
+        if marker_changed():
+            return conflict()
         if identity['status']!='MATCH':
             marker_data['failed_recovery']=dict(config_sha256=config_sha,sdc_sha256=sdc_sha,
                                                  recovery_rc=code,identity=identity)
@@ -548,6 +569,8 @@ def recover_execution(H, project, env, final=False):
         event(H,project,'restored_execution_quality_failure',{
             'run_dir':str(next(iter(new_runs))),'accepted':False,'continuation_only':True,
             'envelope':envelope_feedback(verdict['envelope'])})
+    if marker_changed():
+        return conflict()
     marker.unlink()  # marker only; all rejected runs, receipts and costs remain
     if turn and len(new_runs)==1 and str(next(iter(new_runs)).name)==verdict.get('judged_run'):
         verdict={**verdict,'recovered_from_turn':turn}

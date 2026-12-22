@@ -17,7 +17,26 @@ def read_transition(project, verdict, *, snapshot=None, action_id=None, verify_d
         return {'status': 'UNKNOWN', 'reason': reason}, {'reason': reason}
 
 
-def _read(project, verdict, snapshot, action_id, verify_drc=False):
+def _read_pending_recovery(project, verdict, turn, marker_bytes):
+    """Only the recovery verifier may inspect this transaction before publication.
+
+    Keep live strict-signoff and DRC binding. Neither a run tag nor an action
+    ID supplied to the ordinary reader grants access to an unsafe workspace.
+    """
+    from continuity import recovery_id
+    project=Path(project).resolve()
+    marker=project/'reports/t2a-workspace-unsafe.json'
+    old=project/'reports/t2a-rollback'/turn
+    data=json.loads(marker_bytes)
+    if (not verdict or not turn.startswith('turn-') or not turn[5:].isdigit()
+            or old.resolve()!=old or not old.is_dir() or data.get('snapshot')!=str(old)
+            or 'failed_recovery' in data or 'stopped_recovery' in data
+            or marker.resolve()!=marker or marker.read_bytes()!=marker_bytes):
+        raise ValueError('invalid_pending_recovery')
+    return _read(project,verdict,None,recovery_id(project,turn),True,pending=marker_bytes)
+
+
+def _read(project, verdict, snapshot, action_id, verify_drc=False, *, pending=None):
     if not snapshot and not verdict:
         raise ValueError('missing_current_verdict')
     root = Path(snapshot) if snapshot else project
@@ -32,9 +51,14 @@ def _read(project, verdict, snapshot, action_id, verify_drc=False):
     pointer = load(root / 'backend/.r2g_signoff_run')
     tag = pointer['run_tag']
     run = project / 'backend' / tag
+    marker=project/'reports/t2a-workspace-unsafe.json'
+    if pending is not None and marker.read_bytes()!=pending:
+        raise ValueError('recovery_marker_changed')
     if (not tag.startswith('RUN_') or Path(tag).name != tag or run.resolve() != run
             or pointer['run_dir'] != str(run) or not run.is_dir()
-            or (not snapshot and (project / 'reports/t2a-workspace-unsafe.json').exists())):
+            or (pending is None and marker.exists() and
+                (not snapshot or root.resolve()==project or
+                 (root/'backend/.r2g_signoff_run').resolve()==(project/'backend/.r2g_signoff_run').resolve()))):
         raise ValueError('invalid_current_run')
     if verdict is not None and (verdict.get('judged_run') != tag or not verdict.get('final_layout')
                                 or verdict.get('technical_signoff')):
