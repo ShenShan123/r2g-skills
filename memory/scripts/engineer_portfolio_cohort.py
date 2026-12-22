@@ -1,0 +1,257 @@
+"""Run a single TEHM release on the registered SKY130HD residual intersection.
+
+Prepare only in a fresh maintenance export. No writes to the archived runs.
+"""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import ssl
+import subprocess
+import sys
+import time
+
+import engineer_portfolio_dev as dev
+from engineer_component_dev import CODE, ROOT, digest, read, require, save
+from t2_tehm_execution_policy import load_evidence
+
+VERSION = 'sky130hd-three-common35-v1'
+BASE = ('NB', 'RECIPE', 'TM0')
+MIN_FREE = 90 * (1 << 30)
+
+
+def rows(path):
+    with path.open(encoding='utf-8-sig', newline='') as f:
+        return list(csv.DictReader(f))
+
+
+def roster(audit):
+    row, = [x for x in rows(audit/'summary.csv') if x['group']=='SKY100_three' and x['method']=='TEHM']
+    ids = row['ids'].split('|')
+    cells = [x for x in rows(audit/'cells.csv') if x['batch']=='SKY100' and x['common_three']=='1']
+    require(len(ids)==len(set(ids))==int(row['n'])==35 and len(cells)==105, 'Unexpected cohort')
+    result = {}
+    for i in ids:
+        group = [x for x in cells if x['design']==i]
+        require({x['arm'] for x in group}==set(BASE) and
+                len({x['state_hash'] for x in group})==1 and all(
+                x['state_hash'] and x['category']=='measured' and x['initial_failed'] for x in group),
+                'Unpaired audit row: '+i)
+        result[i] = {x['arm']:x for x in group}
+    return result
+
+
+def check_isolation(i, repo, files, origins):
+    rtl = {v for k,v in files.items() if k.startswith('rtl/')}
+    require(rtl and repo, 'Source identity unavailable: '+i)
+    for other, src in origins.items():
+        require(i!=other and src['repository'].lower().rstrip('/')!=repo.lower().rstrip('/')
+                and not rtl.intersection(src['hashes']), 'Shared donor lineage: '+i)
+
+
+def observed(first, timing):
+    a = first['acceptance']
+    env = first['envelope']
+    require(first['final_layout'] and first['judged_run'] and not a['unknown'] and
+            len(a['checks'])==11 and set(a['checks'].values()) <= {'pass','fail'} and
+            sorted(k for k,v in a['checks'].items() if v=='fail')==sorted(a['failed']) and
+            not env['area']['unverified'] and env['status'] in ('PASS','FAIL') and
+            all(dev.repair_residual.valid_ns(timing.get(k)) for k in ('setup_wns','hold_wns','setup_tns')),
+            'Unmeasured or incomplete starting state')
+    return dict(clock=first['final_clk_period'], checks=a['checks'], area=env['area']['metrics'],
+                envelope=env['status'], drc=first['drc'], lvs=first['lvs'],
+                timing={k:timing[k] for k in ('setup_wns','hold_wns','setup_tns')})
+
+
+def qualify(project, first, manifest, row):
+    control = ROOT/'controls'/(row['id']+'.json')
+    expected = read(control)['observation']
+    obs,proof = dev.read_transition(project, first, verify_drc=True)
+    initial = dev.observation_for(project,first)
+    actual = observed(first,initial['timing_ns'])
+    delta = [k for k in expected if expected[k]!=actual[k]]
+    if initial['status']!='FAIL' or not initial['post_cts'] or initial['unknown_checks'] or not initial['failed_checks']:
+        delta.append('initial_status')
+    if obs['status']!='MEASURED_SIGNOFF' or proof['config_sha256']!=manifest['initial_config_sha256']:
+        delta.append('unbound_configuration')
+    row.update(qualification_observation=initial, initial_proof=proof, starting_differences=delta,
+               control_input_sha256=digest(control), eligible_reference=None)
+    return not delta
+
+
+def prepare(previous, audit, sky, tools, width):
+    require(CODE.name=='code' and (ROOT/'snapshot.json').exists() and not (ROOT/'registration.json').exists(),
+            'Use a fresh maintenance export')
+    require(1<=width<=8 and set(range(64,64+8*width))<=os.sched_getaffinity(0),'CPU slots unavailable')
+    rev = dev.validate_code()
+    dev.gate_check(CODE)
+    online = dev.configure()
+    require(digest(previous/'registration.json')==(previous/'registration.sha256').read_text().strip(),
+            'Previous registration changed')
+    ref = read(previous/'registration.json')
+    require(ref['portfolio_policy']==dev.PORTFOLIO and ref['max_requests_per_episode']==3 and
+            ref['max_engineer_trials']==dev.LIMIT==10 and ref['model']=='deepseek-flash'
+            and not ref['write_back'] and ref['platform']=='sky130hd' and ref['clock_ns']==5
+            and ref['online']==online and ref['component_evidence'] is None, 'DEV policy drift')
+    require(digest(audit/'repair_residual.py')==digest(Path(dev.repair_residual.__file__)), 'Metric drift')
+    cohort = roster(audit)
+    tasks = {t['id']:t for t in read(sky/'registration.json')['tasks']}
+    history = Path(ref['history'])
+    pins = {k:h for k,h in ref['pins'].items() if Path(k).is_relative_to(tools) or Path(k).is_relative_to(history)}
+    for k,h in pins.items():
+        require(digest(Path(k))==h,'Changed frozen input: '+k)
+    for name in ('inputs','episodes','receipts','work','preflight','online-phase','logs','ledgers','controls'):
+        (ROOT/name).mkdir()
+    for src in (previous/'inputs').iterdir():
+        require(digest(src)==ref['pins'][str(src)],'Changed worker inputs')
+        shutil.copyfile(src,dev.INPUTS/src.name)
+    require(read(dev.INPUTS/'budget.json')==dev.episode_budget() and
+            read(dev.INPUTS/'online-budget.json')==dev.PHASE_BUDGET, 'Budget drift')
+    units,_,_,refs=load_evidence(history,{'R2G_TEHM_V2_POLICY':str(history/'tehm-v2-policy.json')})
+    exclusion = read(history/'exclusions.json')
+    origins = {k:exclusion['lineages'][k] for k in exclusion['kept_origins']}
+    require(set(origins)==set(ref['history_isolation']['donors'])=={u['source_handoff_id'] for u in units},
+            'History origin mismatch')
+    subprocess.run([sys.executable,'-B',CODE/'memory/scripts/engineer_orfs/prepare_overlay.py',
+                    tools/'OpenROAD-flow-scripts-clean/flow',ROOT/'orfs',
+                    tools/'tehm-toolchain/yosys/bin/yosys-abc'],check=True)
+    jobs=[]
+    for n,(i,base) in enumerate(cohort.items()):
+        t=tasks[i]
+        src=Path(t['template'])
+        require(src==sky/'tasks'/i and digest(src/'manifest.json')==t['pins'][str(src/'manifest.json')],
+                'Template identity changed: '+i)
+        manifest=read(src/'manifest.json')
+        require(manifest['source_handoff_id']==i and manifest['expected_clock_period_ns']==5
+                and all(not Path(k).is_absolute() and '..' not in Path(k).parts
+                        for k in manifest['immutable']['files']), 'Wrong source')
+        check_isolation(i,t['source_repository'],manifest['immutable']['files'],origins)
+        b=base['NB']
+        path=audit.parent/b['receipt']
+        require(path.is_relative_to(sky) and digest(path)==b['sha256'], 'Bad control receipt: '+i)
+        raw=read(path)
+        first=raw['initial']
+        require(first['judged_run']==b['initial_tag'] and sorted(first['final_config'].replace(raw['project']+'/',str(src)+'/').splitlines())
+                ==sorted((src/'constraints/config.mk').read_text().splitlines()), 'Starting configuration differs: '+i)
+        expected=observed(first,{x:float(b['initial_'+x+'_ns']) for x in ('setup_wns','hold_wns','setup_tns')})
+        control=ROOT/'controls'/(i+'.json')
+        save(control,dict(observation=expected,controls=base,repository=t['source_repository']))
+        manifest['allowlist']['ADDER_MAP_FILE']=dict(type='enum',values=[''])
+        dev.executor.configure(manifest)
+        manifest['allowlist']['R2G_PIN_AVOID']=dict(type='enum',values=['1'])
+        name=i+'--TEHM'
+        cpus=list(range(64+8*(n%width),72+8*(n%width)))
+        cfg=dev.create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
+        project=ROOT/'episodes'/name
+        require(cfg.get('ABC_AREA')=='1' and cfg.get(dev.executor.ABC)=='5000' and cfg.get('ADDER_MAP_FILE')
+                and (project/'constraints/config.mk').read_text()==first['final_config'].replace(
+                    raw['project']+'/',str(project)+'/'), 'Preflight configuration mismatch: '+i)
+        paths=[control,project/'manifest.json',project/'constraints/config.mk',
+               *(project/k for k in manifest['immutable']['files'])]
+        jobs.append(dict(id=i,name=name,label='TEHM',cpus=cpus,pins={str(p):digest(p) for p in paths}))
+        print('PREFLIGHT',i,n+1,flush=True)
+    files=[ROOT/'snapshot.json',previous/'registration.json',sky/'registration.json',audit/'cells.csv',
+           audit/'summary.csv',ROOT/'orfs/flow/Makefile',*dev.INPUTS.iterdir()]
+    files.extend(p for p in (ROOT/'orfs/flow/scripts').rglob('*') if p.is_file())
+    reg=dict(revision=rev,cohort=VERSION,jobs=jobs,parallel=width,history=str(history),evidence=ref['evidence'],
+             history_isolation=dict(origins=origins,refs=refs),component_evidence=None,platform='sky130hd',
+             clock_ns=5,paper_data=False,write_back=False,model=dev.harness.LLM_API_MODEL,
+             max_requests_per_episode=3,max_engineer_trials=dev.LIMIT,delegation_policy=dev.POLICY,
+             dynamic_policy=dev.DYNAMIC,portfolio_policy=dev.PORTFOLIO,online=online,
+             recovery_policy='bound-pending-restoration-v2',residual_metric=dev.repair_residual.VERSION,
+             pins={**pins,**{str(p):digest(p) for p in files}})
+    save(ROOT/'registration.json',reg)
+    (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
+    print('FROZEN_READY',rev,VERSION,digest(ROOT/'registration.json'),flush=True)
+
+
+def report(reg, active, pending, phase):
+    output=[]
+    for job in reg['jobs']:
+        name=job['name']
+        receipt=ROOT/'receipts'/(name+'.json')
+        if not receipt.exists() or not receipt.stat().st_size:
+            continue
+        r=read(receipt)
+        if not r.get('ended'):
+            continue
+        m=r.get('repair_residual') or {}
+        c=r.get('costs') or {}
+        refs=read(ROOT/'controls'/(job['id']+'.json'))['controls']
+        output.append(dict(id=job['id'],status=r['status'],reason=r.get('reason'),pair_ready=r.get('pair_ready'),
+            remaining=m.get('remaining'),new=m.get('new'),residual=m.get('fraction'),setup_residual=m.get('setup_deficit_fraction'),
+            initial_wns=m.get('initial_wns_ns'),final_wns=m.get('final_wns_ns'),
+            R2G_residual=refs['NB']['residual'],old_TEHM_residual=refs['TM0']['residual'],
+            requests=c.get('requests'),known_tokens=c.get('known_tokens'),unknown_requests=c.get('unknown_requests'),
+            flows=c.get('flows'),tool_calls=c.get('tool_calls'),engineer_trials=r.get('engineer_charges'),wall_s=r.get('wall_s')))
+    paired=[x for x in output if x['residual'] is not None]
+    save(ROOT/'comparison.json',dict(rows=output,accepted=sum(x['status']=='ACCEPTED' for x in output),
+         measured=len(paired),mean_residual=sum(x['residual'] for x in paired)/len(paired) if paired else None,
+         paired_R2G_residual=sum(float(x['R2G_residual']) for x in paired)/len(paired) if paired else None))
+    save(ROOT/'state.json',dict(phase=phase,pid=os.getpid(),updated=time.time(),registered=len(reg['jobs']),
+         active={name:p.pid for name,p in active.items()},queued=len(pending),finished=len(output)))
+
+
+def run():
+    reg=dev.registration()
+    require(reg['cohort']==VERSION and len(reg['jobs'])==35 and not list((ROOT/'receipts').glob('*.json')),
+            'Wrong batch or prior receipts')
+    require(bool(dev.harness.llm_key(Path.home()/'.llm_env')), 'Missing model credential')
+    with socket.create_connection((dev.HOST,443),timeout=12) as raw:
+        with ssl.create_default_context().wrap_socket(raw,server_hostname=dev.HOST) as tls:
+            print('Verified TLS',tls.version(),flush=True)
+    (ROOT/'dispatch.started').touch(exist_ok=False)
+    active={}
+    pending=list(enumerate(reg['jobs']))
+    while pending or active:
+        for name,p in list(active.items()):
+            if p.poll() is None:continue
+            del active[name]
+            dst=ROOT/'receipts'/(name+'.json')
+            row=read(dst) if dst.is_file() and dst.stat().st_size else {'name':name}
+            if not row.get('ended'):
+                row.update(status='TECHNICAL_WORKER_EXIT',ended=time.time(),exit_code=p.returncode,
+                           repair_residual=dev.repair_residual.unknown('no_terminal_observation'))
+                project=ROOT/'episodes'/name
+                if (project/'reports/resource_ledger.jsonl').exists():
+                    try:dev.settle(row,project)
+                    except Exception as exc:row.update(status='ACCOUNTING_FAILURE',accounting_error=str(exc))
+                save(dst,row)
+            print('ENDED',name,row['status'],row.get('reason',''),flush=True)
+        free=shutil.disk_usage(ROOT).free
+        phase='RUNNING' if pending or active else 'ENDED'
+        if (ROOT/'pause.request').exists():phase='DRAINING' if active else 'PAUSED'
+        elif free<MIN_FREE and pending:phase='WAITING_DISK'
+        if phase=='RUNNING':
+            used={tuple(j['cpus']) for j in reg['jobs'] if j['name'] in active}
+            for idx,job in pending.copy():
+                slot=tuple(job['cpus'])
+                if slot in used:continue
+                name=job['name']
+                with (ROOT/'logs'/(name+'.log')).open('x') as log:
+                    active[name]=subprocess.Popen([sys.executable,'-B',__file__,'worker',str(idx)],
+                                               stdout=log,stderr=subprocess.STDOUT)
+                used.add(slot)
+                pending.remove((idx,job))
+                print('START',name,active[name].pid,flush=True)
+        report(reg,active,pending,phase)
+        if phase=='PAUSED':return
+        if pending or active:time.sleep(20)
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    parser=argparse.ArgumentParser()
+    modes=parser.add_subparsers(dest='mode',required=True)
+    prep=modes.add_parser('prepare')
+    for key in ('previous','audit','sky','tools'):prep.add_argument(key,type=Path)
+    prep.add_argument('--width',type=int,default=6)
+    modes.add_parser('run')
+    modes.add_parser('worker').add_argument('index',type=int,choices=range(35))
+    cli=parser.parse_args()
+    if cli.mode=='prepare':prepare(cli.previous.resolve(),cli.audit.resolve(),cli.sky.resolve(),cli.tools.resolve(),cli.width)
+    elif cli.mode=='run':run()
+    else:dev.worker(cli.index,qualifier=qualify)

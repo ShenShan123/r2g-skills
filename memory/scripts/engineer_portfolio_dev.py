@@ -229,7 +229,7 @@ def settle(row, project):
         save(project/'reports/experience_omission.json',summary)
 
 
-def worker(index):
+def worker(index, *, qualifier=qualify):
     require((ROOT/'dispatch.started').is_file(),'Dispatcher must start first')
     reg=registration(index)
     job=reg['jobs'][index]
@@ -250,7 +250,7 @@ def worker(index):
         harness.run(['python3',SKILL/'scripts/extract/extract_ppa.py',project,project/'reports/ppa.json'],env,log,600)
         first=verdict.terminal_verdict(harness,project,env)
         row['initial']=first
-        row['pair_ready']=qualify(project,first,manifest,row)
+        row['pair_ready']=qualifier(project,first,manifest,row)
         if not row['pair_ready']:
             row.update(status='QUALIFICATION_BLOCKED',reason='Different starting state from paired control')
             return
