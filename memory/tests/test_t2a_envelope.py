@@ -87,6 +87,33 @@ def test_an_explicitly_unconstrained_metric_is_measured_but_not_limited(tmp_path
     assert r["status"] == "PASS" and r["area"]["metrics"]["stdcell"]["relative_change"] > 1
 
 
+def test_soft_stdcell_objective_requires_measurement_but_does_not_reject_growth():
+    man = {**MAN, "area": {**MAN["area"], "stdcell": {**MAN["area"]["stdcell"],
+            "max_rel_increase": None, "soft_rel_increase": .55}}}
+    metrics = {'stdcell': 200000, 'core': 260000, 'die': 270000}
+    area = E.check_area(man, metrics)
+    assert area['ok'] and area['metrics']['stdcell']['soft_rel_increase'] == .55
+    assert area['metrics']['stdcell']['cap'] is None
+    assert not E.check_area(man, {**metrics, 'stdcell': None})['ok']
+    assert not E.check_area(man, {**metrics, 'core': 999999})['ok']
+
+
+def test_soft_objective_keeps_area_feedback_and_ranking():
+    from engineering_pack import area_view
+    from engineer_options import history_signal
+    measured = dict(ref_stage='initial_2_1_floorplan', ref=100, final=180,
+                    cap=None, soft_rel_increase=.55)
+    view = area_view({'stdcell': measured})['stdcell']
+    assert view['cap_um2'] is None and view['soft_target_um2'] == 155
+    assert view['used_growth_pct'] == 80
+    history = dict(independent_donor_designs=3, strict_pass=2,
+                   setup_wns_gain_ns_range=[.6, .8],
+                   stdcell_growth_pct_vs_initial_floorplan_range=[35., 60.])
+    assert history_signal(history, dict(ref_stage=measured['ref_stage'],
+                         max_rel_increase=None, soft_rel_increase=.55), 1.) == history_signal(
+                         history, dict(ref_stage=measured['ref_stage'],max_rel_increase=.55), 1.)
+
+
 def test_missing_area_schema_cannot_pass():
     assert not E.check_area({}, {})['ok']
     man = {**MAN, 'area': {'stdcell': MAN['area']['stdcell']}}

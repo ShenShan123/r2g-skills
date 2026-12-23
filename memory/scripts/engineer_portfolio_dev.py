@@ -257,9 +257,10 @@ def worker(index, *, qualifier=qualify):
         runtime.event(harness,project,'pilot_qualification',dict(case=job['id'],label=job['label'],
                       signoff=row['qualification_observation'],eligibility=row['eligible_reference']))
         save(dest,row)
-        memory=bind_memory(harness,project,env,reg['history'],reg['evidence'],portfolio_policy=PORTFOLIO)
+        arm='NB' if job['label']=='NB' else 'TM0'
+        memory=None if arm=='NB' else bind_memory(harness,project,env,reg['history'],reg['evidence'],portfolio_policy=PORTFOLIO)
         key=harness.llm_key(Path.home()/'.llm_env')
-        row['agent_run']=run_agent(harness,project,'TM0',env,key,first,mark_engineer_restore,memory)
+        row['agent_run']=run_agent(harness,project,arm,env,key,first,mark_engineer_restore,memory)
         from restored_signoff import restored_failure
         final=restored_failure(project,row['agent_run'])
         if final:

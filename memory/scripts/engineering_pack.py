@@ -17,6 +17,12 @@ def area_view(metrics):
         m=metrics.get(k) or {}
         ref,active,cap=[m.get(i) for i in ('ref','final','cap')]
         view[k]='UNKNOWN'
+        soft=m.get('soft_rel_increase')
+        if (cap is None and number(soft) and soft>=0 and m.get('ref_stage')=='initial_2_1_floorplan'
+                and all(map(number,[ref,active])) and min(active,ref)>0):
+            view[k]=dict(initial_um2=round(ref,2),active_um2=round(active,2),cap_um2=None,
+                soft_target_um2=round(ref*(1+soft),2),used_growth_pct=round(100*(active/ref-1),2))
+            continue
         if (m.get('ref_stage')!='initial_2_1_floorplan' or not all(map(number,[ref,active,cap]))
                 or min(active,ref)<=0 or cap<0):continue
         limit=ref*(1+cap)

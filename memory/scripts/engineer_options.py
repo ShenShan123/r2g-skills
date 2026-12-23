@@ -27,6 +27,8 @@ def history_signal(history, limit, deficit):
     gains=history.get('setup_wns_gain_ns_range')
     growth=history.get('stdcell_growth_pct_vs_initial_floorplan_range')
     cap=limit.get('max_rel_increase')
+    if cap is None:
+        cap=limit.get('soft_rel_increase')
     if (type(donors)!=int or type(passed)!=int or not 0<passed<=donors
             or not number(deficit) or deficit<=0
             or limit.get('ref_stage')!='initial_2_1_floorplan' or not number(cap) or cap<0

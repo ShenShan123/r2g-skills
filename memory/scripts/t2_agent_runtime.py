@@ -554,6 +554,11 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
             messages=[{'role':'system','content':instructions(H,H.CFG['platform'],manifest)},*transcript,
                       {'role':'user','content':'Current evidence:\n'+json.dumps(observation,sort_keys=True,separators=(',',':'))+
                        ('\nSelected historical memory:\n'+context if context else '')}]
+        stdcell=manifest.get('area',{}).get('stdcell',{})
+        if stdcell.get('max_rel_increase') is None and 'soft_rel_increase' in stdcell:
+            messages[0]['content'] += (' Standard-cell area has no hard growth cap. Its soft growth target is '
+                f"{100*stdcell['soft_rel_increase']:g}% relative to initial floorplan; minimize area while "
+                'closing signoff. Exceeding this target alone is permissible. Core/die caps and all signoff checks remain mandatory.')
         reference = bool(getattr(memory,'parameterized_reference',False) and getattr(memory,'offer',None))
         # No consent API or cross-task instructions on an independent turn.
         can_delegate = bool(delegation and delegation.left and

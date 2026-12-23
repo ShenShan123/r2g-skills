@@ -422,7 +422,7 @@ def public_task_contract(manifest):
             'allowlist':manifest.get('allowlist',{}),
             'immutable_knobs':(manifest.get('immutable') or {}).get('knobs',[]),
             'rtl_and_sdc_immutable':True,
-            'area':{name:{k:v for k,v in spec.items() if k in ('ref','max_rel_increase','unit')}
+            'area':{name:{k:v for k,v in spec.items() if k in ('ref','max_rel_increase','soft_rel_increase','unit')}
                     for name,spec in (manifest.get('area') or {}).items() if isinstance(spec,dict)},
             'required_checks':list(ACCEPTANCE_CHECKS)}
 
@@ -435,7 +435,7 @@ def envelope_feedback(envelope):
             'unverified_area':area.get('unverified',[]),
             'violations':[{k:v for k,v in item.items() if k in
                           ('kind','knob','metric','relative_change','cap')} for item in violations],
-            'area':{name:{k:v for k,v in value.items() if k in ('final','ref','relative_change','cap')}
+            'area':{name:{k:v for k,v in value.items() if k in ('final','ref','relative_change','cap','soft_rel_increase')}
                     for name,value in area.get('metrics',{}).items()}}
 
 

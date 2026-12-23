@@ -186,6 +186,11 @@ def retained_context(m):
             or obs.get('status')!='MEASURED_SIGNOFF' or obs.get('area_violations')
             or not isclose(-obs['setup_wns'],ctx['deficit_ns'],abs_tol=.00001)):return
         area=m.last['envelope']['area']['metrics']['stdcell']
+        if area['cap'] is None and measured(area.get('soft_rel_increase')):
+            return dict(setup_remaining_ns=round(ctx['deficit_ns'],4),
+                        stdcell_growth_pct=round(100*(area['final']/area['ref']-1),2),
+                        cleared=pc['cleared_checks'],remaining=pc['remaining_checks'],
+                        instruction='Keep active edits. Target remaining checks and optimize cell area as a soft objective.')
         limit=area['ref']*(1+area['cap'])
         margin=limit-area['final']
         if not measured(margin) or not 0<=margin<limit:return

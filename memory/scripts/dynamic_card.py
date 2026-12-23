@@ -242,7 +242,7 @@ class DynamicCard(ShortCard):
                     continue
                 if book and o.get('_binding'):
                     o={**o,'_effective_rank':True}
-                    if vars(self).get('residual'):
+                    if vars(self).get('residual') and 'stdcell_headroom_um2' in self.residual:
                         std=self.last['envelope']['area']['metrics']['stdcell']
                         o['_residual_headroom']=self.residual['stdcell_headroom_um2']/std['final']
                 if 'CORE_UTILIZATION' in args['set'] and len(args['set'])>1 and not args.get('unset'):

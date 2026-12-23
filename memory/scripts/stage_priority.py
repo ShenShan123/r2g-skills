@@ -26,7 +26,8 @@ def measured(run, observed, verdict, *, allow_suffix=False):
                 or any(s['status']!=0 for s in stages)):
             return
         area=verdict['envelope']['area']['metrics']['stdcell']
-        if area['ref_stage']!='initial_2_1_floorplan' or not (area['ref']>0 and area['cap']>=0):
+        target=area['cap'] if area['cap'] is not None else area.get('soft_rel_increase')
+        if area['ref_stage']!='initial_2_1_floorplan' or not (area['ref']>0 and target>=0):
             return
         stages=list(STAGES)
         # Incremental reports may contain inherited rows. Never compare them.
@@ -50,7 +51,7 @@ def measured(run, observed, verdict, *, allow_suffix=False):
             rows[stage]=(a,w)
         if a!=area['final'] or not abs(w-observed['setup_wns'])<=1e-5:
             return
-        limit=area['ref']*(1+area['cap'])
+        limit=area['ref']*(1+target)
         if not math.isfinite(limit) or limit<=0:
             return
         return dict(run=run.name,limit=limit,rows=rows,hashes=hashes)

@@ -19,6 +19,8 @@ from engineer_component_dev import CODE, ROOT, digest, read, require, save
 from t2_tehm_execution_policy import load_evidence
 
 VERSION = 'sky130hd-three-common35-v1'
+AREA_PAIR = 'sky130hd-soft-stdcell-area-paired-v1'
+AREA_PAIR_IDS = ('C00231', 'C00838', 'C00924')
 BASE = ('NB', 'RECIPE', 'TM0')
 MIN_FREE = 90 * (1 << 30)
 
@@ -82,10 +84,10 @@ def qualify(project, first, manifest, row):
     return not delta
 
 
-def prepare(previous, audit, sky, tools, width):
+def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64):
     require(CODE.name=='code' and (ROOT/'snapshot.json').exists() and not (ROOT/'registration.json').exists(),
             'Use a fresh maintenance export')
-    require(1<=width<=8 and set(range(64,64+8*width))<=os.sched_getaffinity(0),'CPU slots unavailable')
+    require(1<=width<=8 and set(range(first_cpu,first_cpu+8*width))<=os.sched_getaffinity(0),'CPU slots unavailable')
     rev = dev.validate_code()
     dev.gate_check(CODE)
     online = dev.configure()
@@ -98,6 +100,8 @@ def prepare(previous, audit, sky, tools, width):
             and ref['online']==online and ref['component_evidence'] is None, 'DEV policy drift')
     require(digest(audit/'repair_residual.py')==digest(Path(dev.repair_residual.__file__)), 'Metric drift')
     cohort = roster(audit)
+    if area_pair:
+        cohort = {i:cohort[i] for i in AREA_PAIR_IDS}
     tasks = {t['id']:t for t in read(sky/'registration.json')['tasks']}
     history = Path(ref['history'])
     pins = {k:h for k,h in ref['pins'].items() if Path(k).is_relative_to(tools) or Path(k).is_relative_to(history)}
@@ -137,36 +141,48 @@ def prepare(previous, audit, sky, tools, width):
         require(first['judged_run']==b['initial_tag'] and sorted(first['final_config'].replace(raw['project']+'/',str(src)+'/').splitlines())
                 ==sorted((src/'constraints/config.mk').read_text().splitlines()), 'Starting configuration differs: '+i)
         expected=observed(first,{x:float(b['initial_'+x+'_ns']) for x in ('setup_wns','hold_wns','setup_tns')})
+        if area_pair:
+            require(expected['envelope']=='PASS' and expected['area']['stdcell']['cap']==.55
+                    and all(expected['area'][k]['cap']==1. for k in ('core','die')),
+                    'Expected original measured area contract: '+i)
+            expected['area']['stdcell'].update(cap=None,soft_rel_increase=.55)
+            manifest['area']['stdcell'].update(max_rel_increase=None,soft_rel_increase=.55)
         control=ROOT/'controls'/(i+'.json')
         save(control,dict(observation=expected,controls=base,repository=t['source_repository']))
         manifest['allowlist']['ADDER_MAP_FILE']=dict(type='enum',values=[''])
         dev.executor.configure(manifest)
         manifest['initial_mapping']='table2-stock-area-v1'
         manifest['allowlist']['R2G_PIN_AVOID']=dict(type='enum',values=['1'])
-        name=i+'--TEHM'
-        cpus=list(range(64+8*(n%width),72+8*(n%width)))
-        cfg=dev.create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
-        project=ROOT/'episodes'/name
-        require(cfg.get('ABC_AREA')=='1' and cfg.get(dev.executor.ABC)=='5' and cfg.get('ADDER_MAP_FILE')
-                and (project/'constraints/config.mk').read_text()==first['final_config'].replace(
-                    raw['project']+'/',str(project)+'/'), 'Preflight configuration mismatch: '+i)
-        paths=[control,project/'manifest.json',project/'constraints/config.mk',
-               *(project/k for k in manifest['immutable']['files'])]
-        jobs.append(dict(id=i,name=name,label='TEHM',cpus=cpus,pins={str(p):digest(p) for p in paths}))
+        for label in (('NB','TEHM') if area_pair else ('TEHM',)):
+            name=i+'--'+label
+            slot=first_cpu+8*(len(jobs)%width)
+            cpus=list(range(slot,slot+8))
+            cfg=dev.create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
+            project=ROOT/'episodes'/name
+            require(cfg.get('ABC_AREA')=='1' and cfg.get(dev.executor.ABC)=='5' and cfg.get('ADDER_MAP_FILE')
+                    and (project/'constraints/config.mk').read_text()==first['final_config'].replace(
+                        raw['project']+'/',str(project)+'/'), 'Preflight configuration mismatch: '+name)
+            paths=[control,project/'manifest.json',project/'constraints/config.mk',
+                   *(project/k for k in manifest['immutable']['files'])]
+            jobs.append(dict(id=i,name=name,label=label,cpus=cpus,pins={str(p):digest(p) for p in paths}))
         print('PREFLIGHT',i,n+1,flush=True)
     files=[ROOT/'snapshot.json',previous/'registration.json',sky/'registration.json',audit/'cells.csv',
            audit/'summary.csv',ROOT/'orfs/flow/Makefile',*dev.INPUTS.iterdir()]
     files.extend(p for p in (ROOT/'orfs/flow/scripts').rglob('*') if p.is_file())
-    reg=dict(revision=rev,cohort=VERSION,jobs=jobs,parallel=width,history=str(history),evidence=ref['evidence'],
+    reg=dict(revision=rev,cohort=AREA_PAIR if area_pair else VERSION,jobs=jobs,parallel=width,history=str(history),evidence=ref['evidence'],
              history_isolation=dict(origins=origins,refs=refs),component_evidence=None,platform='sky130hd',
              clock_ns=5,paper_data=False,write_back=False,model=dev.harness.LLM_API_MODEL,
              max_requests_per_episode=3,max_engineer_trials=dev.LIMIT,delegation_policy=dev.POLICY,
              dynamic_policy=dev.DYNAMIC,portfolio_policy=dev.PORTFOLIO,online=online,
              recovery_policy='bound-pending-restoration-v2',residual_metric=dev.repair_residual.VERSION,
              pins={**pins,**{str(p):digest(p) for p in files}})
+    if area_pair:
+        reg['area_protocol']={'stdcell_max_rel_increase':None,'stdcell_soft_rel_increase':.55,
+                             'core_max_rel_increase':1.,'die_max_rel_increase':1.,
+                             'reference':'initial_2_1_floorplan','write_back':False}
     save(ROOT/'registration.json',reg)
     (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
-    print('FROZEN_READY',rev,VERSION,digest(ROOT/'registration.json'),flush=True)
+    print('FROZEN_READY',rev,reg['cohort'],digest(ROOT/'registration.json'),flush=True)
 
 
 def report(reg, active, pending, phase):
@@ -182,23 +198,55 @@ def report(reg, active, pending, phase):
         m=r.get('repair_residual') or {}
         c=r.get('costs') or {}
         refs=read(ROOT/'controls'/(job['id']+'.json'))['controls']
-        output.append(dict(id=job['id'],status=r['status'],reason=r.get('reason'),pair_ready=r.get('pair_ready'),
+        final=r.get('final') or {}
+        metrics=(final.get('envelope') or {}).get('area',{}).get('metrics',{})
+        ppa_file=ROOT/'episodes'/name/'reports/ppa.json'
+        try:
+            ppa=read(ppa_file) if ppa_file.is_file() else {}
+        except (OSError, ValueError):
+            ppa={}
+        if ppa.get('run_tag')!=final.get('judged_run'):
+            ppa={}
+        output.append(dict(id=job['id'],arm=job['label'],status=r['status'],reason=r.get('reason'),pair_ready=r.get('pair_ready'),
             remaining=m.get('remaining'),new=m.get('new'),residual=m.get('fraction'),setup_residual=m.get('setup_deficit_fraction'),
             initial_wns=m.get('initial_wns_ns'),final_wns=m.get('final_wns_ns'),
             R2G_residual=refs['NB']['residual'],old_TEHM_residual=refs['TM0']['residual'],
             requests=c.get('requests'),known_tokens=c.get('known_tokens'),unknown_requests=c.get('unknown_requests'),
-            flows=c.get('flows'),tool_calls=c.get('tool_calls'),engineer_trials=r.get('engineer_charges'),wall_s=r.get('wall_s')))
+            flows=c.get('flows'),tool_calls=c.get('tool_calls'),engineer_trials=r.get('engineer_charges'),wall_s=r.get('wall_s'),
+            final_area=metrics,power=ppa.get('summary',{}).get('power'),utilization=ppa.get('geometry',{}).get('utilization')))
     paired=[x for x in output if x['residual'] is not None]
-    save(ROOT/'comparison.json',dict(rows=output,accepted=sum(x['status']=='ACCEPTED' for x in output),
+    comparison=dict(rows=output,accepted=sum(x['status']=='ACCEPTED' for x in output),
          measured=len(paired),mean_residual=sum(x['residual'] for x in paired)/len(paired) if paired else None,
-         paired_R2G_residual=sum(float(x['R2G_residual']) for x in paired)/len(paired) if paired else None))
+         paired_R2G_residual=sum(float(x['R2G_residual']) for x in paired)/len(paired) if paired else None)
+    if reg['cohort']==AREA_PAIR:
+        pairs=[]
+        for i in AREA_PAIR_IDS:
+            arms={x['arm']:x for x in paired if x['id']==i}
+            if set(arms)=={'NB','TEHM'}:
+                pairs.append({'id':i,'NB':arms['NB'],'TEHM':arms['TEHM']})
+        comparison['matched_pairs']=pairs
+        comparison['arm_totals']={arm:dict(registered=len(AREA_PAIR_IDS),
+            ended=sum(x['arm']==arm for x in output),
+            accepted=sum(x['arm']==arm and x['status']=='ACCEPTED' for x in output),
+            measured=sum(x['arm']==arm for x in paired),
+            known_tokens=sum(x['known_tokens'] or 0 for x in output if x['arm']==arm),
+            missing_cost_rows=sum(x['requests'] is None or x['known_tokens'] is None for x in output if x['arm']==arm),
+            unknown_requests=sum(x['unknown_requests'] or 0 for x in output if x['arm']==arm),
+            requests=sum(x['requests'] or 0 for x in output if x['arm']==arm),
+            flows=sum(x['flows'] or 0 for x in output if x['arm']==arm),
+            tool_calls=sum(x['tool_calls'] or 0 for x in output if x['arm']==arm)) for arm in ('NB','TEHM')}
+    save(ROOT/'comparison.json',comparison)
     save(ROOT/'state.json',dict(phase=phase,pid=os.getpid(),updated=time.time(),registered=len(reg['jobs']),
          active={name:p.pid for name,p in active.items()},queued=len(pending),finished=len(output)))
 
 
 def run():
     reg=dev.registration()
-    require(reg['cohort']==VERSION and len(reg['jobs'])==35 and not list((ROOT/'receipts').glob('*.json')),
+    scope_ok=(reg['cohort']==VERSION and len(reg['jobs'])==35 or
+              reg['cohort']==AREA_PAIR and len(reg['jobs'])==6 and
+              {(j['id'],j['label']) for j in reg['jobs']}==
+              {(i,arm) for i in AREA_PAIR_IDS for arm in ('NB','TEHM')})
+    require(scope_ok and not list((ROOT/'receipts').glob('*.json')),
             'Wrong batch or prior receipts')
     require(bool(dev.harness.llm_key(Path.home()/'.llm_env')), 'Missing model credential')
     with socket.create_connection((dev.HOST,443),timeout=12) as raw:
@@ -250,9 +298,12 @@ if __name__=='__main__':
     prep=modes.add_parser('prepare')
     for key in ('previous','audit','sky','tools'):prep.add_argument(key,type=Path)
     prep.add_argument('--width',type=int,default=6)
+    prep.add_argument('--first-cpu',type=int,default=64)
+    prep.add_argument('--area-pair',action='store_true')
     modes.add_parser('run')
     modes.add_parser('worker').add_argument('index',type=int,choices=range(35))
     cli=parser.parse_args()
-    if cli.mode=='prepare':prepare(cli.previous.resolve(),cli.audit.resolve(),cli.sky.resolve(),cli.tools.resolve(),cli.width)
+    if cli.mode=='prepare':prepare(cli.previous.resolve(),cli.audit.resolve(),cli.sky.resolve(),cli.tools.resolve(),cli.width,
+                                   area_pair=cli.area_pair,first_cpu=cli.first_cpu)
     elif cli.mode=='run':run()
     else:dev.worker(cli.index,qualifier=qualify)
