@@ -245,17 +245,21 @@ def worker(index, *, qualifier=qualify):
         log=project/'eval_arm.log'
         manifest=read(project/'manifest.json')
         row['initial_rc']=harness.run(['bash',harness.FLOW/'run_orfs.sh',project,'sky130hd'],env,log,28800)
-        require(row['initial_rc']==0,'Initial ORFS flow incomplete')
+        pilot=manifest.get('initial_utilization_pilot')
+        require(row['initial_rc']==0 or pilot and row['initial_rc']==2,'Initial ORFS flow incomplete')
         row['fresh_area']={k:v['ref'] for k,v in resolve_area_reference(manifest)['area'].items()}
         harness.run(['python3',SKILL/'scripts/extract/extract_ppa.py',project,project/'reports/ppa.json'],env,log,600)
         first=verdict.terminal_verdict(harness,project,env)
         row['initial']=first
+        require(row['initial_rc']==0 or first.get('native_failure_receipt'),
+                'Initial physical failure lacks a bound native verdict')
         row['pair_ready']=qualifier(project,first,manifest,row)
         if not row['pair_ready']:
             row.update(status='QUALIFICATION_BLOCKED',reason='Different starting state from paired control')
             return
         runtime.event(harness,project,'pilot_qualification',dict(case=job['id'],label=job['label'],
-                      signoff=row['qualification_observation'],eligibility=row['eligible_reference']))
+                      signoff=row.get('qualification_observation'),native_failure=row.get('initial_native_failure'),
+                      eligibility=row['eligible_reference']))
         save(dest,row)
         arm='NB' if job['label']=='NB' else 'TM0'
         memory=None if arm=='NB' else bind_memory(harness,project,env,reg['history'],reg['evidence'],portfolio_policy=PORTFOLIO)

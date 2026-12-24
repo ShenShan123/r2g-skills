@@ -15,7 +15,8 @@ import sys
 import time
 
 import engineer_portfolio_dev as dev
-from engineer_component_dev import CODE, ROOT, digest, read, require, save
+from engineer_component_dev import CODE, ROOT, cfg_text, digest, read, require, save
+from t2a_envelope import effective_config
 from t2_tehm_execution_policy import load_evidence
 
 VERSION = 'sky130hd-three-common35-v1'
@@ -70,6 +71,8 @@ def observed(first, timing):
 
 def qualify(project, first, manifest, row):
     control = ROOT/'controls'/(row['id']+'.json')
+    if manifest.get('initial_utilization_pilot'):
+        return qualify_utilization(project, first, manifest, row, control)
     expected = read(control)['observation']
     obs,proof = dev.read_transition(project, first, verify_drc=True)
     initial = dev.observation_for(project,first)
@@ -84,10 +87,37 @@ def qualify(project, first, manifest, row):
     return not delta
 
 
-def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64):
+def qualify_utilization(project, first, manifest, row, control):
+    """Bind the new starting state to its own execution, not the 20% measurements."""
+    settings = dict(control_input_sha256=digest(control), eligible_reference=None)
+    native = (first.get('native_failure_receipt') or {}).get('proof')
+    if native:
+        from t2_attempt_feedback import read_bound_failure
+        observation, proof = read_bound_failure(project,native)
+        if (observation['status']!='MEASURED_NATIVE_FAILURE'
+                or native['config_sha256']!=manifest['initial_config_sha256']):
+            return False
+        row.update(**settings,initial_native_failure=observation,initial_proof=proof,
+                   starting_signature={k:v for k,v in observation.items() if k!='run'},
+                   starting_differences=[])
+        return True
+    obs,proof=dev.read_transition(project,first,verify_drc=True)
+    if obs['status']!='MEASURED_SIGNOFF' or proof['config_sha256']!=manifest['initial_config_sha256']:
+        return False
+    initial=dev.observation_for(project,first)
+    if initial['status'] not in ('PASS','FAIL') or not initial['post_cts'] or initial['unknown_checks']:
+        return False
+    row.update(**settings,qualification_observation=initial,initial_proof=proof,
+               starting_signature=observed(first,initial['timing_ns']),starting_differences=[])
+    return True
+
+
+def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64, initial_utilization=None):
     require(CODE.name=='code' and (ROOT/'snapshot.json').exists() and not (ROOT/'registration.json').exists(),
             'Use a fresh maintenance export')
     require(1<=width<=8 and set(range(first_cpu,first_cpu+8*width))<=os.sched_getaffinity(0),'CPU slots unavailable')
+    require(initial_utilization is None or area_pair and 5<=initial_utilization<=90,
+            'Initial utilization override requires the paired pilot and a valid percentage')
     rev = dev.validate_code()
     dev.gate_check(CODE)
     online = dev.configure()
@@ -153,15 +183,26 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
         dev.executor.configure(manifest)
         manifest['initial_mapping']='table2-stock-area-v1'
         manifest['allowlist']['R2G_PIN_AVOID']=dict(type='enum',values=['1'])
+        if initial_utilization is not None:
+            start=manifest['initial_config']
+            require(start.get('CORE_UTILIZATION')=='20' and not any(start.get(k)
+                    for k in ('DIE_AREA','CORE_AREA','FLOORPLAN_DEF','FOOTPRINT')),
+                    'Expected utilization-based 20% reference: '+i)
+            manifest['initial_utilization_pilot']=initial_utilization
+            start['CORE_UTILIZATION']=str(initial_utilization)
         for label in (('NB','TEHM') if area_pair else ('TEHM',)):
             name=i+'--'+label
             slot=first_cpu+8*(len(jobs)%width)
             cpus=list(range(slot,slot+8))
             cfg=dev.create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
             project=ROOT/'episodes'/name
+            expected_cfg=first['final_config'].replace(raw['project']+'/',str(project)+'/')
+            if initial_utilization is not None:
+                expected_cfg=cfg_text({**effective_config(expected_cfg),'CORE_UTILIZATION':str(initial_utilization)})
             require(cfg.get('ABC_AREA')=='1' and cfg.get(dev.executor.ABC)=='5' and cfg.get('ADDER_MAP_FILE')
-                    and (project/'constraints/config.mk').read_text()==first['final_config'].replace(
-                        raw['project']+'/',str(project)+'/'), 'Preflight configuration mismatch: '+name)
+                    and (initial_utilization is None or cfg.get('CORE_UTILIZATION')==str(initial_utilization))
+                    and (project/'constraints/config.mk').read_text()==expected_cfg,
+                    'Preflight configuration mismatch: '+name)
             paths=[control,project/'manifest.json',project/'constraints/config.mk',
                    *(project/k for k in manifest['immutable']['files'])]
             jobs.append(dict(id=i,name=name,label=label,cpus=cpus,pins={str(p):digest(p) for p in paths}))
@@ -180,6 +221,8 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
         reg['area_protocol']={'stdcell_max_rel_increase':None,'stdcell_soft_rel_increase':.55,
                              'core_max_rel_increase':1.,'die_max_rel_increase':1.,
                              'reference':'initial_2_1_floorplan','write_back':False}
+    if initial_utilization is not None:
+        reg['initial_core_utilization_pct']=initial_utilization
     save(ROOT/'registration.json',reg)
     (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
     print('FROZEN_READY',rev,reg['cohort'],digest(ROOT/'registration.json'),flush=True)
@@ -208,6 +251,8 @@ def report(reg, active, pending, phase):
         if ppa.get('run_tag')!=final.get('judged_run'):
             ppa={}
         output.append(dict(id=job['id'],arm=job['label'],status=r['status'],reason=r.get('reason'),pair_ready=r.get('pair_ready'),
+            initial_rc=r.get('initial_rc'),initial_native_failure=r.get('initial_native_failure'),
+            starting_signature=r.get('starting_signature'),initial_accepted=(r.get('initial') or {}).get('accepted'),
             remaining=m.get('remaining'),new=m.get('new'),residual=m.get('fraction'),setup_residual=m.get('setup_deficit_fraction'),
             initial_wns=m.get('initial_wns_ns'),final_wns=m.get('final_wns_ns'),
             R2G_residual=refs['NB']['residual'],old_TEHM_residual=refs['TM0']['residual'],
@@ -221,8 +266,12 @@ def report(reg, active, pending, phase):
     if reg['cohort']==AREA_PAIR:
         pairs=[]
         for i in AREA_PAIR_IDS:
-            arms={x['arm']:x for x in paired if x['id']==i}
-            if set(arms)=={'NB','TEHM'}:
+            eligible=paired
+            if reg.get('initial_core_utilization_pct') is not None:
+                eligible=[x for x in output if x['pair_ready'] and x['status'] in ('ACCEPTED','NOT_ACCEPTED')]
+            arms={x['arm']:x for x in eligible if x['id']==i}
+            if (set(arms)=={'NB','TEHM'} and (reg.get('initial_core_utilization_pct') is None
+                    or arms['NB']['starting_signature']==arms['TEHM']['starting_signature'])):
                 pairs.append({'id':i,'NB':arms['NB'],'TEHM':arms['TEHM']})
         comparison['matched_pairs']=pairs
         comparison['arm_totals']={arm:dict(registered=len(AREA_PAIR_IDS),
@@ -300,10 +349,12 @@ if __name__=='__main__':
     prep.add_argument('--width',type=int,default=6)
     prep.add_argument('--first-cpu',type=int,default=64)
     prep.add_argument('--area-pair',action='store_true')
+    prep.add_argument('--initial-utilization',type=int)
     modes.add_parser('run')
     modes.add_parser('worker').add_argument('index',type=int,choices=range(35))
     cli=parser.parse_args()
     if cli.mode=='prepare':prepare(cli.previous.resolve(),cli.audit.resolve(),cli.sky.resolve(),cli.tools.resolve(),cli.width,
-                                   area_pair=cli.area_pair,first_cpu=cli.first_cpu)
+                                   area_pair=cli.area_pair,first_cpu=cli.first_cpu,
+                                   initial_utilization=cli.initial_utilization)
     elif cli.mode=='run':run()
     else:dev.worker(cli.index,qualifier=qualify)
