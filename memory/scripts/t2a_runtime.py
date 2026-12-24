@@ -524,9 +524,17 @@ def recover_execution(H, project, env, final=False):
         matching=bool(proof and baseline_now==baseline and baseline.get('status')=='KNOWN_INCOMPLETE' and all(
             baseline.get(k)==proof[k] for k in ('config_sha256','sdc_sha256','manifest_sha256')))
         charged=bool(proof and _charged_recovery(project,Path(proof['run_dir']),2))
-        if not verify_layout and matching and charged and _refresh_partial_evidence(H,project,recovery_env,Path(proof['run_dir'])):
+        # A baseline that never produced a final layout cannot have a layout
+        # identity. In strict mode it can regain continuation authority only
+        # by reproducing its bound native failure at the same stage.
+        same_native_failure=bool(matching and all(baseline[k]==proof[k] for k in ('failed_stage','error_code')))
+        if (matching and charged and (not verify_layout or same_native_failure)
+                and _refresh_partial_evidence(H,project,recovery_env,Path(proof['run_dir']))):
+            if marker_changed():
+                return conflict()
             event(H,project,'restored_partial_execution',{'baseline':baseline,'recovery':proof,
-                  'accepted':False,'continuation_only':True,'no_extra_repair_opportunity':True})
+                  'accepted':False,'continuation_only':True,'no_extra_repair_opportunity':True,
+                  'same_native_failure':same_native_failure})
             marker.unlink()
             return {'accepted':False,'final_layout':False,'execution_recovery':'PARTIAL_VERIFIED',
                     'recovery_rc':code,'partial_execution':proof,'continuation_only':True}

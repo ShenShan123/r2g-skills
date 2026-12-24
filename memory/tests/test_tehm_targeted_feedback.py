@@ -8,6 +8,26 @@ from t2_tehm_scoped_view import load_settings,digest
 from t2_tehm_targeted_view import render
 import t2_attempt_feedback as F
 
+
+def test_native_congestion_feedback_binds_final_table_and_largest_layer():
+    log = '''
+[WARNING GPL-0302] Target density 0.6000 is too low for the available free area.
+Automatically adjusting to uniform density 0.8800.
+[INFO GRT-0096] Final congestion report:
+Layer Resource Demand Usage (%) Max H / Max V / Total Congestion
+met1 100 90 90.00% 3 / 1 / 5
+met2 120 121 100.83% 6 / 10 / 12
+Total 220 211 95.91% 9 / 11 / 17
+[ERROR GRT-0116] Global routing finished with congestion.
+'''
+    metrics = F.placement_routing_metrics(log,'GRT-0116')
+    assert metrics['last_density_adjustment'] == {'requested':.60,'uniform_lower_bound':.88}
+    assert metrics['routing_congestion'] == dict(capacity=220,demand=211,total_overflow=17,
+                                                 largest_layer_overflow={'met2':12,'met1':5})
+    bad = log.replace('9 / 11 / 17','9 / 11 / 47')
+    assert 'routing_congestion' not in F.placement_routing_metrics(bad,'GRT-0116')
+    assert 'routing_congestion' not in F.placement_routing_metrics(log,'DPL-0036')
+
 def test_inapplicable_reference_removes_donor_values_and_success_endorsements():
     a=case();cards=select(a);original=copy.deepcopy(cards);tok,budget=load_settings()
     g={'status':'ESTIMATED_INSUFFICIENT','current_width_um':17.48,'minimum_strap_width_um':28.5}

@@ -232,8 +232,9 @@ def test_regressions_detect_removing_each_r3_correction(ep, monkeypatch, mutatio
         import inspect
         source = inspect.getsource(T.recover_execution)
         old = "marker_data['failed_recovery']={'config_sha256':config_sha,'sdc_sha256':sdc_sha,'recovery_rc':code}"
-        assert source.count(old) == 2
-        # Only the rc=0 branch is removed, not the existing native-rc=2 rule.
+        # The native failure branch writes marker_data[kind]. This mutation
+        # removes only the completed-but-unverified restoration marker.
+        assert source.count(old) == 1
         prefix, suffix = source.rsplit(old, 1)
         namespace = dict(T.__dict__)
         exec(compile(prefix + 'pass' + suffix, '<removed-full-recovery-stop>', 'exec'), namespace)

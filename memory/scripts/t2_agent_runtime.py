@@ -492,6 +492,18 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
         if transition is not None:
             observation['last_execution_transition']=transition
             T.event(H,project,'task_execution_transition',{'feedback':transition,'evidence':transition_audit})
+        native_proof=last.get('partial_execution') or (last.get('native_failure_receipt') or {}).get('proof')
+        if tracked and native_proof:
+            physical,evidence=F.read_bound_failure(project,native_proof)
+            if physical.get('status')=='MEASURED_NATIVE_FAILURE' and physical.get('error') in ('DPL-0036','GRT-0116'):
+                observation['current_physical_failure']=physical
+                note=None
+                if arm=='TM0' and getattr(memory,'portfolio_policy',None):
+                    note=F.physical_failure_advice(physical,(transition or {}).get('attempt_result_before_rollback'))
+                    if note:
+                        observation['engineering_physical_reference']=note
+                T.event(H,project,'physical_failure_feedback',{'observation':physical,'evidence':evidence,
+                        'advisory_reference_shown':bool(note),'automatic_execution':False})
         observation['task_contract']=T.public_task_contract(manifest)
         if tracked and (last.get('acceptance') or {}).get('failed') and 'A2_drc_full_deck' in last['acceptance']['failed']:
             observation['joint_repair']='Improve DRC or setup without worsening any DRC class, timing or limits. Recheck both.'
