@@ -499,11 +499,12 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 observation['current_physical_failure']=physical
                 note=None
                 if arm=='TM0' and getattr(memory,'portfolio_policy',None):
-                    note=F.physical_failure_advice(physical,(transition or {}).get('attempt_result_before_rollback'))
+                    from engineer_options import physical_reference
+                    note=physical_reference(physical,manifest)
                     if note:
-                        observation['engineering_physical_reference']=note
+                        observation['engineering_physical_reference']={k:v for k,v in note.items() if k!='source_ids'}
                 T.event(H,project,'physical_failure_feedback',{'observation':physical,'evidence':evidence,
-                        'advisory_reference_shown':bool(note),'automatic_execution':False})
+                        'advisory_reference_shown':bool(note),'advisory_reference':note,'automatic_execution':False})
         observation['task_contract']=T.public_task_contract(manifest)
         if tracked and (last.get('acceptance') or {}).get('failed') and 'A2_drc_full_deck' in last['acceptance']['failed']:
             observation['joint_repair']='Improve DRC or setup without worsening any DRC class, timing or limits. Recheck both.'

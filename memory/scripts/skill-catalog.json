@@ -1,12 +1,12 @@
 {
   "schema": "tehm-engineer-skill-catalog-v1",
-  "catalog_revision": 3,
+  "catalog_revision": 4,
   "general_skill_platforms": [
     "sky130hd",
     "nangate45",
     "gf180"
   ],
-  "catalog_date": "2026-12-15",
+  "catalog_date": "2026-12-24",
   "orfs_reviewed_revision": "0c162cf5f558bdc5c191f2ccb509fb74314330ea",
   "sources": {
     "orfs-ibex": {
@@ -48,6 +48,26 @@
     "openroad-global-routing": {
       "kind": "official_manual",
       "url": "https://openroad.readthedocs.io/en/latest/main/src/grt/README.html"
+    },
+    "openroad-cts": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/openroad/cts/README.html"
+    },
+    "orfs-cts": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/cts.tcl"
+    },
+    "openlane-cts-legalization": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenLane/issues/1746"
+    },
+    "openroad-layer-hotspots": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/discussions/4672"
+    },
+    "orfs-sky130hd-fastroute": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/platforms/sky130hd/fastroute.tcl"
     },
     "orfs-congestion-attempts": {
       "kind": "community_report",
@@ -322,6 +342,72 @@
         "openroad-resizer",
         "orfs-variables"
       ]
+    },
+    {
+      "id": "cts_clock_tree_legalization",
+      "title": "Reserve legal placement sites for clock tree cells",
+      "signature": "cts:DPL-0036",
+      "observations_required": [
+        "Bound first detailed placement failure after clock_tree_synthesis and before CTS timing repair",
+        "Check active floorplan geometry, padding, and fixed obstructions before editing"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {"key": "CORE_UTILIZATION", "direction": "decrease", "unit": "percent", "rerun_from": "floorplan"}
+        ],
+        "recheck": "cts"
+      },
+      "verify": ["Recheck CTS legalization, skew, setup, hold, and full signoff within area caps"],
+      "risk": "More area may lengthen wires. Obstruction-aware CTS and clustering require observed blockers or excessive clock buffering and a supported, authorized interface.",
+      "reference": "The first legalization failed after building the clock tree. Check whitespace and obstructions near unplaced cells; consider floorplan headroom within the area caps. Skipping later timing repair cannot fix this step.",
+      "status": "reference_only",
+      "source_ids": ["openroad-cts", "openroad-padding", "orfs-cts", "openlane-cts-legalization"]
+    },
+    {
+      "id": "cts_post_repair_legalization",
+      "title": "Limit timing-repair growth before CTS re-legalization",
+      "signature": "cts:DPL-0036",
+      "observations_required": [
+        "First CTS legalization completed; failure occurs after repair_timing runs",
+        "Measure endpoint scope and any inserted buffers from the same CTS execution"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {"key": "TNS_END_PERCENT", "direction": "decrease", "unit": "percent", "rerun_from": "floorplan"},
+          {"key": "CORE_UTILIZATION", "direction": "decrease", "unit": "percent", "rerun_from": "floorplan"}
+        ],
+        "recheck": "cts"
+      },
+      "verify": ["Compare CTS buffer growth, both legalization steps, WNS/TNS, hold, and final signoff"],
+      "risk": "Narrowing the endpoint scope can leave setup violations. On this ORFS revision the same parameter can affect floorplan timing repair.",
+      "reference": "The first CTS legalization passed. If timing repair added cells before the second failed, test a narrower endpoint scope or more legal placement space. Recheck remaining timing after routing.",
+      "status": "reference_only",
+      "source_ids": ["orfs-cts", "openroad-resizer", "orfs-variables", "openlane-cts-legalization"]
+    },
+    {
+      "id": "routing_overflow_guided",
+      "title": "Use measured overflow and the active router setup",
+      "signature": "route:GRT-0116",
+      "observations_required": [
+        "Fresh measured routing overflow and overloaded layers from the failing invocation",
+        "The source of routing layer capacity and the effective placement controls are known before editing"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {"key": "CORE_UTILIZATION", "direction": "decrease", "unit": "percent", "rerun_from": "floorplan"},
+          {"key": "PLACE_DENSITY", "direction": "decrease", "unit": "fraction", "rerun_from": "place"},
+          {"key": "GPL_ROUTABILITY_DRIVEN", "direction": "enable", "unit": "boolean", "rerun_from": "place"}
+        ],
+        "recheck": "route"
+      },
+      "verify": ["Confirm the edit reached OpenROAD, compare per-layer overflow, and rerun detailed routing and strict signoff"],
+      "risk": "Per-layer totals do not locate hotspots. Inspect congestion regions, pin access and blockages before a regional remedy. Inflating modeled routing capacity can hide detailed-route problems.",
+      "reference": "Compare total demand and capacity and locate the worst overflow regions on the measured layers. For broad pressure consider floorplan headroom; for local pressure inspect pins and blockages before choosing a change. Require zero overflow and detailed-route signoff.",
+      "status": "reference_only",
+      "source_ids": ["openroad-global-placement", "openroad-global-routing", "orfs-sky130hd-fastroute", "openroad-layer-hotspots", "orfs-congestion-attempts"]
     },
     {
       "id": "placement_congestion_relief",

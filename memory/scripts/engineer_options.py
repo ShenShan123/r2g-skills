@@ -14,6 +14,55 @@ from t2_tehm_effective_state import load_registry, resolve
 CATALOG = Path(__file__).with_name('skill-catalog.json')
 
 
+def physical_reference(current, manifest):
+    """Match a catalog reference to a measured native failure, without authorizing edits."""
+    if current.get('status') != 'MEASURED_NATIVE_FAILURE':
+        return None
+    signature = f"{current.get('stage')}:{current.get('error')}"
+    if signature == 'cts:DPL-0036':
+        skill = {
+            'after_clock_tree':'cts_clock_tree_legalization',
+            'after_timing_repair':'cts_post_repair_legalization',
+        }.get(current.get('cts_legalization'))
+    elif signature == 'route:GRT-0116' and current.get('routing_congestion'):
+        skill = 'routing_overflow_guided'
+    else:
+        return None
+    catalog = json.loads(CATALOG.read_bytes())
+    if not skill or manifest.get('platform') not in catalog['general_skill_platforms']:
+        return None
+    entry = next((x for x in catalog['skills'] if x['id']==skill and x['signature']==signature
+                  and x['status']=='reference_only'), None)
+    if entry is None:
+        return None
+    options = []
+    allow = manifest.get('allowlist') or {}
+    immutable = set((manifest.get('immutable') or {}).get('knobs') or [])
+    guidance = entry['reference']
+    density_adjusted = bool(current.get('last_density_adjustment'))
+    if density_adjusted:
+        guidance += ' A density request below the measured lower bound is clamped.'
+    if current.get('routing_hook_sourced'):
+        guidance += ' Check the sourced FastRoute hook before proposing a capacity edit.'
+    for option in entry['action']['options']:
+        knob = option['key']
+        if knob not in allow or knob in immutable:
+            continue
+        if knob == 'CORE_UTILIZATION':
+            if current.get('fixed_floorplan') or current.get('utilization_pct') in (None,'','UNKNOWN'):
+                continue
+        if knob == 'TNS_END_PERCENT':
+            if not current.get('cts_repair_inserted_buffers') or not current.get('cts_repair_tns_pct'):
+                continue
+        if knob == 'PLACE_DENSITY' and density_adjusted:
+            continue
+        if knob == 'GPL_ROUTABILITY_DRIVEN' and current.get('routability_driven') is not False:
+            continue
+        options.append({k:option[k] for k in ('key','direction','rerun_from')})
+    return dict(id=skill, authority='optional_reference', guidance=guidance,
+                options=options, verify=entry['verify'][0], source_ids=entry['source_ids'])
+
+
 def key(stage, edits):
     return digest([stage, {k: str(v) for k, v in edits.items()}])
 

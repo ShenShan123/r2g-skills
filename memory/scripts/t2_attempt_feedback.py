@@ -52,24 +52,29 @@ def placement_routing_metrics(log, error):
     return data
 
 
-def physical_failure_advice(current, previous=None):
-    """One optional engineering hint, with no parameters or execution authority."""
-    # https://openroad.readthedocs.io/en/latest/main/openroad/gpl/README.html
-    # https://openroad.readthedocs.io/en/latest/main/openroad/grt/README.html#report-congestion
-    if current.get('status') != 'MEASURED_NATIVE_FAILURE':
-        return None
-    error = current.get('error')
-    if error == 'DPL-0036':
-        return ('Check legal placement space after CTS additions. If GPL raised density to its uniform '
-                'lower bound, a lower density request alone may be ineffective. Consider floorplan '
-                'headroom within core/die caps; recheck placement and CTS.')
-    if error != 'GRT-0116':
-        return None
-    note = ('Use measured total and per-layer overflow to distinguish area pressure from layer hotspots. '
-            'Check effective floorplan and density before tuning. Never count remaining congestion as clearance.')
-    if previous and previous.get('error') == 'GRT-0116' and previous.get('routing_congestion'):
-        note += ' Compare the attempted overflow with the restored state before deciding on another edit.'
-    return note
+def cts_legalization_metrics(log):
+    """Identify which legalizer call failed in the pinned ORFS CTS sequence."""
+    before, marker, _ = log.rpartition('[ERROR DPL-0036]')
+    if not marker:
+        return {}
+    clock_commands = list(re.finditer(r'^clock_tree_synthesis(?: .*|)$', before, re.M))
+    if not clock_commands:
+        return {}
+    cts = before[clock_commands[-1].end():]
+    commands = list(re.finditer(r'^(detailed_placement|repair_timing)(?: (.*)|)$', cts, re.M))
+    sequence = [cmd[1] for cmd in commands]
+    if sequence == ['detailed_placement']:
+        return {'cts_legalization':'after_clock_tree'}
+    if sequence != ['detailed_placement','repair_timing','detailed_placement']:
+        return {}
+    out = {'cts_legalization':'after_timing_repair'}
+    scope = re.search(r'(?:^|\s)-repair_tns\s+(\d+)(?:\s|$)', commands[1][2] or '')
+    if scope and int(scope[1]) <= 100:
+        out['cts_repair_tns_pct'] = int(scope[1])
+    buffers = re.findall(r'^\[INFO RSZ-0040\] Inserted (\d+) buffers?\.', cts[commands[1].end():commands[2].start()], re.M)
+    if len(buffers) == 1:
+        out['cts_repair_inserted_buffers'] = int(buffers[0])
+    return out
 
 
 def read_bound_failure(project,proof):
@@ -95,8 +100,20 @@ def read_bound_failure(project,proof):
         out={'status':'MEASURED_NATIVE_FAILURE','run':run.name,
              'stage':proof['failed_stage'],'error':proof['error_code']}
         if out['error'] in ('DPL-0036','GRT-0116'):
-            out['utilization_pct']=(cfg.get('effective',{}).get('CORE_UTILIZATION') or {}).get('value','UNKNOWN')
+            eff=cfg.get('effective') or {}
+            out['utilization_pct']=(eff.get('CORE_UTILIZATION') or {}).get('value','UNKNOWN')
             out.update(placement_routing_metrics(log,out['error']))
+            if any((eff.get(k) or {}).get('value') for k in ('DIE_AREA','CORE_AREA','FLOORPLAN_DEF','FOOTPRINT')):
+                out['fixed_floorplan']=True
+            if out['stage']=='cts' and out['error']=='DPL-0036':
+                out.update(cts_legalization_metrics(log))
+            if out['stage']=='route' and out['error']=='GRT-0116':
+                placer=[l for l in log.splitlines() if l.startswith('global_placement ') and '-skip_io' not in l.split()]
+                if placer:
+                    out['routability_driven'] = '-routability_driven' in placer[-1].split()
+                hooks=re.findall(r'^source\s+(\S*fastroute[^\s]*\.tcl)\s*$',log,re.M)
+                if hooks:
+                    out['routing_hook_sourced']=Path(hooks[-1]).name
         if proof['error_code']=='PDN-0185':
             matches=set(re.findall(r'\[ERROR PDN-0185\] Insufficient width \(([0-9.eE+-]+) um\).*?total strap width ([0-9.eE+-]+) um and offset ([0-9.eE+-]+) um',log))
             if len(matches)==1:
