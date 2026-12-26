@@ -243,15 +243,43 @@ def settle(row, project):
     dst=ROOT/'ledgers'/(project.name+'.jsonl')
     shutil.copyfile(src,dst)
     row.update(ledger=str(dst),ledger_sha256=digest(dst))
-    events=list(map(json.loads,dst.read_text().splitlines()))
+    # A killed worker can leave a partial final write. Keep the raw copy
+    # and its digest intact, and report only the verified prefix as a lower
+    # bound. Never parse past a gap or impute an unobserved dispatch.
+    events=[]
+    bad_line=None
+    with dst.open('rb') as ledger:
+        for number,line in enumerate(ledger,1):
+            try:
+                event=json.loads(line)
+                if not isinstance(event,dict):
+                    raise ValueError('Invalid ledger event')
+            except ValueError:
+                bad_line=number
+                break
+            events.append(event)
     usage=runtime.request_token_totals(events)
-    # Use the strict per-field subtotals even on interrupted requests. The
-    # historical cost helper also counts tool calls from the project log.
-    costs=ledger_cost(src)
-    costs.update(requests=usage['llm_requests'],unknown_requests=usage['unknown_usage_requests'],
-                 known_tokens=usage['known_input_tokens']+usage['known_output_tokens'])
     charges=sum(e.get('type')=='engineering_trial_charge' for e in events)
+    costs=dict(requests=usage['llm_requests'],unknown_requests=usage['unknown_usage_requests'],
+               pending_request_holds=usage['pending_request_holds'],
+               known_tokens=usage['known_input_tokens']+usage['known_output_tokens'])
+    if bad_line or usage['pending_request_holds']:
+        costs.update(requests=None,unknown_requests=None,confirmed_requests=usage['llm_requests'])
     row.update(costs=costs,token_usage=usage,engineer_charges=charges)
+    if bad_line:
+        usage.update(measurement_complete=False,input_tokens='UNKNOWN',output_tokens='UNKNOWN',
+                     total_tokens='UNKNOWN')
+        costs.update(flows=None,tool_calls=None,
+                     known_flows=sum(e.get('type')=='budget_charge' and e.get('resource')=='flows' for e in events),
+                     known_tool_calls=sum(e.get('type') in ('tool_call','checker_run') for e in events))
+        error=f'Invalid ledger event at line {bad_line}, prefix only'
+        row.update(ledger_error_line=bad_line,accounting_error=error,
+                   accounting=dict(passed=False,errors=[error]),underlying_status=row['status'],
+                   status='ACCOUNTING_FAILURE')
+        return
+    # The historical helper includes checker calls from the project log.
+    # Keep the strict request subtotals already attached even if it fails.
+    row['costs']={**ledger_cost(src),**costs}
     require(digest(src)==row['ledger_sha256'],'Ledger changed during settlement')
     audit=runtime.accounting_check(events,list((project/'backend').glob('RUN_*')))
     row['accounting']=audit
@@ -283,6 +311,7 @@ def worker_exit(row,exit_code):
 
 def worker(index, *, qualifier=qualify, scope=dev_scope):
     require((ROOT/'dispatch.started').is_file(),'Dispatcher must start first')
+    require(not (ROOT/'pause.request').exists(),'Dispatcher paused')
     reg=registration(index)
     scope(reg)
     job=reg['jobs'][index]
@@ -343,6 +372,7 @@ def worker(index, *, qualifier=qualify, scope=dev_scope):
 
 
 def dispatch():
+    require(not (ROOT/'pause.request').exists(),'Dispatcher paused')
     reg=registration()
     dev_scope(reg)
     require(not (ROOT/'dispatch.started').exists() and not list((ROOT/'receipts').glob('*.json')),

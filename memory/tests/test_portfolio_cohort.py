@@ -169,3 +169,44 @@ def test_new_pair_requires_both_execution_identities():
     assert not cohort._same_start(policy,a,dict(a,fresh_area=None))
     missing=dict(a,starting_inputs=None)
     assert not cohort._same_start(policy,missing,missing)
+
+
+def test_tool_pins_must_belong_to_selected_flow_and_openroad(tmp_path):
+    tools=tmp_path/'tools'
+    pins={str(tools/name):'a'*64 for name in cohort.TOOL_INPUTS}
+    assert cohort.tool_pins(pins,tools)==pins
+    with pytest.raises(ValueError,match='tool'):
+        cohort.tool_pins(pins,tmp_path/'other')
+    pins.pop(next(iter(pins)))
+    with pytest.raises(ValueError,match='tool'):
+        cohort.tool_pins(pins,tools)
+
+
+def test_copied_or_altered_receipt_cannot_create_a_gain(tmp_path,monkeypatch):
+    monkeypatch.setattr(cohort,'ROOT',tmp_path)
+    for d in ('receipts','ledgers','controls'):
+        (tmp_path/d).mkdir()
+    i=cohort.AREA_PAIR_IDS[0]
+    cohort.save(tmp_path/'controls'/(i+'.json'),{'controls':{}})
+    jobs=[dict(id=i,label=arm,name=i+'--'+arm) for arm in ('NB','TEHM')]
+    reg=dict(jobs=jobs,cohort=cohort.AREA_PAIR,receipt_policy=cohort.RECEIPTS)
+    for j in jobs:
+        name=j['name']
+        ledger=tmp_path/'ledgers'/(name+'.jsonl')
+        ledger.write_text('{"type":"event"}\n')
+        row=dict(j,project=str(tmp_path/'episodes'/name),ledger=str(ledger),
+                 ledger_sha256=cohort.digest(ledger),accounting={'passed':True},
+                 costs=dict(known_tokens=0,unknown_requests=0,requests=0,tool_calls=0,flows=0),
+                 ended=True,pair_ready=True,status='NOT_ACCEPTED')
+        cohort.save(tmp_path/'receipts'/(name+'.json'),row)
+    receipt=tmp_path/'receipts'/(jobs[-1]['name']+'.json')
+    for edits in ({},{'label':'NB'},{'ledger_sha256':'0'*64},
+                  {'costs':dict(row['costs'],known_tokens=999)},{'accounting':{'passed':False}}):
+        cohort.save(receipt,{**row,'status':'ACCEPTED',**edits})
+        cohort.report(reg,{},[],'ended')
+        result=cohort.read(tmp_path/'comparison.json')
+        assert result['paired_gains']==(None if edits else 1)
+        if edits:
+            assert result['rows'][1]['status']=='TECHNICAL_RECEIPT_ERROR'
+            assert result['arm_totals']['TEHM']['technical_stops']==1
+            assert result['rows'][1]['known_tokens']!=999

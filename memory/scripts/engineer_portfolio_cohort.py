@@ -27,6 +27,20 @@ AREA_PAIR = 'sky130hd-soft-stdcell-area-paired-v1'
 AREA_PAIR_IDS = ('C00231', 'C00838', 'C00924')
 BASE = ('NB', 'RECIPE', 'TM0')
 MIN_FREE = 90 * (1 << 30)
+RECEIPTS = 'registered-episode-ledger-v1'
+TOOL_INPUTS = ('tehm-toolchain/openroad-matched/bin/openroad',
+               'OpenROAD-flow-scripts-clean/flow/platforms/sky130hd/cells_adders_hd.v',
+               *('OpenROAD-flow-scripts-clean/flow/scripts/'+name for name in (
+                   'abc_area.script','abc_speed.script','cts.tcl','synth.tcl',
+                   'synth_preamble.tcl','util.tcl','variables.yaml')))
+
+
+def tool_pins(registered,tools):
+    """A different --tools root must never silently remove the baseline pins."""
+    selected={k:h for k,h in registered.items() if Path(k).is_relative_to(tools)}
+    require(all(str(tools/name) in selected for name in TOOL_INPUTS),
+            'Missing tool bindings for selected ORFS and OpenROAD')
+    return selected
 
 
 def rows(path):
@@ -180,12 +194,16 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
     tasks = {t['id']:t for t in task_rows}
     require(len(tasks)==len(task_rows), 'Duplicate task identity in source registration')
     history = relocated(ref['history'])
-    pins = relocated_pins({k:h for k,h in ref['pins'].items() if Path(k).is_relative_to(tools)
-                           or Path(k).is_relative_to(ref['history'])})
+    pins = relocated_pins(tool_pins(ref['pins'], tools),
+                          {k:h for k,h in ref['pins'].items() if Path(k).is_relative_to(ref['history'])})
     inputs = relocated_pins({k:h for k,h in ref['pins'].items() if Path(k).parent.name=='inputs'})
     require(any(Path(k).is_relative_to(history) for k in pins), 'No bound history inputs')
     for k,h in pins.items():
         require(digest(Path(k))==h,'Changed frozen input: '+k)
+    # These were not in the older pilot. Bind current binaries in both arms.
+    for name in ('yosys','yosys-abc'):
+        binary=tools/'tehm-toolchain/yosys/bin'/name
+        pins.setdefault(str(binary),digest(binary))
     for name in ('inputs','episodes','receipts','work','preflight','online-phase','logs','ledgers','controls'):
         (ROOT/name).mkdir()
     for src in (previous/'inputs').iterdir():
@@ -265,7 +283,7 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
              max_requests_per_episode=3,max_engineer_trials=dev.LIMIT,delegation_policy=dev.POLICY,
              dynamic_policy=dev.DYNAMIC,portfolio_policy=dev.PORTFOLIO,online=online,
              recovery_policy='bound-pending-restoration-v2',residual_metric=dev.repair_residual.VERSION,
-             pins={**pins,**{str(p):digest(p) for p in files}})
+             receipt_policy=RECEIPTS,pins={**pins,**{str(p):digest(p) for p in files}})
     if area_pair:
         from compact_engineer_request import PAIRED_PROMPT
         reg['paired_prompt'] = PAIRED_PROMPT
@@ -315,6 +333,35 @@ def _same_start(reg,a,b):
     return True
 
 
+def checked_receipt(job,row):
+    """Attribute an ended worker to one job and, when measured, to its costs."""
+    name=job['name']
+    project=ROOT/'episodes'/name
+    ledger=ROOT/'ledgers'/(name+'.jsonl')
+    known={}
+    try:
+        require(all(row.get(k)==job[k] for k in ('name','id','label')) and
+                relocated(row.get('project',''))==project,'Foreign episode receipt')
+        measured=row.get('status') in ('ACCEPTED','NOT_ACCEPTED')
+        if not measured and 'ledger' not in row and not row.get('costs'):
+            return row
+        require(relocated(row.get('ledger',''))==ledger and not ledger.is_symlink()
+                and digest(ledger)==row.get('ledger_sha256'),'Episode ledger identity mismatch')
+        if not measured:
+            return row  # interrupted records can contain only a valid usage prefix
+        events=[json.loads(line) for line in ledger.read_bytes().splitlines()]
+        usage=dev.runtime.request_token_totals(events)
+        known=dict(known_tokens=usage['known_input_tokens']+usage['known_output_tokens'],
+                   unknown_requests=usage['unknown_usage_requests'],requests=usage['llm_requests'],
+                   flows=sum(e.get('type')=='budget_charge' and e.get('resource')=='flows' for e in events))
+        require((row.get('accounting') or {}).get('passed') is True and usage['measurement_complete']
+                and all(type(row['costs'][k]) is int and row['costs'][k]==v for k,v in known.items()),
+                'Episode ledger and costs disagree')
+        return row
+    except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
+        return dict(status='TECHNICAL_RECEIPT_ERROR',reason=str(exc),pair_ready=False,costs=known)
+
+
 def report(reg, active, pending, phase):
     output=[]
     area_pair=reg['cohort']==AREA_PAIR
@@ -326,6 +373,8 @@ def report(reg, active, pending, phase):
         r=read(receipt)
         if not r.get('ended'):
             continue
+        if reg.get('receipt_policy')==RECEIPTS:
+            r=checked_receipt(job,r)
         m=r.get('repair_residual') or {}
         measured=r.get('pair_ready') is True and r['status'] in ('ACCEPTED','NOT_ACCEPTED')
         if (not measured or m.get('status')!='MEASURED'
@@ -417,7 +466,8 @@ def run():
             if p.poll() is None:continue
             del active[name]
             dst=ROOT/'receipts'/(name+'.json')
-            row=read(dst) if dst.is_file() and dst.stat().st_size else {'name':name}
+            job=next(j for j in reg['jobs'] if j['name']==name)
+            row=read(dst) if dst.is_file() and dst.stat().st_size else dict(job,project=str(ROOT/'episodes'/name))
             if not row.get('ended'):
                 dev.worker_exit(row,p.returncode)
                 save(dst,row)

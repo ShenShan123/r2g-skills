@@ -156,3 +156,50 @@ def test_single_dev_task_and_repeated_task_gate():
         runner.dev_scope(dict(jobs=[job,job]))
     with pytest.raises(ValueError):
         runner.dev_scope(dict(jobs=[dict(job,name='C00924--NB')]))
+
+
+@pytest.mark.parametrize('suffix', [b'{"type":', b'\xff\xfe', b'null'])
+def test_truncated_ledger_retains_verified_prefix_costs(tmp_path,monkeypatch,suffix):
+    monkeypatch.setattr(runner,'ROOT',tmp_path)
+    (tmp_path/'ledgers').mkdir()
+    src=tmp_path/'episodes/cell/reports/resource_ledger.jsonl'
+    src.parent.mkdir(parents=True)
+    events=[
+        dict(type='tool_call'), dict(type='budget_charge',resource='flows',amount=1),
+        dict(type='checker_run'), dict(type='engineering_trial_charge'),
+        dict(type='budget_hold',hold_id='h',needs=dict(llm_requests=1)),
+        dict(type='budget_settle',hold_id='h',actual=dict(llm_requests=1,tokens_in=93,tokens_out=7)),
+        dict(type='llm_request',role='auxiliary',hold_id='h',model_reported='deepseek-flash',
+             request_bytes=493,usage_reported=dict(prompt_tokens=93,completion_tokens=7))]
+    src.write_bytes(b''.join(json.dumps(v).encode()+b'\n' for v in events)+suffix)
+    row=runner.worker_exit({'name':'cell'},-9)
+    assert row['status']=='ACCOUNTING_FAILURE' and row['underlying_status']=='TECHNICAL_WORKER_EXIT'
+    assert Path(row['ledger']).read_bytes()==src.read_bytes()
+    assert row['accounting']['passed'] is False and row['ledger_error_line']==8
+    assert row['token_usage']['total_tokens']=='UNKNOWN' and not row['token_usage']['measurement_complete']
+    assert row['costs']['known_tokens']==100 and row['token_usage']['llm_requests']==1
+    assert row['engineer_charges']==1 and row['costs']['known_flows']==1
+    assert row['costs']['known_tool_calls']==2 and row['costs']['requests'] is None
+
+
+def test_worker_with_pending_online_hold_cannot_report_complete_zero(tmp_path,monkeypatch):
+    monkeypatch.setattr(runner,'ROOT',tmp_path)
+    (tmp_path/'ledgers').mkdir()
+    src=tmp_path/'episodes/cell/reports/resource_ledger.jsonl'
+    src.parent.mkdir(parents=True)
+    src.write_text(json.dumps(dict(type='budget_hold',hold_id='h',needs=dict(llm_requests=1)))+'\n')
+    row=runner.worker_exit({'name':'cell'},-9)
+    assert row['status']=='ACCOUNTING_FAILURE'
+    assert row['costs']['requests'] is None and row['costs']['pending_request_holds']==1
+    assert row['token_usage']['total_tokens']=='UNKNOWN'
+
+
+def test_worker_cannot_start_while_paused(tmp_path,monkeypatch):
+    monkeypatch.setattr(runner,'ROOT',tmp_path)
+    (tmp_path/'dispatch.started').touch()
+    (tmp_path/'pause.request').touch()
+    monkeypatch.setattr(runner,'registration',lambda *args: pytest.fail('worker started while paused'))
+    with pytest.raises(ValueError,match='paused'):
+        runner.worker(0)
+    with pytest.raises(ValueError,match='paused'):
+        runner.dispatch()

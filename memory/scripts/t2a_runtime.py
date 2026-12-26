@@ -339,6 +339,7 @@ def request_token_totals(events):
     requests = []
     recorded = set()
     charged = set()
+    reservations, cancelled = set(), set()
     for event in events:
         hid = event.get('hold_id')
         identified = isinstance(hid, str) and bool(hid)
@@ -348,10 +349,21 @@ def request_token_totals(events):
                     continue  # accounting_check rejects duplicates separately
                 recorded.add(hid)
             requests.append(event)
+        elif event.get('type') == 'budget_hold' and identified:
+            needs = event.get('needs')
+            if isinstance(needs, dict) and 'llm_requests' in needs:
+                reservations.add(hid)
         elif event.get('type') == 'budget_settle' and identified:
             actual = event.get('actual')
-            if isinstance(actual, dict) and actual.get('llm_requests') == 1:
-                charged.add(hid)
+            if isinstance(actual, dict) and _resource_count(actual.get('llm_requests')):
+                if actual['llm_requests'] == 1:
+                    charged.add(hid)
+                elif all(_resource_count(actual.get(k)) and actual[k] == 0
+                         for k in ('llm_requests', 'tokens_in', 'tokens_out')):
+                    cancelled.add(hid)
+    # An unclosed reservation might have reached the provider. Preserve known
+    # charges, without counting reservations as sent or quoting a zero total.
+    pending = reservations - charged - cancelled
     requests.extend({} for _ in charged - recorded)
     known_in=known_out=complete=0
     inputs=[];outputs=[]
@@ -362,21 +374,22 @@ def request_token_totals(events):
         for key in ('prompt_tokens','completion_tokens'):
             value=usage.get(key)
             valid=_resource_count(value)
-            values.append(value if valid else None)
+            values.append(int(value) if valid else None)
         inputs.append(values[0]);outputs.append(values[1])
         if values[0] is not None:known_in+=values[0]
         if values[1] is not None:known_out+=values[1]
         complete+=all(v is not None for v in values)
-    input_tokens=known_in if all(v is not None for v in inputs) else 'UNKNOWN'
-    output_tokens=known_out if all(v is not None for v in outputs) else 'UNKNOWN'
+    input_tokens=known_in if not pending and all(v is not None for v in inputs) else 'UNKNOWN'
+    output_tokens=known_out if not pending and all(v is not None for v in outputs) else 'UNKNOWN'
     return {'llm_requests':len(requests),
             'repair_requests':sum(r.get('role')=='repair' for r in requests),
             'auxiliary_requests':sum(r.get('role')=='auxiliary' for r in requests),
             'input_tokens':input_tokens,'output_tokens':output_tokens,
-            'total_tokens':known_in+known_out if complete==len(requests) else 'UNKNOWN',
+            'total_tokens':known_in+known_out if not pending and complete==len(requests) else 'UNKNOWN',
             'known_input_tokens':known_in,'known_output_tokens':known_out,
             'requests_with_complete_usage':complete,'unknown_usage_requests':len(requests)-complete,
-            'measurement_complete':complete==len(requests)}
+            'pending_request_holds':len(pending),
+            'measurement_complete':not pending and complete==len(requests)}
 
 
 def _charged_recovery(project, run, code):
@@ -777,6 +790,8 @@ def _request_audit(events, errors):
     policy = online_policy()
     ceiling = policy['input_bytes_ceiling']
     holds, settlements, requests = {}, {}, {}
+    hold_order = {}
+    used_turns = set()
     turns = sent = detailed = 0
     valid = True
     stamp = None
@@ -795,6 +810,7 @@ def _request_audit(events, errors):
         if kind == 'budget_hold':
             if hid in holds:
                 valid = False
+            hold_order[hid] = len(holds)
             holds[hid] = event.get('needs')
         elif kind == 'budget_settle':
             actual = event.get('actual')
@@ -815,6 +831,22 @@ def _request_audit(events, errors):
         else:
             detailed += 1
             if hid in requests or hid not in holds:
+                valid = False
+            # Repair turns and online requests are separate holds. In both
+            # registered protocols retries are disabled, so one live turn
+            # authorizes exactly one paid generation. An auxiliary request
+            # cannot consume a turn. Preserve O1's older role-less reports.
+            role = event.get('role')
+            legacy_untyped = ceiling is not None and 'role' not in event
+            turn = event.get('repair_turn_id')
+            if role == 'repair':
+                if (not isinstance(turn, str) or not turn or turn not in holds
+                        or hold_order[turn] >= hold_order.get(hid, -1)
+                        or turn in settlements or turn in used_turns):
+                    valid = False
+                else:
+                    used_turns.add(turn)
+            elif turn is not None or (role != 'auxiliary' and not legacy_untyped):
                 valid = False
             usage = event.get('usage_reported')
             size = event.get('request_bytes')
@@ -837,6 +869,10 @@ def _request_audit(events, errors):
         if not isinstance(needs, dict):
             valid = False
             continue
+        if 'repair_attempts' in needs or 'repair_attempts' in actual or hid in used_turns:
+            if (not _resource_count(needs.get('repair_attempts')) or needs['repair_attempts'] != 1
+                    or 'llm_requests' in needs or actual.get('repair_attempts') != int(hid in used_turns)):
+                valid = False
         if 'llm_requests' not in needs:
             if hid in requests or any(k in actual for k in ('llm_requests','tokens_in','tokens_out')):
                 valid = False
