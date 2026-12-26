@@ -360,16 +360,9 @@ def asap7_timing_reference(project, manifest, verdict, context, flow):
                 and allowed('SETUP_SLACK_MARGIN','200')):
             return note('cts_setup_resizer',[dict(key='SETUP_SLACK_MARGIN',value='200',unit='ps',
                                                   rerun_from='floorplan')])
-    if 'A8_drv_limits' in failures:
-        metrics = json.loads((project/'reports/ppa.json').read_bytes())['summary']['timing']
-        options = []
-        for kind in ('slew','cap'):
-            knob = 'R2G_ROUTE_'+kind.upper()+'_MARGIN'
-            spec = manifest['allowlist'].get(knob, {})
-            current = (values.get(knob) or {}).get('value')
-            if metrics['max_'+kind+'_violations'] > 0 and current and any(
-                    float(v)>float(current) and allowed(knob,v) for v in spec.get('values',())):
-                options.append(dict(key=knob,direction='increase',rerun_from='route'))
+    if 'A8_drv_limits' in failures and stages.get('route') == 0:
+        from openroad_pr_experience import drv_options
+        options = drv_options(project, run, proof, config, manifest, catalog, allowed)
         return note('resizer_slew_capacitance',options)
 
 

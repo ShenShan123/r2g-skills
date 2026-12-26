@@ -1,6 +1,6 @@
 {
   "schema": "tehm-engineer-skill-catalog-v1",
-  "catalog_revision": 6,
+  "catalog_revision": 7,
   "general_skill_platforms": [
     "sky130hd",
     "asap7",
@@ -9,7 +9,189 @@
   ],
   "catalog_date": "2026-12-26",
   "orfs_reviewed_revision": "0c162cf5f558bdc5c191f2ccb509fb74314330ea",
+  "openroad_reviewed_revision": "49bd051a10f0dd5bb89eba9acf668e8362b883d8",
+  "openroad_reviews": {
+    "standalone_tile_index": {
+      "kind": "performance",
+      "requires": [
+        "fresh_process",
+        "saved_odb",
+        "standalone_check_drc",
+        "timed_check"
+      ],
+      "reference": "Compare the standalone checker on identical saved databases. No routing, signoff or token benefit follows from a phase speedup.",
+      "verify": "Compare both report multisets with multiplicity, same options and threads. Include fallback, wall time, CPU and peak memory. Test in-session checks separately.",
+      "source_ids": [
+        "openroad-pr-12997"
+      ],
+      "upstream_only": {
+        "workload": "ISPD18 tests 1-10",
+        "threads": 16,
+        "repeats": 2,
+        "geomean_phase": 2.43,
+        "geomean_process": 2.234,
+        "asap7_measured": false
+      }
+    },
+    "standalone_marker_disagreement": {
+      "kind": "diagnostic",
+      "requires": [
+        "same_routed_input",
+        "standalone_check_drc",
+        "router_zero",
+        "standalone_nonzero"
+      ],
+      "reference": "Check clipping at tile boundaries and DB readback. Preserve all markers pending a same-input comparison with a corrected build.",
+      "verify": "Match layer, source, box and rule with full context. Retain known-violation controls and independent full-deck DRC.",
+      "source_ids": [
+        "openroad-pr-12623"
+      ]
+    },
+    "eco_resume_integrity": {
+      "kind": "diagnostic",
+      "requires": [
+        "routed_odb",
+        "native_drc_markers",
+        "unrouted_guided_nets"
+      ],
+      "reference": "After an ECO, marker-only rerouting can skip nets with guides but no wire. Check the initial routing iteration.",
+      "verify": "Verify design_is_routed and DRC. Do not import external GDS markers as native reroute authority.",
+      "source_ids": [
+        "openroad-pr-10800",
+        "openroad-pr-12136"
+      ]
+    },
+    "min_area_eol_cycle": {
+      "kind": "diagnostic",
+      "requires": [
+        "min_area_patch",
+        "repeated_adjacent_eol"
+      ],
+      "reference": "Inspect whether a minimum-area extension faces a neighboring line end. Consider clearance on the opposite side.",
+      "verify": "Verify new patch direction, minimum area, EOL and connectivity on the resulting wires.",
+      "source_ids": [
+        "openroad-pr-12521"
+      ]
+    },
+    "ripup_order": {
+      "kind": "diagnostic",
+      "requires": [
+        "iteration_zero",
+        "multiple_ripups",
+        "ineffective_order_shuffle"
+      ],
+      "reference": "Changing only OR_SEED cannot reorder nets when OR_K is zero. Inspect actual detailed_route arguments and rip-up count.",
+      "verify": "Require an authorized experiment, an active seed and nonzero swap count. Compare routing completion, violations and timing.",
+      "source_ids": [
+        "openroad-pr-665",
+        "openroad-pr-3631"
+      ]
+    },
+    "route_rc_hotpath": {
+      "kind": "performance",
+      "requires": [
+        "global_route_repair_design",
+        "buffer_insertion_measured"
+      ],
+      "reference": "Profile global-route buffering before considering a load-capacitance optimization. A build may already implement the shortcut.",
+      "verify": "Compare identical inputs and resulting loads, slew, timing, area and full flow cost.",
+      "source_ids": [
+        "openroad-pr-10507"
+      ]
+    },
+    "different_timing_corner": {
+      "kind": "diagnostic",
+      "requires": [
+        "routed_slew_violation",
+        "repair_corner_missing"
+      ],
+      "reference": "Verify the violating corner was loaded for resizing with matching RC. A later slow-corner report cannot establish the state used by a fast-only repair.",
+      "verify": "Bind each library and corner before both arms. Preserve the clock and recheck all corners, area and routing.",
+      "source_ids": [
+        "openroad-pr-2769",
+        "openroad-pr-8870",
+        "openroad-pr-9071"
+      ]
+    }
+  },
   "sources": {
+    "openroad-pr-12997": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12997",
+      "reviewed_ref": "8c219ff66cde6e013e7bcff73e61e616ae4036d5",
+      "reviewed_state": "open",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12623": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12623",
+      "reviewed_ref": "fc75757061e7e18f9cbe1f07039e497140d7da81",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-10800": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/10800",
+      "reviewed_ref": "11076807ab76819f0eb0000f698e0ac977db1240",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12136": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12136",
+      "reviewed_ref": "d1b1c56ac77952453c6fd57c0ec30c1ce4599e2e",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12521": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12521",
+      "reviewed_ref": "f54191e46d50e79bf00135c1124b2ad4524ff68f",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-665": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/665",
+      "reviewed_ref": "cf744a3734204ef12378150d429acf32af385ea4",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-3631": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/3631",
+      "reviewed_ref": "80ac27ab695648ecca82fb8d5f624ce7a6d56d43",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-8870": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/8870",
+      "reviewed_ref": "c271c6fe94b8e85d10c50bf3ac9cd80f5faaa71f",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-9071": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/9071",
+      "reviewed_ref": "f7ced4d6b85cf8fd4add88166269b095b979b1d2",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-2769": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/2769",
+      "reviewed_ref": "b99d7d2c3db8b72a3fc35da9bd6c3a203c3b8306",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-10507": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/10507",
+      "reviewed_ref": "8ff372b0df3ac8c1b8ed4922a88d64aea020b1d0",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
     "orfs-ibex": {
       "kind": "upstream_example",
       "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/designs/sky130hd/ibex/config.mk"
@@ -345,10 +527,12 @@
         "Recheck setup, hold, area and full final acceptance"
       ],
       "risk": "Placement parasitics are an estimate. Extra buffering can create setup or congestion regressions.",
-      "reference": "Check actual slew and capacitance separately. Tune only the relevant margin against current parasitics and verify the routed result.",
+      "reference": "Group violating load pins by net. Check routed RC, vias and corner. Consider increasing only the failing margin. Watch buffer area and new violations.",
       "status": "reference_only",
       "source_ids": [
         "openroad-resizer",
+        "openroad-pr-8870",
+        "openroad-pr-9071",
         "orfs-variables"
       ]
     },
