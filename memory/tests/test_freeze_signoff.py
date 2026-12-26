@@ -52,6 +52,8 @@ def checkout(tmp_path, monkeypatch):
     _git(repo, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.org',
          'commit', '-qm', 'snapshot')
     monkeypatch.setattr(freeze, 'SOURCE', repo)
+    monkeypatch.setattr(freeze, 'MAINTENANCE', repo)
+    monkeypatch.setattr(freeze, 'RUNS', tmp_path)
     return repo
 
 
@@ -142,3 +144,25 @@ def test_reject_runtime_drift_before_import(checkout, tmp_path, change):
     result = _validate(target)
     assert result.returncode and 'ValueError: Runtime' in result.stderr, result.stderr
     assert 'shadow loaded' not in result.stderr
+
+
+def test_reject_export_outside_registered_workspace(checkout, tmp_path, monkeypatch):
+    for path in (tmp_path.parent/'outside', tmp_path/'existing'/'code', Path('../escape')):
+        with pytest.raises(ValueError, match='fresh run'):
+            freeze.export(path)
+    monkeypatch.setattr(freeze, 'MAINTENANCE', tmp_path/'other')
+    with pytest.raises(ValueError, match='registered experiment'):
+        freeze.export('experiment')
+
+
+def test_simple_name_exports_in_runs(checkout, tmp_path):
+    freeze.export('new-run')
+    assert (tmp_path/'new-run/snapshot.json').exists()
+
+
+def test_moved_snapshot_does_not_authorize_new_directory(checkout, tmp_path):
+    original = tmp_path/'original'
+    freeze.export(original)
+    moved = original.rename(tmp_path/'moved')
+    check = _validate(moved)
+    assert check.returncode and 'metadata' in check.stderr

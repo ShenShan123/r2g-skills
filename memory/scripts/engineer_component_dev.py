@@ -36,7 +36,8 @@ def validate_code():
             or receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_nlink != 1):
         raise ValueError('Runtime export or snapshot missing or linked')
     info = json.loads(receipt.read_bytes())
-    if (not isinstance(info, dict) or info.get('branch') != 'maint/tehm-runtime'
+    if (not isinstance(info, dict) or info.get('destination') != str(ROOT)
+            or info.get('branch') != 'maint/tehm-runtime'
             or not isinstance(info.get('revision'), str)
             or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', info['revision'])
             or not isinstance(info.get('files'), dict) or not info['files']):
@@ -144,7 +145,20 @@ def cfg_text(values):
     return ''.join(f'export {k} = {v}\n' for k, v in sorted(values.items()))
 
 
-def create_cell(source, manifest, start, name, edit, cpus):
+def rebase_config(values, source, project, logical_source=None):
+    """Relocate only a proven template and its exact logical path in the old contract."""
+    from experiment_paths import relocated
+    original = Path(logical_source or source)
+    require(relocated(original) == source and source.is_absolute(), 'Unrelated template source')
+    result = {}
+    for key, value in values.items():
+        for prefix in {str(original)+'/', str(source)+'/'}:
+            value = value.replace(prefix, str(project)+'/')
+        result[key] = value
+    return result
+
+
+def create_cell(source, manifest, start, name, edit, cpus, *, logical_source=None):
     project = ROOT/'episodes'/name
     work = ROOT/'work'/name
     work.mkdir()
@@ -159,7 +173,7 @@ def create_cell(source, manifest, start, name, edit, cpus):
         require('sha256:'+digest(dst)==expected, 'Source drift '+rel)
 
     def rebase(values):
-        return {k:v.replace(str(source)+'/', str(project)+'/') for k,v in values.items()}
+        return rebase_config(values, source, project, logical_source)
 
     initial = rebase(manifest['initial_config'])
     man = dict(manifest, source_project=str(project), initial_config=initial,
@@ -201,7 +215,8 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
         states=[('C00924',3,None)]
     for design, turn, extra in states:
         prior, = [j for j in prior_jobs if j['id']==design and j['label']=='SHORT_CARD']
-        pin = Path(prior['checker']) if 'checker' in prior else previous/'inputs/checker.json'
+        from experiment_paths import relocated
+        pin = relocated(prior['checker']) if 'checker' in prior else previous/'inputs/checker.json'
         if not (inputs/'checker.json').exists():
             shutil.copyfile(pin,inputs/'checker.json')
         require(digest(pin)==digest(inputs/'checker.json'), 'Checker mismatch')
@@ -225,7 +240,7 @@ def prepare(previous, toolroot, env_file, first_cpu, *, mapping=False):
             cases=cells(m,old[ABC],extra)
         for label, edit in cases.items():
             name = design+'--'+label
-            actual = create_cell(src,m,cfg,name,edit,slots[0])
+            actual = create_cell(src,m,cfg,name,edit,slots[0],logical_source=m.get('source_project'))
             expected = {k:edit.get(k, old.get(k)) for k in set(m['allowlist']) | {MAP,ABC,'ABC_AREA'}}
             require(all(actual.get(k)==v for k,v in expected.items()),
                     str({k:(v,actual.get(k)) for k,v in expected.items() if actual.get(k)!=v}))

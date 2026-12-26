@@ -14,10 +14,11 @@ import subprocess
 import time
 
 import t2a_adapters as A
+from experiment_paths import LEGACY_EXTERNAL, relocated
 from t2_agent_dispatch import IntegrityStop
 
 UPSTREAM_SHA='4ea93e239f8dbec2fa6013a28bc8555419037e12'
-UPSTREAM=Path('/data1/zhangdy/tehm-integration-external/AdaMEM-20261022')
+UPSTREAM=LEGACY_EXTERNAL/'AdaMEM-20261022'
 SOURCE_FILES=('LICENSE','README.md','build_index.py','utils.py',
               'examples/prompt_agent/gpt4o_alfworld.py',
               'agent_system/environments/prompts/alfworld.py')
@@ -34,11 +35,12 @@ def digest(path):
 
 
 def upstream_sources():
-    actual=subprocess.check_output(['git','-C',str(UPSTREAM),'rev-parse','HEAD'],text=True).strip()
+    upstream=relocated(UPSTREAM)
+    actual=subprocess.check_output(['git','-C',str(upstream),'rev-parse','HEAD'],text=True).strip()
     if actual!=UPSTREAM_SHA:raise ValueError('AdaMEM upstream commit changed')
-    status=subprocess.check_output(['git','-C',str(UPSTREAM),'status','--porcelain'],text=True)
+    status=subprocess.check_output(['git','-C',str(upstream),'status','--porcelain'],text=True)
     if status.strip():raise ValueError('AdaMEM upstream checkout is dirty')
-    return [(UPSTREAM/rel,Path('AdaMEM')/rel) for rel in SOURCE_FILES]
+    return [(upstream/rel,Path('AdaMEM')/rel) for rel in SOURCE_FILES]
 
 
 def step_entries(units):
@@ -128,7 +130,7 @@ class AdaMemory:
     adaptation, not a free extra call. Provider/accounting faults ALWAYS escape.
     """
     def __init__(self,H,project,root,env):
-        self.H,self.project,self.root=H,Path(project),Path(root)
+        self.H,self.project,self.root=H,Path(project),relocated(root)
         self.path=self.root/'controls/ADAMEM.json';self.raw=self.path.read_bytes()
         self.data=json.loads(self.raw)
         manifest=json.loads((self.root/'shared/manifest.json').read_text())

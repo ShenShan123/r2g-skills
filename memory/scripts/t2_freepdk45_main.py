@@ -30,6 +30,7 @@ import t2_agent_request_resume as R
 import t2_agent_dispatch as D
 from t2_agent_memories import TM0_THREE_WAY_POLICY
 import t2_adamem as ADA
+from experiment_paths import LEGACY_RUNS, relocated, relocated_pins
 
 VERSION='freepdk45-main50-adamem-v3'
 SEED='freepdk45-main50-20261022-v1'
@@ -37,11 +38,11 @@ ARMS=('NB','RET','RECIPE','EXPEL','AWM','AMEM','ADAMEM','REASONINGBANK','TM0')
 BUILDS=('EXPEL','AWM','AMEM','REASONINGBANK')
 CORPUS=F.N.CORPUS
 PLATFORM=Path('/data1/zhangdy/Tools/OpenROAD-flow-scripts-clean/flow/platforms/nangate45')
-BASE=Path('/data2/zhangdy/tehm-experiments/t2-tehm-three-way8-20261022-r1/folds/C02786')
-OLD_NB=Path('/data2/zhangdy/tehm-experiments/t2-agent9-nb8-20261021-r3')
-OLD_QUEUE=Path('/data2/zhangdy/tehm-experiments/t2-agent9-json-resume-20261022-r4')
+BASE=relocated(LEGACY_RUNS/'t2-tehm-three-way8-20261022-r1/folds/C02786')
+OLD_NB=relocated(LEGACY_RUNS/'t2-agent9-nb8-20261021-r3')
+OLD_QUEUE=relocated(LEGACY_RUNS/'t2-agent9-json-resume-20261022-r4')
 LC=F.N.EVAL/'t2-lc-v1-20261018c'
-SELECTION_BASE=Path('/data2/zhangdy/tehm-experiments/t2-freepdk45-main50-20261022-r2')
+SELECTION_BASE=relocated(LEGACY_RUNS/'t2-freepdk45-main50-20261022-r2')
 # Keep the still-running Sky130 keccak slot (84..91 and SMT siblings)
 # completely separate. Baseline and memory phases use the same seven slots.
 SLOTS=G.SLOTS[:-1]
@@ -56,7 +57,8 @@ def verify_same_roster(selected):
     """Changing a memory method does not reselect the 50 scientific inputs."""
     previous=load(SELECTION_BASE/'registration.json')
     selection=SELECTION_BASE/'selection.json'
-    if previous['files'].get(str(selection))!=sha(selection):raise ValueError('Prior selection receipt changed')
+    pins=relocated_pins({p:h for p,h in previous['files'].items() if Path(p).name=='selection.json'})
+    if pins.get(str(selection))!=sha(selection):raise ValueError('Prior selection receipt changed')
     old=load(selection)['selected']
     if [r['handoff_id'] for r in selected]!=[r['handoff_id'] for r in old]:
         raise ValueError('AdaMEM amendment must retain the frozen 50-design roster')
@@ -294,7 +296,7 @@ def prepare(root,tests):
     passing_tests(tests)
     R.install_online()
     import t2a_batch as B
-    old=load(BASE/'registration.json');F.verify_files({p:h for p,h in old['files'].items() if '/code/' in p})
+    old=load(BASE/'registration.json');F.verify_files(relocated_pins({p:h for p,h in old['files'].items() if '/code/' in p}))
     inventory=[json.loads(l) for l in (CORPUS/'metadata/INVENTORY.jsonl').read_text().splitlines() if l.strip()]
     csv_rows=list(csv.DictReader((CORPUS.parent/'inventory_sky130hd.csv').open()))
     lc=load(LC/'registration.json');blocked=set(load(OLD_NB/'origin-registry.json'))
@@ -304,7 +306,7 @@ def prepare(root,tests):
     root.mkdir(parents=True);(root/'logs').mkdir();(root/'tmp').mkdir()
     (root/'nb/logs').mkdir(parents=True);nb=root/'nb';code=root/'code'
     shutil.copytree(BASE/'code',code,ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-    for name in ('t2_freepdk45_main.py','t2_nb_followup.py','t2a_task_manifests.py',
+    for name in ('experiment_paths.py','t2_freepdk45_main.py','t2_nb_followup.py','t2a_task_manifests.py',
                  't2_adamem.py','t2_agent_memories.py','t2a_adapters.py','t2_agent_dispatch.py','t2_agent_runtime.py',
                  't2_nb_firstlook.py','t2_agent_request_resume.py','t2_agent_verdict.py',
                  't2_signoff_integrity.py','t2_freepdk45_corrective.py'):
@@ -330,7 +332,7 @@ def prepare(root,tests):
                      code/'r2g-skills/signoff-loop/scripts/flow'/name)
     protocol=REPO/'memory/evaluation/r2g_Table2_FreePDK45_50design_Protocol_20261022.md'
     shutil.copy2(protocol,root/'protocol.md')
-    native=Path('/data2/zhangdy/tehm-experiments/t2-freepdk45-lvs-check-20261022-r2/technical-receipt.json')
+    native=relocated(LEGACY_RUNS/'t2-freepdk45-lvs-check-20261022-r2/technical-receipt.json')
     if not load(native).get('passed'):raise ValueError('Real frozen-layout LVS replay has not passed')
     shutil.copy2(native,root/'native-lvs-technical-receipt.json')
     shutil.copytree(code,nb/'code');shutil.copy2(tests,root/'offline-tests.xml')
@@ -419,7 +421,7 @@ def prepare(root,tests):
                          'ledger_path':str(nb/'phase/resource_ledger.jsonl')},
         'online_entrypoint':str(nb/'code/memory/scripts/t2_agent_request_resume.py')}
     save(nb/'registration.json',nbreg);B.preflight(nb,'TEST')
-    q=load(OLD_QUEUE/'queue-registration.json');upstream={**q['external_inputs'],**adamem_sources}
+    q=load(OLD_QUEUE/'queue-registration.json');upstream=relocated_pins(q['external_inputs'],adamem_sources)
     F.verify_files(upstream)
     frozen={**F.frozen(code),**F.frozen(root/'nb/tasks'),**external,**inputs,
         **{str(root/n):sha(root/n) for n in ('selection.json','authorization.json','offline-tests.xml','platform-capability.json','protocol.md','native-lvs-technical-receipt.json',

@@ -9,6 +9,9 @@ import sys
 
 SOURCE = Path(__file__).resolve().parents[1]
 BRANCH = 'maint/tehm-runtime'
+WORKSPACE = Path('/data1/zhangdy/Typed-Executable-Hardware-Memory/experiments')
+MAINTENANCE = WORKSPACE / 'runtime'
+RUNS = WORKSPACE / 'runs'
 EXPORT = ('memory', 'r2g-skills/signoff-loop', 'r2g-skills/def-graph/scripts/flow',
           'tools/freeze_runtime.py', ':(exclude)memory/evaluation',
           ':(exclude)memory/fixtures')
@@ -30,6 +33,8 @@ def _git(*args):
 
 
 def _source_state():
+    if SOURCE != MAINTENANCE or SOURCE.resolve() != MAINTENANCE:
+        raise ValueError('Use the registered experiment maintenance worktree')
     rev = _git('rev-parse', 'HEAD').strip()
     # Tracked changes anywhere still invalidate the maintenance revision.
     # Untracked helpers outside the archive cannot contribute any bytes.
@@ -51,6 +56,12 @@ def _source_state():
 
 
 def export(destination):
+    destination = Path(destination)
+    if not destination.is_absolute() and len(destination.parts) == 1:
+        destination = RUNS / destination
+    if (not destination.name or destination.name in ('.', '..') or
+            destination.parent != RUNS or destination.resolve() != destination):
+        raise ValueError('Choose a fresh run name immediately under '+str(RUNS))
     rev, expected = _source_state()
     destination.mkdir(parents=True, exist_ok=False)
     code = destination / 'code'
@@ -77,7 +88,7 @@ def export(destination):
     for p in reversed(directories):
         p.chmod(p.stat().st_mode & ~0o222)
     check_signoff(code)
-    receipt = dict(source=str(SOURCE), branch=BRANCH, revision=rev, files=hashes)
+    receipt = dict(source=str(SOURCE), destination=str(destination), branch=BRANCH, revision=rev, files=hashes)
     manifest = destination / 'snapshot.json'
     with manifest.open('x') as f:
         f.write(json.dumps(receipt, indent=2) + '\n')
@@ -88,4 +99,4 @@ def export(destination):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('destination', type=Path)
-    export(parser.parse_args().destination.resolve())
+    export(parser.parse_args().destination)

@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from experiment_paths import relocated
 
 from t2_tehm_effective_state import load_registry as precondition_registry, resolve as resolve_preconditions
 
@@ -84,7 +85,7 @@ def load_evidence(root, env):
     """
     from tehm.shared_import import verified_label
     from t2_shared_history import tehm_view
-    root = Path(root)
+    root = relocated(root)
     manifest = json.loads((root / 'shared/manifest.json').read_text())
     source = root / 'shared/shared_units.jsonl'
     if sha(source) != manifest['units_sha256']:
@@ -104,14 +105,16 @@ def load_evidence(root, env):
         if {k: v for k, v in unit.items() if k != 'shared_evidence_proof'} != projected.get(unit['unit_id']):
             raise ValueError('Three-way import differs from shared history')
         verified_label(unit)
-    policy_path = Path(env['R2G_TEHM_V2_POLICY'])
-    policy = json.loads(policy_path.read_text())
-    index_path = Path(policy['index'])
-    if sha(index_path) != policy['index_sha256']:
+    policy_path = relocated(env['R2G_TEHM_V2_POLICY'])
+    policy_bytes = policy_path.read_bytes()
+    policy = json.loads(policy_bytes)
+    index_bytes = relocated(policy['index']).read_bytes()
+    index_sha = hashlib.sha256(index_bytes).hexdigest()
+    if index_sha != policy['index_sha256']:
         raise ValueError('Three-way evidence index changed')
-    index = json.loads(index_path.read_text())
-    refs = {'shared_units_sha256': sha(source), 'index_sha256': sha(index_path),
-            'policy_sha256': sha(policy_path), 'exclusions_sha256': sha(root / 'exclusions.json'),
+    index = json.loads(index_bytes)
+    refs = {'shared_units_sha256': sha(source), 'index_sha256': index_sha,
+            'policy_sha256': hashlib.sha256(policy_bytes).hexdigest(), 'exclusions_sha256': sha(root / 'exclusions.json'),
             'import_sha256': sha(root / 'tehm-import/source_export.jsonl')}
     return shared, index, {policy['task_ip_family']} if policy.get('task_ip_family') else set(), refs
 

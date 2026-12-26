@@ -20,6 +20,7 @@ import time
 import t2a_adapters as A
 import t2a_runtime as T
 import t2a_envelope as E
+from experiment_paths import relocated
 from t2_agent_dispatch import IntegrityStop
 from t2_agent_new_methods import NativeMemory
 from t2_agent_verdict import task_failure
@@ -36,7 +37,8 @@ LOCAL_POLICIES=(TM0_THREE_WAY_POLICY,TM0_FLEXIBLE_POLICY,TM0_SCOPED_POLICY,TM0_T
 
 class Memory:
     def __init__(self,H,project,arm,root,env):
-        self.H,self.project,self.arm,self.root,self.env=H,Path(project),arm,Path(root),env
+        root=relocated(root)
+        self.H,self.project,self.arm,self.root,self.env=H,Path(project),arm,root,env
         self.helpers=0;self.used=[];self.native_failures=0;self.receipt=None;self.route_state=None
         self.experience_disabled=False;self.fallback_reason=None;self.guidance_active=False
         self.local_selection=None
@@ -219,7 +221,7 @@ class Memory:
         from tehm_v2 import policy as P
         path=self.env.get('R2G_TEHM_V2_POLICY')
         if not path:raise IntegrityStop('Observed advice lacks its frozen evidence index')
-        policy=json.loads(Path(path).read_text());raw=Path(policy['index']).read_bytes()
+        policy=json.loads(relocated(path).read_text());raw=relocated(policy['index']).read_bytes()
         actual=hashlib.sha256(raw).hexdigest()
         if actual!=policy['index_sha256']:raise IntegrityStop('Advice evidence index changed')
         index=json.loads(raw)
@@ -444,6 +446,9 @@ class Memory:
 
 
 def make_memory(H,project,arm,root,env):
+    if arm=='NB':
+        return None
+    root=relocated(root)
     if arm=='ADAMEM':
         from t2_adamem import AdaMemory
         return AdaMemory(H,project,root,env)
@@ -465,4 +470,4 @@ def make_memory(H,project,arm,root,env):
         if registration.exists() and json.loads(registration.read_text()).get('tehm_consumer_policy')==TM0_FLEXIBLE_POLICY:
             from t2_tehm_flexible_memory import FlexibleMemory
             return FlexibleMemory(H,project,arm,root,env)
-    return None if arm=='NB' else Memory(H,project,arm,root,env)
+    return Memory(H,project,arm,root,env)

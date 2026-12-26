@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 from t2_agent_dispatch import IntegrityStop
+from experiment_paths import relocated
 
 
 def bind_memory(H, project, env, history, evidence, *, portfolio_policy=None):
@@ -29,7 +30,7 @@ def bind_memory(H, project, env, history, evidence, *, portfolio_policy=None):
             raise IntegrityStop('Unsupported engineering portfolio policy')
         adapter = PortfolioCard
 
-    history = Path(history).resolve()
+    history = relocated(history).resolve()
     project = Path(project)
     registration = json.loads((history/'registration.json').read_text())
     if registration.get('tehm_consumer_policy') != TM0_FLEXIBLE_POLICY:

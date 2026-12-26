@@ -1570,10 +1570,13 @@ def _apply_tehm_v2(plan: dict, proj: Path, check: str, cfg: dict, drc, route, tc
     if str(_mem) not in sys.path:
         sys.path.insert(0, str(_mem))
     from tehm_v2 import policy as _P, state as _S
-    pol = json.loads(Path(os.environ["R2G_TEHM_V2_POLICY"]).read_text())
+    if str(_mem / "scripts") not in sys.path:
+        sys.path.insert(0, str(_mem / "scripts"))
+    from experiment_paths import relocated
+    pol = json.loads(relocated(os.environ["R2G_TEHM_V2_POLICY"]).read_text())
     if pol.get("schema") != "tehm-v2-policy-v1" or set(pol.get("mechanisms") or {}) != set(_P.MECHANISMS):
         raise ValueError("invalid TEHM-v2 policy file")
-    raw = Path(pol["index"]).read_bytes()
+    raw = relocated(pol["index"]).read_bytes()
     if hashlib.sha256(raw).hexdigest() != pol.get("index_sha256"):
         raise ValueError("TEHM-v2 evidence index hash mismatch")
     index = json.loads(raw)

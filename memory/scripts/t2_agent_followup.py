@@ -21,6 +21,7 @@ import xml.etree.ElementTree as ET
 REPO=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(REPO/'memory/scripts'),str(REPO/'memory')]
 import t2_nb_followup as F
+from experiment_paths import LEGACY_EXTERNAL, relocated, relocated_pins
 import t2_agent_dispatch as D
 from t2_agent_nb_package import replace_once
 from t2_agent_new_methods import CONFIG,REME_SHA,RB_SHA
@@ -29,7 +30,7 @@ from t2_agent_memories import TM0_POLICY
 ARMS=('RET','RECIPE','EXPEL','AWM','AMEM','REME','REASONINGBANK','TM0')
 BUILDS=('EXPEL','AWM','AMEM','REME','REASONINGBANK')
 SLOTS=[list(range(lo,lo+8))+list(range(lo+96,lo+104)) for lo in (0,10,20,30,40,50,60,84)]
-SCRIPTS=('t2_agent_followup.py','t2_agent_memories.py','t2_agent_new_methods.py',
+SCRIPTS=('experiment_paths.py','t2_agent_followup.py','t2_agent_memories.py','t2_agent_new_methods.py',
          't2_agent_runtime.py','t2_agent_dispatch.py','t2_agent_nb_package.py',
          't2_agent_tools.py','t2_agent_verdict.py','t2_agent_journal.py',
          't2_nb_followup.py','t2a_construct.py','t2a_adapters.py','t2_shared_history.py',
@@ -94,8 +95,8 @@ _OLD_COLLECT=F.collect
 
 
 def upstream_sources():
-    reme=Path('/data1/zhangdy/tehm-integration-external/ReMe-v0.2.0.6')
-    rb=Path('/data1/zhangdy/tehm-integration-external/reasoning-bank-20261021')
+    reme=relocated(LEGACY_EXTERNAL/'ReMe-v0.2.0.6')
+    rb=relocated(LEGACY_EXTERNAL/'reasoning-bank-20261021')
     for path,want in ((reme,REME_SHA),(rb,RB_SHA)):
         actual=subprocess.check_output(['git','-C',str(path),'rev-parse','HEAD'],text=True).strip()
         if actual!=want:raise ValueError('Upstream pin changed: '+str(path))
@@ -119,12 +120,13 @@ def upstream_sources():
 
 def prepare(root,nb,tests):
     import t2a_adapters as A
+    nb=relocated(nb)
     cases=list(ET.parse(tests).getroot().iter('testcase'))
     if len(cases)<35 or any(c.find(tag) is not None for c in cases for tag in ('failure','error','skipped')):
         raise ValueError('Passing agent adaptation/queue tests required')
     reg=load(nb/'registration.json')
     if reg.get('agent_selected_policy')!=D.VERSION:raise ValueError('Wrong NB version')
-    F.verify_files(reg['files'])
+    F.verify_files(relocated_pins(reg['files']))
     if root.exists():raise ValueError('No overwrite of automatic queue')
     root.mkdir(parents=True);shutil.copytree(nb/'code',root/'code')
     evaluation=F.N.EVAL/'t2-lc-v1-20261018c/code/memory/tehm/evaluation'
