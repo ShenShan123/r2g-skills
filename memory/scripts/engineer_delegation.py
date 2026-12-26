@@ -17,8 +17,9 @@ def instruction(left):
             'No permission by default. Use 0 or omit to retain control.')
 
 def unpack(content):
+    from t2_agent_runtime import read_decision_json
     try:
-        obj=json.loads(content)
+        obj=read_decision_json(content)
     except (TypeError, ValueError):
         return content,0
     args=obj.get('arguments') if isinstance(obj,dict) else None

@@ -6,6 +6,7 @@ as ReMe or ReasoningBank. The first supported launch stage is the NB baseline.
 """
 from __future__ import annotations
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -108,9 +109,34 @@ REFERENCE_HELP = (
     'Independent repair inherits nothing. Set repair arguments.decline_tool_id to dismiss this offer.')
 
 
+def read_decision_json(content):
+    """Check original provider text before extracting a goal, permission or edit.
+
+    Parsing and reserializing once with last-key-wins semantics could turn a
+    refusal into consent before the executor gets a chance to validate it.
+    """
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('Duplicate decision field')
+        return obj
+
+    def finite_number(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError('Non-finite decision number')
+        return value
+
+    try:
+        return json.loads(content, object_pairs_hook=unique_object,
+                          parse_constant=finite_number, parse_float=finite_number)
+    except RecursionError as exc:
+        raise ValueError('Decision nesting is too deep') from exc
+
+
 def decode(content, *, reference=False):
     try:
-        value=json.loads(content)
+        value=read_decision_json(content)
     except (ValueError,TypeError):
         return None,'malformed_json'
     if not isinstance(value,dict):return None,'decision_must_be_a_JSON_object'

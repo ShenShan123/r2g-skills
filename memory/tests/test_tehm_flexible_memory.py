@@ -106,6 +106,48 @@ def test_index_does_not_override_the_raw_action_direction():
     assert select(a)==[]
 
 
+def multi_knob_reference():
+    a = case()
+    a['units'] = a['units'][:1]
+    u = a['units'][0]
+    u['episode_status'] = 'NOT_ACCEPTED'  # Still useful as a step-level reference.
+    u['raw_row']['config_before']['PLACE_DENSITY'] = '0.60'
+    u['raw_row']['config_delta']['PLACE_DENSITY'] = '0.55'
+    u['shared_label']['edits']['PLACE_DENSITY'] = '0.55'
+    a['manifest']['allowlist']['PLACE_DENSITY'] = {'type': 'number', 'min': 0.1, 'max': 1}
+    first = a['index']['entries'][0]
+    a['index']['entries'] = [first, dict(first, knob='PLACE_DENSITY', before=0.6, after=0.55)]
+    return a
+
+
+def test_valid_multi_knob_step_remains_a_reference_only():
+    card, = select(multi_knob_reference())
+    assert card['execution_authority'] is False
+    assert card['examples'][0]['after'] == {'CORE_UTILIZATION': '17', 'PLACE_DENSITY': '0.55'}
+
+
+@pytest.mark.parametrize('defect', [
+    'missing', 'duplicate', 'duplicate_in_place', 'other_signature', 'excluded_family',
+    'same_run', 'empty_pre', 'nonstring_post', 'ambiguous_eligibility', 'label_missing_knob',
+])
+def test_reference_cannot_reassemble_an_incomplete_or_inconsistent_observation(defect):
+    a = multi_knob_reference()
+    entries = a['index']['entries']
+    unit = a['units'][0]
+    raw = unit['raw_row']
+    if defect == 'missing': entries.pop()
+    if defect == 'duplicate': entries.append(entries[0].copy())
+    if defect == 'duplicate_in_place': entries[1] = entries[0].copy()
+    if defect == 'other_signature': entries[1]['signature'] = 'drc:other'
+    if defect == 'excluded_family': entries[1]['ip_family'] = 'target'
+    if defect == 'same_run': raw['post_run_tag'] = raw['pre_run_tag']
+    if defect == 'empty_pre': raw['pre_run_tag'] = '    '
+    if defect == 'nonstring_post': raw['post_run_tag'] = 2
+    if defect == 'ambiguous_eligibility': unit['source_eligible'] = 'False'
+    if defect == 'label_missing_knob': unit['shared_label']['edits'].pop('PLACE_DENSITY')
+    assert select(a) == []
+
+
 def test_noop_unknown_and_failed_history_are_not_relabelled_positive():
     a=case()
     for u in a['units']:

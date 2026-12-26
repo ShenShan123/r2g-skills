@@ -26,7 +26,8 @@ HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is alrea
       'No grant by default. Avoid mixing unrelated edits.')
 
 def parse_goal(content):
-    try:d=json.loads(content)
+    from t2_agent_runtime import read_decision_json
+    try:d=read_decision_json(content)
     except (ValueError,TypeError):return content,None
     a=d.get('arguments') if isinstance(d,dict) else None
     if not isinstance(a,dict) or 'local_goal' not in a:return content,None
