@@ -99,6 +99,8 @@ def test_reviewed_catalog_sources_and_authority():
         facts=dict.fromkeys(row['requires'],True)
         out=review(catalog,facts,catalog['openroad_reviewed_revision'])
         assert [note['id'] for note in out]==[name]
+        assert row['kind'] in ('repair','diagnostic','performance')
+        assert out[0]['kernel_scope']=='all_arms' and out[0]['evidence']=='upstream_reference'
         assert all(x['automatic_execution'] is False and 'proposed_operation' not in x for x in out)
         for key in facts:
             assert not review(catalog,dict(facts,**{key:'UNKNOWN'}),None)
@@ -131,3 +133,16 @@ def test_tool_notes_do_not_grant_execution_or_imply_local_speedup():
     assert [r['id'] for r in out['references']]==['different_timing_corner']
     assert set(out['sources'])=={'openroad-pr-2769','openroad-pr-8870','openroad-pr-9071'}
     assert not out['automatic_execution'] and not out['write_back'] and out['local_speedup'] is None
+
+
+def test_no_inference_from_unsupported_flags_or_iteration_totals():
+    from openroad_pr_experience import review_evidence
+    revision=json.loads(opts.CATALOG.read_bytes())['openroad_reviewed_revision']
+    facts=dict(timing_constraints_verified=True,failing_path_group_measured=True,
+               repair_timing_path_group_supported=False,drt_stubborn_tiles=True,
+               same_routed_input=True,standalone_check_drc=True,metal_spacing_marker=True,
+               routing_report_disagrees=True)
+    result=review_evidence(dict(facts=facts,openroad_revision=revision))
+    assert set(result['sources'])=={'openroad-pr-11698'}
+    assert result['references'][0]['build_status']=='requires_separate_build'
+    assert not result['automatic_execution']

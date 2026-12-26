@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def review(catalog, facts, revision):
-    """Operator-only diagnostics, kept separate from agent repair candidates."""
+    """Reviewed notes only. Every upstream binary change is a shared intervention."""
     notes = []
     for name, row in catalog['openroad_reviews'].items():
         if not row['requires'] or not all(facts.get(k) is True for k in row['requires']):
@@ -21,6 +21,7 @@ def review(catalog, facts, revision):
             else:
                 state = 'requires_separate_build'
         notes.append(dict(id=name,kind=row['kind'],reference=row['reference'],verify=row['verify'],
+                          kernel_scope='all_arms', evidence='upstream_reference',
                           source_ids=row['source_ids'],build_status=state,automatic_execution=False))
     return notes
 

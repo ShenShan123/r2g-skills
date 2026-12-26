@@ -1,6 +1,6 @@
 {
   "schema": "tehm-engineer-skill-catalog-v1",
-  "catalog_revision": 7,
+  "catalog_revision": 8,
   "general_skill_platforms": [
     "sky130hd",
     "asap7",
@@ -11,6 +11,58 @@
   "orfs_reviewed_revision": "0c162cf5f558bdc5c191f2ccb509fb74314330ea",
   "openroad_reviewed_revision": "49bd051a10f0dd5bb89eba9acf668e8362b883d8",
   "openroad_reviews": {
+    "target_timing_path_group": {
+      "kind": "repair",
+      "requires": [
+        "timing_constraints_verified",
+        "failing_path_group_measured",
+        "repair_timing_path_group_supported"
+      ],
+      "reference": "Consider targeting the observed setup or hold path group. Bind the actual group from the current report. RSZ-225 means global fallback and invalidates a targeted trial.",
+      "verify": "Check the command and effective group. Shared endpoints require retesting every group, corner, DRV, area and routing.",
+      "source_ids": [
+        "openroad-pr-11502"
+      ]
+    },
+    "antenna_wire_recheck": {
+      "kind": "repair",
+      "requires": [
+        "post_drt_antenna_repair",
+        "diodes_inserted",
+        "repaired_nets_guide_only"
+      ],
+      "reference": "Restore detailed wires before the next antenna check. Verify the session actually rerouted changed nets. GRT-1256 or skipping reroute leaves that work to the caller.",
+      "verify": "Check connectivity and real wires, rerun antenna with applicable process rules and recheck DRC, LVS and timing. Do not repeat routing if the tool already rebuilt the wires.",
+      "source_ids": [
+        "openroad-pr-12608"
+      ]
+    },
+    "via_boundary_spacing": {
+      "kind": "diagnostic",
+      "requires": [
+        "same_routed_input",
+        "standalone_check_drc",
+        "metal_spacing_marker",
+        "routing_report_disagrees"
+      ],
+      "reference": "Inspect the GC context boundary for an imported via landing whose connecting wire is outside the window. This hypothesis alone cannot dismiss a spacing marker.",
+      "verify": "Compare rule, layer, box and net on the same ODB before and after the patch. Include both violating and legal spacings and keep independent full-deck checks.",
+      "source_ids": [
+        "openroad-pr-11698"
+      ]
+    },
+    "stubborn_tile_worker_growth": {
+      "kind": "performance",
+      "requires": [
+        "drt_stubborn_tiles",
+        "worker_marker_runaway_measured"
+      ],
+      "reference": "Profile marker growth within individual stubborn-tile workers. An iteration total cannot establish that one worker is diverging.",
+      "verify": "Compare shared builds with identical input, seed and threads. Check worker peak markers, connectivity, DRC, PPA, wall time, CPU and peak memory.",
+      "source_ids": [
+        "openroad-pr-12138"
+      ]
+    },
     "standalone_tile_index": {
       "kind": "performance",
       "requires": [
@@ -115,6 +167,34 @@
     }
   },
   "sources": {
+    "openroad-pr-11502": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/11502",
+      "reviewed_ref": "435b3fb7a540d8206f99d894e0fab14251e95c7a",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12608": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12608",
+      "reviewed_ref": "9274c892a0b9d61531d18ea7091303df35c74a54",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-11698": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/11698",
+      "reviewed_ref": "6f58d96ff7bc59817ec75511b7f8f2d7dcc8399b",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12138": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12138",
+      "reviewed_ref": "8252076461f4efca8a1bbaf601a3e63126534c9e",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
     "openroad-pr-12997": {
       "kind": "upstream_pull_request",
       "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12997",
