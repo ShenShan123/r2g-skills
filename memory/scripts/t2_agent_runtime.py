@@ -536,7 +536,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
         if tracked and native_proof:
             _check_native_state(project,env,native_proof)
             physical,evidence=F.read_bound_failure(project,native_proof)
-            if physical.get('status')=='MEASURED_NATIVE_FAILURE' and physical.get('error') in ('DPL-0036','GRT-0116','GRT-0232'):
+            if physical.get('status')=='MEASURED_NATIVE_FAILURE' and physical.get('error') in ('DPL-0036','GRT-0116','GRT-0232','GPL-0301'):
                 observation['current_physical_failure']=physical
                 T.event(H,project,'physical_failure_feedback',{'observation':physical,'evidence':evidence,
                         'automatic_execution':False})

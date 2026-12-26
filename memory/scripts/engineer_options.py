@@ -42,7 +42,13 @@ def physical_reference(current, manifest, transition=None):
     if current.get('status') != 'MEASURED_NATIVE_FAILURE':
         return None
     signature = f"{current.get('stage')}:{current.get('error')}"
-    if signature == 'cts:DPL-0036':
+    if signature == 'place:GPL-0301':
+        pct = (current.get('placement_overflow') or {}).get('utilization_pct')
+        if (not asap7_contract(manifest) or type(pct) not in (int,float) or
+                not math.isfinite(pct) or pct <= 100):
+            return None
+        skill = 'gpl_effective_overfill'
+    elif signature == 'cts:DPL-0036':
         skill = {
             'after_clock_tree':'cts_clock_tree_legalization',
             'after_timing_repair':'cts_post_repair_legalization',
@@ -121,6 +127,8 @@ def physical_reference(current, manifest, transition=None):
                 continue
         options.append(dict(key=knob,direction=option['direction'],
                             rerun_from=reference_stage(option['rerun_from'],{knob:None},manifest)))
+    if skill == 'gpl_effective_overfill' and not options:
+        return None
     sources = entry['source_ids']
     if manifest['platform']=='asap7':
         sources = ['orfs-asap7-fastroute' if k=='orfs-sky130hd-fastroute' else k for k in sources]

@@ -276,6 +276,10 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
         if str(memory) not in sys.path:
             sys.path.insert(0,str(memory))
         from tehm.adapters.r2g_evidence import native_failure_matches
+        if codes[-1]=='GPL-0301':
+            from engineer_executor import asap7_contract
+            if not asap7_contract(manifest):
+                return None
         if not native_failure_matches(names[-1],codes[-1],log_bytes.decode(errors='replace')):
             return None
         return {'status':'KNOWN_INCOMPLETE','run_dir':str(run),'error_code':codes[-1],

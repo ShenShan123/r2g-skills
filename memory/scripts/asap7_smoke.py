@@ -16,7 +16,9 @@ import time
 from engineer_component_dev import (CODE, ROOT, SKILL, capture, digest, harness, ledger_cost,
                                     read, require, runtime, save, validate_code)
 import asap7_platform as ap
-from engineer_options import asap7_offline_reference
+from engineer_options import asap7_offline_reference, physical_reference
+from t2_agent_verdict import native_failure
+from t2_attempt_feedback import read_bound_failure
 from engineer_binding import bind_public_engineer
 
 FLOW = ROOT/'orfs/flow'
@@ -24,6 +26,7 @@ CASES = {
     'stock': (5, {}),
     'override': (5, {'ABC_CLOCK_PERIOD_IN_PS':'4500','ROUTING_LAYER_ADJUSTMENT':'0.18'}),
     'native-clock': (0.31, {}),
+    'placement-stress': (5, {}),
 }
 
 
@@ -100,7 +103,8 @@ def prepare(tools, names):
         (project/'constraints/constraint.sdc').write_text(ap.one_clock('gcd','clk',ns))
         # Use the local ORFS reference geometry for interface coverage only.
         # The prior 80% stress test remains an independent placement failure.
-        m = ap.manifest(project,'gcd','clk',ns,65)
+        utilization = 80 if name == 'placement-stress' else 65
+        m = ap.manifest(project,'gcd','clk',ns,utilization)
         config = project/'constraints/config.mk'
         # Each integration case is a fresh task. STA stays fixed when ABC changes.
         m['initial_config'].update(edit)
@@ -113,7 +117,7 @@ def prepare(tools, names):
         rc = capture(project,folder,FLOW,config,name)
         result = read(folder/'effective-config.json')
         require(rc==0, f'Invalid effective config: {result["errors"]}')
-        jobs[name] = dict(clock_ns=ns,changes=edit,libraries=ap.verify_libraries(result['effective']))
+        jobs[name] = dict(clock_ns=ns,utilization=utilization,changes=edit,libraries=ap.verify_libraries(result['effective']))
     reg = dict(revision=revision,tools=str(tools),cpus=cpus,jobs=jobs,paper_data=False,
                online_requests=0,write_back=False,capability=ap.capability(FLOW),pins=hashes(tools,projects))
     save(ROOT/'registration.json',reg)
@@ -129,20 +133,33 @@ def execute(project, tools, cpus, job, row):
     log = project/'eval_arm.log'
     rc = harness.run(['bash',harness.FLOW/'run_orfs.sh',project,'asap7'],env,log,28800)
     row['flow_rc'] = rc
-    require(rc == 0, f'ORFS exited {rc}, inspect {log}')
+    stress_stop = project.name == 'placement-stress' and rc == 2
+    require(rc == 0 or stress_stop, f'ORFS exited {rc}, inspect {log}')
     run, = (project/'backend').glob('RUN_*')
     cfg = read(run/'effective-config.json')
     preflight = read(ROOT/'preflight'/project.name/'effective-config.json')
     require(cfg['status']=='PASS' and cfg['effective']==preflight['effective']
             and ap.verify_libraries(cfg['effective'])==job['libraries'], 'Preflight or library drift')
     steps = [json.loads(line) for line in (run/'executor.jsonl').read_text().splitlines()]
-    require([s['stage'] for s in steps]==['synth','floorplan','place','cts','route','finish'],
-            'Incomplete stage receipts')
+    expected = ['synth','floorplan'] if stress_stop else ['synth','floorplan','place','cts','route','finish']
+    require([s['stage'] for s in steps]==expected, 'Incomplete stage receipts')
     want = m['initial_config']
     require(steps[0]['ps']==int(want[ap.executor.ABC])
             and steps[1]['routing_layer_adjustment_override']==want.get('ROUTING_LAYER_ADJUSTMENT'),
             'ABC or route binding mismatch')
     row.update(run=run.name,execution=steps)
+    require(int(cfg['effective']['CORE_UTILIZATION']['value']) == job['utilization'], 'Utilization drift')
+    if stress_stop:
+        receipt = native_failure(project,env)
+        require(receipt and receipt['proof']['error_code']=='GPL-0301', 'Unverified placement stop')
+        observation, evidence = read_bound_failure(project,receipt['proof'])
+        card = physical_reference(observation,m)
+        row['placement_probe'] = dict(observation=observation, evidence=evidence, reference=card,
+                                      automatic_execution=False, write_back=False)
+        row['terminal'] = dict(accepted=False, native_failure_receipt=receipt)
+        require(card and card['authority']=='optional_reference' and card['options'],
+                'Missing optional engineering reference for placement failure')
+        return
     ppa = project/'reports/ppa.json'
     require(harness.run(['python3',SKILL/'scripts/extract/extract_ppa.py',project,ppa],
                         env,log,600)==0,'PPA extraction failed')
@@ -153,7 +170,21 @@ def execute(project, tools, cpus, job, row):
             and set(ap.capability(FLOW)['unverified_checks'])<=set(verdict['acceptance']['unknown']),
             'Expected a measured clock but no strict pass')
     row['timing_probe'] = asap7_offline_reference(project,m,verdict)
-    require(row['timing_probe'] is not None, 'Timing evidence could not be verified')
+    probe = row['timing_probe']
+    require(probe and probe['automatic_execution'] is False and probe['write_back'] is False,
+            'Expected a verifiable, read-only timing observation')
+    timing = read(project/'reports/timing_check.json')
+    require(timing.get('fixed_clock') is True and not timing['auto_fixable']
+            and 'suggested_clock_period' not in timing, 'Unexpected SDC repair advice')
+    if project.name=='native-clock':
+        w = probe['timing_ns']
+        require('A6_setup' in probe['failed_checks'] and w['setup_wns']<0 and w['setup_tns']<0
+                and (probe['reference'] or {}).get('id')=='cts_setup_resizer'
+                and probe['reference']['authority']=='optional_reference',
+                'Negative control must exercise setup-failure advice')
+    else:
+        require(verdict['acceptance']['checks']['A6_setup']=='pass' and probe['reference'] is None,
+                'Expected clean timing without engineering advice')
 
 
 def run():

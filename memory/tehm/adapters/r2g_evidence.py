@@ -513,9 +513,50 @@ def native_congestion(log: str, code: str) -> dict | None:
                 largest_layer_overflow={k:rows[k][4] for k in hottest if rows[k][4]})
 
 
+def native_placement_overflow(log: str) -> dict | None:
+    """Bind GPL-0301 to the *last* placement, using its rounded area report.
+
+    Pin-density inflation is already part of the last movable-area value.
+    Earlier regions or skipped-IO iterations must not supply missing evidence.
+    """
+    before, marker, rest = log.rpartition('[ERROR GPL-0301]')
+    if not marker:
+        return None
+    commands = list(re.finditer(r'^global_placement(?: |$)', before, re.M))
+    if not commands:
+        return None
+    active = before[commands[-1].start():]
+    error = re.match(r' Utilization ([0-9]+(?:\.[0-9]+)?) % exceeds 100%\.?[ \t]*$',rest,re.M)
+    m = re.search(
+        r'^\[INFO GPL-0016\] Core area:[ \t]+([0-9.]+) um\^2\n'
+        r'(?:^\[INFO GPL-0014\] Region name: top-level\.\n'
+        r'^\[INFO GPL-0015\] Region area:[ \t]+\1 um\^2\n)?'
+        r'^\[INFO GPL-0017\] Fixed instances area:[ \t]+([0-9.]+) um\^2\n'
+        r'^\[INFO GPL-0018\] Movable instances area:[ \t]+([0-9.]+) um\^2\n'
+        r'^\[INFO GPL-0019\] Utilization:[ \t]+([0-9.]+) %[ \t]*\n'
+        r'(?:^\[INFO GPL-0020\] Standard cells area:[ \t]+[0-9]+(?:\.[0-9]+)? um\^2\n'
+        r'^\[INFO GPL-0021\] Large instances area:[ \t]+[0-9]+(?:\.[0-9]+)? um\^2\n)?\Z', active, re.M)
+    if not m or not error:
+        return None
+    try:
+        core, fixed, movable, pct = map(float,m.groups())
+    except ValueError:
+        return None
+    if not (all(math.isfinite(x) for x in (core,fixed,movable,pct)) and 0 <= fixed < core
+            and movable > core-fixed and pct == float(error[1]) and pct > 100):
+        return None
+    # Three-decimal rounding applies to each area and to the percentage.
+    if abs(movable - (core-fixed)*pct/100) > .0005 + .001*pct/100 + .000005*(core-fixed):
+        return None
+    return dict(utilization_pct=pct, core_um2=core, fixed_um2=fixed, movable_adjusted_um2=movable)
+
+
 def native_failure_matches(stage: str, code: str, log: str) -> bool:
     """A stage-bound physical stop may permit continuation only with consistent evidence."""
-    if not _stage_matches(stage, code):
+    if code == 'GPL-0301':
+        if stage != 'place' or not native_placement_overflow(log):
+            return False
+    elif not _stage_matches(stage, code):
         return False
     if re.findall(r"\[ERROR ([A-Z]+-\d+)\]", log) != [code]:
         return False

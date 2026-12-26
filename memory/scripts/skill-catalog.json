@@ -1,13 +1,13 @@
 {
   "schema": "tehm-engineer-skill-catalog-v1",
-  "catalog_revision": 5,
+  "catalog_revision": 6,
   "general_skill_platforms": [
     "sky130hd",
     "asap7",
     "nangate45",
     "gf180"
   ],
-  "catalog_date": "2026-12-24",
+  "catalog_date": "2026-12-26",
   "orfs_reviewed_revision": "0c162cf5f558bdc5c191f2ccb509fb74314330ea",
   "sources": {
     "orfs-ibex": {
@@ -157,6 +157,10 @@
     "orfs-wrap": {
       "kind": "upstream_implementation",
       "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/synth_wrap_operators.tcl"
+    },
+    "openroad-core-utilization": {
+      "kind": "official_manual",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/blob/master/src/ifp/README.md"
     }
   },
   "skills": [
@@ -1006,6 +1010,37 @@
       "executor": "sky130hd-abc-cts-v1",
       "local_evidence": [],
       "automatic_execution": false
+    },
+    {
+      "id": "gpl_effective_overfill",
+      "title": "Recover from verified global placement overfill",
+      "signature": "place:GPL-0301",
+      "observations_required": [
+        "Bound GPL utilization above 100% consistent with effective movable and available area",
+        "An editable utilization-based floorplan with remaining headroom"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {
+            "key": "CORE_UTILIZATION",
+            "direction": "decrease",
+            "unit": "percent",
+            "rerun_from": "floorplan"
+          }
+        ],
+        "recheck": "place"
+      },
+      "verify": [
+        "Recheck placement feasibility, area growth, CTS, routing and timing"
+      ],
+      "risk": "A larger core can cost wirelength, timing and die area.",
+      "reference": "GPL demand exceeds available area after fixed cells and placement adjustments. Consider lowering core utilization within area limits. Changing placement density alone does not enlarge the core.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-core-utilization",
+        "orfs-variables"
+      ]
     }
   ]
 }

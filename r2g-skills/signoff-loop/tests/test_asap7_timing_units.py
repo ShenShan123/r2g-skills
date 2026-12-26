@@ -78,7 +78,7 @@ def test_finish_is_normalized_once_and_counts_stay_counts(project):
     assert ppa['summary']['timing_staged'] == pytest.approx(
         dict(floorplan_setup_ws=.25, place_setup_ws=.125, finish_setup_ws=-.059092834))
     assert presynth.extract_presynth_features(project)['clock_period_ns'] == 5
-    gate = check(project)
+    gate = check(project, 1)
     assert gate['tier'] == 'minor' and gate['drv']['total'] == 2
     assert gate['wns_ns'] == gate['wns'] == t['setup_wns']
     assert gate['tns'] == -2.5 and gate['clock_period_ns'] == gate['clock_period'] == 5
@@ -149,7 +149,7 @@ def test_asap7_clock_not_silently_interpreted_as_ns(project):
     extract(project)
     sdc = project / 'constraints/constraint.sdc'
     sdc.write_text('set clk_period 5\ncreate_clock -period 5 [get_ports clk]\n')
-    assert check(project)['clock_period_ns'] == .005
+    assert check(project, 1)['clock_period_ns'] == .005
     assert acceptance(project)['A9_task_clock']['result'] == 'fail'
     sdc.write_text('set clk_period 5000\ncreate_clock -period 5 [get_ports clk]\n')
     assert check(project, 1)['tier'] == 'unknown'
@@ -179,7 +179,7 @@ def db(tmp_knowledge_dir):
 def test_ingest_backfill_rechecks_run_and_never_scales_ns_twice(project, db, tmp_knowledge_dir):
     import ingest_run
     extract(project)
-    check(project)
+    check(project, 1)
     rid = ingest_run.ingest(project, db, families_path=tmp_knowledge_dir / 'families.json')
     row = ('SELECT clock_period_ns, floorplan_setup_ws, place_setup_ws, finish_setup_ws, '
            'wns_ns, tns_ns, timing_tier FROM runs WHERE run_id=?')
@@ -202,7 +202,7 @@ def test_ingest_backfill_rechecks_run_and_never_scales_ns_twice(project, db, tmp
 def test_ingest_no_clock_fallback_for_unverified_asap7(project, db, tmp_knowledge_dir):
     import ingest_run
     extract(project)
-    check(project)
+    check(project, 1)
     (project / 'manifest.json').unlink()
     (project / 'constraints/config.mk').write_text('export PLATFORM = asap7\nexport CLOCK_PERIOD = 5000\n')
     rid = ingest_run.ingest(project, db, families_path=tmp_knowledge_dir / 'families.json')
@@ -243,3 +243,19 @@ def test_corrupt_json_replaces_prior_clean_result_with_unknown(project):
     assert extract(project)['summary']['timing'] == {}
     assert check(project, 1)['tier'] == 'unknown'
     assert acceptance(project)['A6_setup']['result'] == 'unknown'
+
+
+@pytest.mark.parametrize('ws,tier', [(-45.18,'minor'),(-2400,'moderate'),(-6000,'severe')])
+def test_fixed_clock_cannot_be_a_candidate(project,ws,tier):
+    import diagnose_signoff_fix as fix
+    data = read(project / REPORT)
+    data['finish__timing__setup__ws'] = ws
+    write(project / REPORT, data)
+    extract(project)
+    out = check(project, 1)
+    assert out['tier'] == tier and not out['auto_fixable'] and out['fixed_clock'] is True
+    assert not out['options'] and 'suggested_clock_period' not in out
+    assert 'fixed' in out['message']
+    for cfg in ({'PLATFORM':'asap7'}, {}):
+        plan = fix._timing_plan(out, cfg, set(), routing_clean=True, fmax_mode=True)
+        assert not any(s.get('sdc_edits') for s in plan['strategies'])

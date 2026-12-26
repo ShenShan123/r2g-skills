@@ -12,7 +12,7 @@ import t2a_runtime as T
 _memory = str(Path(__file__).resolve().parents[1])
 if _memory not in sys.path:
     sys.path.insert(0, _memory)
-from tehm.adapters.r2g_evidence import ROUTE_CONGESTION_CODES, native_congestion, native_failure_matches
+from tehm.adapters.r2g_evidence import ROUTE_CONGESTION_CODES, native_congestion, native_failure_matches, native_placement_overflow
 
 def sha(data):return hashlib.sha256(data).hexdigest()
 def unknown(reason):return {'status':'UNKNOWN','reason':reason},{'reason':reason}
@@ -30,6 +30,10 @@ def placement_routing_metrics(log, error):
         configured, floor = map(float, adjustments[-1])
         if 0 < configured < floor <= 1:
             data['last_density_adjustment'] = dict(requested=configured, uniform_lower_bound=floor)
+    if error == 'GPL-0301':
+        overflow = native_placement_overflow(log)
+        if overflow:
+            data['placement_overflow'] = overflow
     congestion = native_congestion(log, error)
     if congestion:
         data['routing_congestion'] = congestion
@@ -114,7 +118,7 @@ def read_bound_failure(project,proof):
             return unknown('failure_identity_mismatch')
         out={'status':'MEASURED_NATIVE_FAILURE','run':run.name,
              'stage':proof['failed_stage'],'error':proof['error_code']}
-        if out['error']=='DPL-0036' or out['error'] in ROUTE_CONGESTION_CODES:
+        if out['error'] in ('DPL-0036','GPL-0301') or out['error'] in ROUTE_CONGESTION_CODES:
             eff=cfg.get('effective') or {}
             out['utilization_pct']=(eff.get('CORE_UTILIZATION') or {}).get('value','UNKNOWN')
             if json.loads(manifest).get('platform')=='asap7' and not (eff.get('PLACE_DENSITY_LB_ADDON') or {}).get('value'):

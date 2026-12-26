@@ -57,3 +57,14 @@ def test_formal_gate_ignores_experimental_override(tmp_path,monkeypatch):
     assert not scope['strict_signoff_ready'] and not scope['formal_launch_allowed']
     with pytest.raises(ValueError):
         ap.require_formal(scope)
+
+
+def test_legacy_ns_manifest_rejects_asap7_before_clock_inference(tmp_path):
+    import t2a_task_manifests as old
+    m = sample(tmp_path)
+    cfg = tmp_path/'constraints/config.mk'
+    cfg.write_text(ap.config_text(m['initial_config']))
+    task = dict(project=str(tmp_path),config_sha256=old.Q.digest(cfg),
+                sdc_sha256=old.Q.digest(tmp_path/'constraints/constraint.sdc'))
+    with pytest.raises(ValueError, match='ASAP7'):
+        old.task_manifest(tmp_path,task)

@@ -461,6 +461,23 @@ def main():
     summary_line = format_timing_summary(
         wns, tns_display, violation_count, clock_period, wns_tier, tns_tier)
 
+    # The ps-aware ASAP7 envelope binds a single, immutable task clock.
+    # Never send a repair agent the legacy SDC-relaxation or bypass options.
+    if units is not None:
+        result['fixed_clock'] = True
+        if combined_tier != 'clean':
+            message = (f'ASAP7 task clock is fixed at {clock_period} ns. '
+                       + ('Timing is unconstrained. Verify clock binding before any repair.'
+                          if combined_tier == 'unconstrained' else
+                          'Evaluate implementation changes with the original SDC.'))
+            result.update(auto_fixable=False, options=[], message=message)
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_text(json.dumps(result, indent=2), encoding='utf-8')
+            print(f'TIMING GATE FAILED [{combined_tier.upper()}]')
+            print(summary_line)
+            print(message)
+            sys.exit(1)
+
     # --- Tier: UNCONSTRAINED ---
     if combined_tier == 'unconstrained':
         result['auto_fixable'] = False

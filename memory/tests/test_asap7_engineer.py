@@ -199,7 +199,10 @@ def test_unqualified_deck_timing_only(tmp_path):
         finish__timing__drv__max_cap=0,finish__timing__drv__setup_violation_count=4))
     for cmd in [['extract/extract_ppa.py',p,p/'reports/ppa.json'],['reports/check_timing.py',p],
                 ['reports/acceptance_check.py',p,'--expected-clock-period','5']]:
-        subprocess.run([sys.executable,'-B',root/cmd[0],*cmd[1:]],check=True,capture_output=True)
+        proc = subprocess.run([sys.executable,'-B',root/cmd[0],*cmd[1:]],capture_output=True)
+        assert proc.returncode == (1 if cmd[0]=='reports/check_timing.py' else 0), proc.stderr
+    timing = json.loads((p/'reports/timing_check.json').read_bytes())
+    assert timing['fixed_clock'] is True and timing['auto_fixable'] is False
     a = json.loads((p/'reports/acceptance.json').read_bytes())
     a['checks'] = {k:v['result'] for k,v in a['checks'].items()}
     v = dict(technical_signoff='unqualified_asap7_signoff',accepted=False,final_layout=True,judged_run=run.name,
@@ -223,3 +226,44 @@ def test_no_advice_to_lower_values_already_at_floor():
     assert physical_reference(state,m)['options']==[]
     state.update(cts_repair_tns_pct=100,utilization_pct='80')
     assert {x['key'] for x in physical_reference(state,m)['options']}=={'CORE_UTILIZATION','TNS_END_PERCENT'}
+
+
+GPL_STOP = """global_placement -density 0.9 -timing_driven
+[INFO GPL-0035] Pin density area adjust: 4.696 um^2
+[INFO GPL-0016] Core area: 46.291 um^2
+[INFO GPL-0014] Region name: top-level.
+[INFO GPL-0015] Region area: 46.291 um^2
+[INFO GPL-0017] Fixed instances area: 1.458 um^2
+[INFO GPL-0018] Movable instances area: 45.797 um^2
+[INFO GPL-0019] Utilization: 102.149 %
+[INFO GPL-0020] Standard cells area: 45.797 um^2
+[INFO GPL-0021] Large instances area: 0.000 um^2
+[ERROR GPL-0301] Utilization 102.149 % exceeds 100%.
+ERROR: Stage 'place' failed (exit code 2)
+"""
+
+
+def test_gpl_infeasibility_requires_consistent_active_placement():
+    from tehm.adapters.r2g_evidence import native_failure_matches
+    assert native_failure_matches('place','GPL-0301',GPL_STOP)
+    assert not native_failure_matches('cts','GPL-0301',GPL_STOP)
+    for bad in [GPL_STOP.replace('102.149','99.7'),GPL_STOP.replace('102.149','120.1',1),
+                GPL_STOP.replace('45.797','7.000'), GPL_STOP.replace('global_placement','unrelated'),
+                GPL_STOP.replace('[ERROR','global_placement -density 0.85\n[ERROR'),
+                GPL_STOP.replace('top-level.', 'partition.'),
+                GPL_STOP.replace('Region area: 46.291','Region area: 44.000'),
+                GPL_STOP+'Killed\n', GPL_STOP*2]:
+        assert not native_failure_matches('place','GPL-0301',bad)
+
+
+def test_gpl_reference_requires_editable_util_and_measured_excess():
+    state=dict(stage='place',error='GPL-0301',status='MEASURED_NATIVE_FAILURE',utilization_pct='80',
+               **feedback.placement_routing_metrics(GPL_STOP,'GPL-0301'))
+    assert state['placement_overflow']['utilization_pct']==102.149
+    man=task()
+    man['allowlist']['CORE_UTILIZATION']=dict(type='number',min=5,max=90)
+    note=physical_reference(state,man)
+    assert note['authority']=='optional_reference'
+    assert note['options']==[dict(key='CORE_UTILIZATION',direction='decrease',rerun_from='floorplan')]
+    for bad in [dict(fixed_floorplan=True),dict(utilization_pct='5'),dict(placement_overflow={})]:
+        assert physical_reference({**state,**bad},man) is None

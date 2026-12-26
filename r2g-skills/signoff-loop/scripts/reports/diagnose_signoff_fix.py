@@ -747,7 +747,8 @@ def _timing_plan(tcheck: dict, cfg: dict, exclude: set,
     # 10 ns) never relax on minor — that would change the task. (2026-09-29 AIC
     # cohort: shake128 stalled at minor after utilization_reduce.)
     relax_tiers = ("moderate", "severe", "minor") if fmax_mode else ("moderate", "severe")
-    if tier in relax_tiers and wns is not None:
+    fixed_clock = tcheck.get("fixed_clock") or cfg.get("PLATFORM") == "asap7"
+    if tier in relax_tiers and wns is not None and not fixed_clock:
         period = tcheck.get("clock_period_ns")
         if period:
             # Absorb the negative slack then add 5% margin (proven iccad2015
