@@ -161,9 +161,10 @@ def test_renderer_checks_level_and_selects_only_routed_witness(monkeypatch, leve
             M.render_selected(conn, decision, sit, units)
 
 
-def test_frozen_delta_preserves_existing_nb_hooks_and_refuses_drift():
+def test_frozen_delta_preserves_existing_nb_hooks_and_refuses_drift(historical_r6):
     import t2_tehm_agent_rerun as R
-    base = Path("/data1/zhangdy/RTL/RTL_testbench/_r2g_eval/t2-nb-memory-followup-20261020-r6/folds/C00876/code")
+    queue = historical_r6 or Path("/data1/zhangdy/RTL/RTL_testbench/_r2g_eval/t2-nb-memory-followup-20261020-r6")
+    base = queue / "folds/C00876/code"
     for rel in ("memory/scripts/t2a_batch.py", "memory/scripts/t2a_runtime.py",
                 "memory/tehm/causal/mechanism.py"):
         original = (base / rel).read_text()

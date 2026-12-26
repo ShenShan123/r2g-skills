@@ -74,10 +74,11 @@ print('REAL_CACHE_REPLAY_PASS: 2 cached answers, 0 new requests, unchanged raw f
     assert result.returncode==0,result.stdout+result.stderr
 
 
-def test_delta_gate_rejects_unrelated_constructor_change(tmp_path):
+def test_delta_gate_rejects_unrelated_constructor_change(tmp_path, historical_r6):
     import t2_nb_awm_resume as R
-    base=R.QUEUE/'code/memory/scripts/t2a_construct.py'
-    revised=R.QUEUE/'revisions/awm-empty-v1-20261020/code/memory/scripts/t2a_construct.py'
+    queue = historical_r6 or R.QUEUE
+    base=queue/'code/memory/scripts/t2a_construct.py'
+    revised=queue/'revisions/awm-empty-v1-20261020/code/memory/scripts/t2a_construct.py'
     old=base.read_text();new=revised.read_text()
     # This gate bound the historical delta, not all later development work.
     R.validate_builder_delta(old,new)

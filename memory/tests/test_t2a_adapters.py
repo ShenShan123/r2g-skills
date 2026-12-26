@@ -45,6 +45,7 @@ def test_expel_compares_every_success_failure_and_uses_first_success_chunks():
     assert schedule[-1]['success']==[rows[0]]
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_original_expel_updates_keep_evidence_counts():
     parse,update=A.expel_operations()
     rules=update([],parse('ADD: Lower congestion before rerouting.'))
