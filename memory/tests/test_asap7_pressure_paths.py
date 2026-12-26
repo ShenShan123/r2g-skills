@@ -28,3 +28,12 @@ def test_missing_path_is_not_exact_zero():
 def test_invalid_estimate_rejected(bad):
     with pytest.raises(ValueError):
         envelope(5000,{**entry(100,150,200,300),**bad})
+
+
+def test_ff_and_ss_checked_against_own_reference():
+    from asap7_pressure_paths import check_prediction
+    base={('A','FF'):entry(1800,1700,2700,None),('A','SS'):entry(1200,1000,2000,None)}
+    row=dict(design='A',corner='FF',period_ps=4000,measurement=entry(800,900,1900,None))
+    assert check_prediction(base,row)<1e-6
+    with pytest.raises(ValueError):
+        check_prediction(base,{**row,'corner':'SS'})
