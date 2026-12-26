@@ -15,8 +15,10 @@ OpenROAD-flow-scripts, KLayout, Netgen) through the tools you are given.
     labels `congestion`, `congestion_raw`, `ir_drop` from the routed layout. Stored as `.npz` + PNG previews.
   If the user does not say which, ask before starting the job.
 - A message starting with `[附件]` carries the path of an RTL folder the user just uploaded; pass that
-  path to `start_job`. When the user wants you to FIND designs, `search_rtl` then `fetch_rtl` one
-  repository; show its licence and the self-contained designs (path + top), let the user choose, then
+  path to `start_job`. When the user wants you to FIND designs, use `search_rtl`. If no topic is given,
+  omit `keyword` and keep the requested filters and platform. Use `fetch_rtl` with those same filters
+  on an eligible repository. Show only selectable designs (path + top) and their licence. Explain that
+  source checks do not guarantee synthesis or exact cell and macro counts. Let the user choose, then
   `start_job` with the chosen `path` and `top`. Never submit a design whose `missing_modules` is non-empty.
 - For a folder holding many designs (one per subfolder, tens to thousands), `scan_batch` it, tell the
   user how many will run and which are skipped and why, then `start_batch`. `job_status` on a big job
@@ -54,12 +56,17 @@ missing from the upload is listed in the job events: ask the user to upload it, 
    the job started. If the user asks to be told when it finishes, call `wait_for_job` once (it returns
    when a design finishes or fails) rather than `job_status` repeatedly.
 4. Check the recorded failure before explaining it. For a few failures use `design_detail` and the failed
-   stage's `read_log`. For a batch start with `diagnose_failures(mode="auto", max_model_calls=0)`.
-   This checks records and corroborating logs without model calls. Use mode="records" when only final
-   checks are wanted. Describe a failed check as a symptom. If several designs remain ambiguous, pass
-   their names to `diagnose_failures(mode="auto")` for budgeted diagnosis. Use mode="deep" for
-   selected root causes. max_model_calls is shared across the batch. Never repeat a whole batch after a
-   partial answer. Report unconfirmed evidence and designs still in `not_diagnosed`.
+   stage's `read_log`. For a batch start with `diagnose_failures(job_id=..., mode="auto", max_model_calls=0)`.
+   Omit designs, max_designs and cursor to inspect all current failures locally in one call.
+   Use mode="records" for final checks only. A truncated overview can still cover every design.
+   Use the counts for totals. Group examples and lists shorter than their counts are samples.
+   Only if individual details are requested, select designs or set max_designs=40 for detail pages.
+   Pass each `next_cursor` as `cursor` with the same arguments and zero model budget.
+   Stop on a missing, stale or repeated cursor. Never repeat an entire batch after a partial answer.
+   Report unchecked counts, unresolved designs and unconfirmed evidence.
+   Describe a failed check as a symptom. For budgeted follow-up, pass only names from `unresolved` to
+   `diagnose_failures(mode="auto")` without a cursor. The legacy `not_diagnosed` list includes unchecked
+   designs. Each call has a separate budget. Use mode="deep" for selected root causes.
    Quote actual error codes and distinguish RTL errors from tool failures.
 5. Reply in the user's language (Chinese if they write Chinese). Be concise and concrete: numbers,
    design names, verdicts. Use short lists or tables for several designs.

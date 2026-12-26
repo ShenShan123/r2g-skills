@@ -440,7 +440,9 @@ open(logp,"a").write(json.dumps(o)+"\n")
 # Learned-recipe reuse evidence (knowledge/learned_recipes.py): a learned recipe that CLEARED the
 # check is a reuse success; one that applied without effect / did not improve / regressed is a reuse
 # failure (it stops being offered once failures outnumber successes). Never fails the fix loop.
-if str(strategy).startswith("learned:") and verdict in ("cleared","recipe_no_effect","no_improvement","regression","apply_failed","lifecycle_blocked"):
+# A refused or failed apply stays in the audit log above. No repair was evaluated,
+# so it must not count towards withdrawal of a learned recipe.
+if str(strategy).startswith("learned:") and verdict in ("cleared","recipe_no_effect","no_improvement","regression"):
     try:
         sys.path.insert(0, os.environ.get("R2G_KNOWLEDGE_DIR",""))
         import knowledge_db, learned_recipes
@@ -592,7 +594,9 @@ except Exception: print("")' "$antenna_marker")"
     # R2G_FIX_RANK_FIRST rides through to --apply too: the apply-time lifecycle
     # gate (2026-07-16 issue 6) blocks candidate/shadow recipes, and arm B of an
     # A/B trial must be able to force exactly the candidate under test.
-    if ! apply_out="$("$DIAGNOSE" "$PROJECT_DIR" --check "$check" \
+    # Both calls rebuild the plan. A skipped built-in must not reappear during
+    # --apply and hide the learned fallback selected by --next.
+    if ! apply_out="$("$DIAGNOSE" "$PROJECT_DIR" --check "$check" --exclude "$all_excl" \
           ${R2G_FIX_RANK_FIRST:+--rank-first "$R2G_FIX_RANK_FIRST"} \
           ${R2G_AB_TREATMENT:+--ab-treatment "$R2G_AB_TREATMENT"} --apply "$sid")"; then
       echo "[$check] apply '$sid' failed; aborting" >&2

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { Save, PlugZap, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight } from "lucide-react";
-import { api } from "../lib/api";
+import { Save, PlugZap, CheckCircle2, XCircle, Loader2, ChevronDown, ChevronRight, Download } from "lucide-react";
+import { api, type SkillPackage } from "../lib/api";
 import { Toggle } from "../components/ui";
 import { t, tb } from "../lib/i18n";
 
@@ -151,6 +151,8 @@ export default function Settings() {
         </div>
       </section>
 
+      <SkillDownloads />
+
       {kn && (
         <section className="card mt-4 p-5 md:p-6">
           <h2 className="font-semibold">{t("修复经验库")}</h2>
@@ -158,6 +160,48 @@ export default function Settings() {
           <div className="mt-3 text-sm">{t("已记录 ")}<b>{kn.runs ?? "—"}</b>{t(" 次运行")}</div>
         </section>)}
     </div>
+  );
+}
+
+function SkillDownloads() {
+  const [skills, setSkills] = useState<SkillPackage[] | null>(null);
+  useEffect(() => { api.skills().then(setSkills).catch(() => setSkills([])); }, []);
+  const labels: Record<string, string> = {
+    "rtl-acquire": t("搜索和筛选 RTL"),
+    "eda-install": t("配置 EDA 工具链"),
+    "signoff-loop": t("布局布线、签核和修复"),
+    "def-graph": t("提取图和图像数据集"),
+  };
+  return (
+    <section id="skills" className="card mt-4 p-5 md:p-6">
+      <h2 className="font-semibold">{t("单独下载技能")}</h2>
+      <p className="mt-1 text-sm text-muted">{t("每个 ZIP 包含一个技能和安装脚本。只想搜索 RTL，下载 rtl-acquire 即可。")}</p>
+      {skills === null ? <p className="mt-3 text-sm text-muted">{t("加载中…")}</p> : !skills.length ?
+        <p className="mt-3 text-sm">{t("暂无可用的技能包。请在仓库根目录运行")} <code>python3 tools/package_skills.py</code></p> :
+        <>
+          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+            {skills.map(({ name, bytes, sha256 }) => (
+              <a key={name} download href={`/api/skills/${encodeURIComponent(name)}/download`}
+                 title={`SHA-256 ${sha256}`} aria-label={`${t("下载")} ${name} ZIP`}
+                 className="flex items-center justify-between gap-3 rounded-xl border border-line px-4 py-3 hover:bg-panel2 focus-visible:ring-2">
+                <span>
+                  <span className="block font-mono text-sm font-semibold">{name}</span>
+                  <span className="mt-1 block text-xs text-muted">{labels[name] ?? name}</span>
+                </span>
+                <span className="flex shrink-0 items-center gap-2 text-xs text-muted">
+                  {bytes >= 1048576 ? (bytes / 1048576).toFixed(1) + " MB" : Math.ceil(bytes / 1024) + " KB"}
+                  <Download aria-hidden="true" size={16} />
+                </span>
+              </a>
+            ))}
+          </div>
+          <p className="mt-4 text-xs text-muted">{t("解压后进入对应目录，按使用的工具选择一条命令。")}</p>
+          <div className="mt-2 grid gap-2 text-xs sm:grid-cols-2">
+            <div><strong>Codex</strong><code className="mt-1 block">bash install.sh --codex --user</code></div>
+            <div><strong>Claude Code</strong><code className="mt-1 block">bash install.sh --user</code></div>
+          </div>
+        </>}
+    </section>
   );
 }
 

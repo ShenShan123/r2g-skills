@@ -1,0 +1,51 @@
+name: Standalone R2G skills
+
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Test individual skill installation and execution
+        run: python3 -m unittest discover -s tests -p 'test_skill*.py' -v
+      - name: Package only the checked-out revision
+        run: |
+          python3 tools/package_skills.py --committed
+          (cd dist/skills && sha256sum -c *.sha256)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-skills
+          path: dist/skills/
+          if-no-files-found: error
+
+  attach:
+    if: github.event_name == 'release'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: standalone-skills
+          path: packages
+      - name: Attach individual ZIPs and checksums to the published release
+        working-directory: packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sha256sum -c *.sha256
+          gh release upload "$RELEASE_TAG" ./*.zip ./*.sha256 --repo "$GITHUB_REPOSITORY"

@@ -61,6 +61,12 @@ stage-oriented stdout lines (`[rtl-acquire] design=<name> stage=... status=...`)
 
 ## Quick Start
 
+For discovery alone, run `python3 scripts/acquire/discover_repo_manifest_candidates.py --backend github`.
+With no keyword, it searches Verilog and SystemVerilog, merges duplicates and applies any filters you supply.
+For example, add `--min-rtl-loc 100 --testbench required` to screen repository listings.
+The expansion command below downloads and processes designs. Replace its
+`--keyword "wishbone axi dma"` with `--auto-discover` to run a batch without a topic.
+
 ```bash
 # one full round: discover from _downloads, expand, repair, validate, publish
 python3 scripts/run_expansion_round.py --discover --run-retry

@@ -33,6 +33,9 @@ def test_nonzero_bus_names_in_connections_and_io(monkeypatch, tmp_path):
         Path(path).write_text(json.dumps({'modules': {'top': module}}))
         return SimpleNamespace(returncode=0, stdout='', stderr='')
     monkeypatch.setattr(base.subprocess, 'run', fake_run)
+    # The parser checks the original declarations to distinguish scalar
+    # wires from one-bit vectors even when the Yosys JSON is supplied here.
+    (tmp_path / 'top.v').write_text('module top(output [7:6] VGA); endmodule\n')
     _, nets, io, _ = base.parse_synth_verilog_with_yosys(tmp_path/'top.v', 'top', [], '/bin/true', {}, {})
     assert set(nets) == {'VGA[6]', 'VGA[7]'}
     assert {r['iopin_name'] for r in io} == {'VGA[6]', 'VGA[7]'}

@@ -244,15 +244,18 @@ def test_missing_done_does_not_publish_or_cache_partial_model_output(batch):
     assert run(Probe(), designs=["a"])["subagent_model_calls"] == 1
 
 
-@pytest.mark.parametrize("workers,budget", [(1, 3), (3, 3), (3, 6)])
+@pytest.mark.parametrize("workers", [1, 2, 3, 4])
+@pytest.mark.parametrize("budget", [3, 4, 5, 6, 7, 8])
 def test_last_budget_wave_offers_only_a_final_answer(batch, workers, budget):
     run, ledger = batch
+    reads = []
 
     class ToolIfAvailable(Probe):
         def stream(self, messages, specs, system):
             final = "No more tool calls" in messages[-1]["content"]
             assert bool(specs) != final
             if specs:
+                reads.append(messages[0]["content"])
                 yield dict(type="tool_call", name="design_detail", id="first", arguments={})
                 yield dict(type="done")
                 return
@@ -263,3 +266,4 @@ def test_last_budget_wave_offers_only_a_final_answer(batch, workers, budget):
     assert result["diagnosed"] == 3 and not result["incomplete"]
     assert all(v["grounded"] for v in result["verdicts"])
     assert result["subagent_model_calls"] == len(ledger) == budget
+    assert len(reads) == budget - 3

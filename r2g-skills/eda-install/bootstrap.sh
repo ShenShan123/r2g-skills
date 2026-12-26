@@ -233,7 +233,13 @@ eval_tier() {
       # with an impossible strict signoff — discovered only after multi-hour
       # flows. Probe via the sibling skill's platform_capability.py; the
       # installer materializes the repo's bundled DRC/LVS/antenna decks.
-      local _cap="$COLLECTION_DIR/signoff-loop/scripts/flow/platform_capability.py"
+      local _rules_root
+      if [[ -d "$SKILL_DIR/_support" ]]; then
+        _rules_root="$SKILL_DIR/_support/r2g-skills"
+      else
+        _rules_root="$(cd -P -- "$SKILL_DIR/.." && pwd)"
+      fi
+      local _cap="$_rules_root/signoff-loop/scripts/flow/platform_capability.py"
       # Probe the SELECTED strict platforms (RMD2-P1-01), defaulting to the
       # default full-flow platform when none were named.
       local _plats="${strict_platforms:-nangate45}" _p

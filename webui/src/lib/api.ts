@@ -1,6 +1,7 @@
 // Thin client for the r2g agent API. All verdicts shown in the UI come from here.
 import { getLang } from "./i18n";
 export type Stage = { id: string; label: string };
+export type SkillPackage = { name: string; bytes: number; sha256: string };
 export type Platform = "nangate45" | "sky130hd" | "gf180" | "asap7";
 export const PLATFORM_LABEL: Record<string, string> = { nangate45: "Nangate45 · 45 nm", sky130hd: "SKY130 HD · 130 nm", gf180: "GF180 MCU · 180 nm", asap7: "ASAP7 · 7 nm" };
 /** A dependency a conditional platform (ASAP7) lacks on this host, in both UI languages. */
@@ -43,7 +44,7 @@ export type RepoHit = { repo: string; url: string; description: string; stars: n
   testbench_files: number | null; macro_hints: string[]; screen: "pass" | "reject" | "unknown" | "not_checked" | null;
   screen_reason: string | null; fit: number | null; skip: boolean;
   /** macros=required: the macro family this repository names in its README or description */
-  macro_evidence?: string | null };
+  macro_evidence?: string | null; partial_search?: boolean };
 export type FilterReason = { criterion: "rtl_loc" | "cells" | "macros" | "testbench" | string; verdict: "pass" | "reject" | "unknown"; detail: string; basis?: string };
 /** One design of a fetched repository, with the measured values the filters read. */
 export type FoundDesign = {
@@ -52,11 +53,19 @@ export type FoundDesign = {
   testbench_status?: string; fit_rank?: number;
   has_testbench: boolean | null; testbench_files: string[]; platform_macros: string[];
   predicted_cells: number; predicted_cells_range: [number, number]; predicted_cells_likely?: [number, number];
+  /** FPGA vendor cells the design instantiates: it cannot be built on an ASIC platform */
+  fpga_primitives?: string[];
   top_candidates: string[]; missing_modules: string[]; self_contained: boolean;
   filter: "pass" | "reject" | "unknown" | null; filter_reasons: FilterReason[] };
 export type Collection = { target: number; max_attempts: number; minutes_per_design?: number; history: boolean; repositories: string[] };
 export type MacroCatalog = { masters: number; layouts: number };
-export type Fetched = { catalog?: MacroCatalog; repo: string; local_path: string; license: string; designs: FoundDesign[];
+/** Totals over every design of a repository (`designs` holds only the first `shown`). When none is
+ *  selectable, `relax` lists each filter that alone keeps designs out and how many dropping it frees. */
+export type FetchSummary = { total: number; shown: number; selectable: number; rejected: number;
+  rejected_by: Record<string, number>; incomplete: number; fpga_only: number; unverified: number; complete: number;
+  relax: { criterion: string; designs: number }[] };
+export type RtlDownload = { id: string; repo: string; url: string; in_use: boolean };
+export type Fetched = { summary?: FetchSummary; catalog?: MacroCatalog; repo: string; local_path: string | null; license: string; designs: FoundDesign[];
   filters: Record<string, any>; matching: number };
 export type RtlSearch = { catalog?: MacroCatalog; repos: RepoHit[]; filters: Record<string, any>; skipped_without_download: number; screened: number };
 
@@ -102,6 +111,7 @@ export const api = {
   deletion: (kind: "job" | "session", id: string) =>
     fetch(`/api/deletions/${kind}/${encodeURIComponent(id)}`).then(j<{ status: string; error?: string }>),
   health: () => fetch("/api/health").then(j<any>),
+  skills: () => fetch("/api/skills").then(j<SkillPackage[]>),
   config: () => fetch("/api/config").then(j<any>),
   saveConfig: (body: any) => post("/api/config", body).then(j<any>),
   testModel: () => post("/api/config/test").then(j<any>),
@@ -129,8 +139,11 @@ export const api = {
     fetch("/api/rtl/search", { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ keyword, filters, count, platform }), signal }).then(j<RtlSearch>),
   /** Download one repository and list its designs with RTL lines, testbench, macros and a verdict per filter. */
-  rtlFetch: (url: string, filters?: Record<string, any>, platform: Platform = "nangate45") =>
-    post("/api/rtl/fetch", { url, filters, platform }).then(j<Fetched>),
+  rtlFetch: (url: string, filters?: Record<string, any>, platform: Platform = "nangate45", usableOnly = false, signal?: AbortSignal) =>
+    fetch("/api/rtl/fetch", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ url, filters, platform, usable_only: usableOnly }), signal }).then(j<Fetched>),
+  rtlDownloads: () => fetch("/api/rtl/downloads").then(j<{ downloads: RtlDownload[] }>),
+  rtlDelete: (id: string) => fetch(`/api/rtl/downloads/${encodeURIComponent(id)}`, { method: "DELETE" }).then(j<{ deleted: boolean }>),
   retry: (id: string, designs?: string[]) =>
     post(`/api/jobs/${encodeURIComponent(id)}/retry`, designs ? { designs } : {}).then(j<{ job_id: string; designs: string[] }>),
   images: (id: string, d: string) => fetch(`/api/jobs/${encodeURIComponent(id)}/designs/${encodeURIComponent(d)}/images`).then(j<any>),

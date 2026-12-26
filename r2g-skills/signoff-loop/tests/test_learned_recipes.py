@@ -158,10 +158,11 @@ def test_inject_only_when_no_live_strategy_and_after_builtins(tmp_path):
     plan = lr.inject({"strategies": []}, proj, platform="gf180", sid=rec["symptom_id"], conn=c,
                      live_pick=lambda p: None, policy_failure=lambda s: "not allowed")
     assert plan["strategies"] == [] and plan["learned_rejected"][0]["reason"] == "not allowed"
-    # an already-tried learned recipe is excluded
+    # An already-tried recipe must not recreate a hook when excluded.
+    hook.unlink()
     plan = lr.inject({"strategies": []}, proj, platform="gf180", sid=rec["symptom_id"], conn=c,
                      live_pick=lambda p: None, exclude={"learned:" + rec["recipe_id"]})
-    assert plan["strategies"] == []
+    assert plan["strategies"] == [] and not hook.exists()
 
 
 def test_no_verdict_no_offer(tmp_path):

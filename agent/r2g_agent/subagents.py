@@ -173,7 +173,7 @@ def diverse_order(designs, rows):
 
 
 class Observations:
-    """Read the exact same record/log once per design per batch, including model retries."""
+    """Keep successful record/log snapshots per design and batch. Failed reads may be retried."""
     def __init__(self, tools):
         self.tools = tools
         self.REGISTRY = tools.REGISTRY
@@ -183,9 +183,12 @@ class Observations:
         if name not in ("design_detail", "read_log"):
             return self.tools.call(name, args)
         key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
-        if key not in self.reads:
-            self.reads[key] = self.tools.call(name, args)
-        return self.reads[key]
+        if key in self.reads:
+            return self.reads[key]
+        result = self.tools.call(name, args)
+        if "error" not in result:
+            self.reads[key] = result
+        return result
 
     def _inputs(self, job_id, design):
         detail = self.call("design_detail", {"job_id": job_id, "design": design})
@@ -196,9 +199,12 @@ class Observations:
                                      "stage": "graph" if image else str(stage), "lines": 80}) if stage else {}
         return detail, stage, log
 
-    def preload(self, job_id, design):
+    def preload(self, job_id, design, *, with_status=False):
         detail, stage, log = self._inputs(job_id, design)
-        return _clip(detail), stage, (log.get("log_tail") or "")[-MAX_RESULT_CHARS:]
+        data = _clip(detail), stage, (log.get("log_tail") or "")[-MAX_RESULT_CHARS:]
+        if with_status:
+            return (*data, "error" not in detail and "error" not in log)
+        return data
 
     def cache_key(self, job_id, design):
         data = json.dumps(self._inputs(job_id, design), ensure_ascii=False, sort_keys=True, default=str)
@@ -267,9 +273,13 @@ def _investigate(adapter, tools_mod, job_id, design, max_steps, should_stop, gra
     # sub-agents used all their steps fetching and returned no verdict).
     if not isinstance(tools_mod, Observations):
         tools_mod = Observations(tools_mod)
-    record, stage, tail = tools_mod.preload(job_id, design)
-    seen = [_texts(record)]
-    used_extra = False
+    record, stage, tail, complete = tools_mod.preload(job_id, design, with_status=True)
+    seen = [_texts(record)] if stage else []
+    # Keep tool-call IDs local to this conversation, including replies that
+    # pointed back to a record or log already present in the initial turn.
+    supplied = {}
+    repeated_only = False
+    used_extra = not complete
     if tail:
         seen.append(tail)
     intro = ("Job %s, design %s failed. Its record:\n%s\n\nTail of its %s log:\n%s\n\nDiagnose it; call a tool only "
@@ -285,7 +295,7 @@ def _investigate(adapter, tools_mod, job_id, design, max_steps, should_stop, gra
             error = "cancelled"
             break
         last = step == max_steps - 1
-        answer_only = last or (grant is not None and grant["last_chance"])
+        answer_only = last or repeated_only or (grant is not None and grant["last_chance"])
         if answer_only:
             messages.append({"role": "user", "content": "No more tool calls. Answer now with the JSON object; "
                                                         "use confidence low if unsure."})
@@ -324,9 +334,9 @@ def _investigate(adapter, tools_mod, job_id, design, max_steps, should_stop, gra
             error = err or "incomplete model stream"
             break
         if tcalls and answer_only and not last:
-            # Every remaining slot already belongs to a different design. There
-            # will be no follow-up to consume these potentially expensive reads.
-            error = "model_call_budget"
+            # A final answer was requested. There will be no follow-up to
+            # consume these potentially expensive reads.
+            error = "expected final verdict after repeated reads" if repeated_only else "model_call_budget"
             break
         messages.append({"role": "assistant", "content": text,
                          "tool_calls": [{"id": c["id"], "name": c["name"], "arguments": c["arguments"]} for c in tcalls]})
@@ -338,26 +348,50 @@ def _investigate(adapter, tools_mod, job_id, design, max_steps, should_stop, gra
                 messages.append({"role": "user", "content": "Answer with the JSON object only."})
                 continue
             break
+        # A whole round requesting only evidence already supplied is a loop.
+        # Keep one paired reply per call id and ask for a verdict on the next
+        # scheduled slot. Any new request or error leaves retries available.
+        repeated_only = True
         for c in tcalls:
             if should_stop and should_stop():
                 break
-            args = dict(c["arguments"] or {}) if isinstance(c["arguments"], dict) else {}
-            if c["name"] not in READ_ONLY:
+            name, args = c["name"], dict(c["arguments"])
+            if name != "knowledge_lookup":
+                args.update(job_id=job_id, design=design)
+            try:
+                key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
+            except (TypeError, ValueError):
+                error = "malformed tool call"
+                break
+            if key in supplied:
+                messages.append({"role": "tool", "tool_call_id": c["id"], "name": name,
+                                 "content": json.dumps({"already_supplied_in": supplied[key]})})
+                continue
+            repeated_only = False
+            if name not in READ_ONLY:
                 res = {"error": "not available to a diagnosis sub-agent"}
             else:
-                args.update(job_id=job_id, design=design) if c["name"] != "knowledge_lookup" else None
-                if c["name"] not in ("design_detail", "read_log") or (
-                        c["name"] == "read_log" and (args.get("stage") != stage or args.get("lines", 60) not in (60, 80))):
-                    used_extra = True
-                res = tools_mod.call(c["name"], args)
+                res = tools_mod.call(name, args)
             body = _clip(res)
-            if body == record or (c["name"] == "read_log" and tail and res.get("log_tail")
-                                  and res["log_tail"] in tail):
+            if "error" in res:
+                used_extra = True
+            elif ((name == "design_detail" and body == record)
+                  or (name == "read_log" and args.get("stage") == stage
+                      and res.get("log_tail") and tail.endswith(res["log_tail"]))):
+                supplied[key] = c["id"]
                 body = '{"note":"Already present in your initial record or log. Cite it directly."}'
-            elif "error" not in res and (c["name"] == "design_detail" or
-                                       (c["name"] == "read_log" and args.get("stage") == stage)):
-                seen.append(_texts(body))
-            messages.append({"role": "tool", "tool_call_id": c["id"], "name": c["name"], "content": body})
+            else:
+                used_extra = True
+                supplied[key] = c["id"]
+                if name == "design_detail" and not stage:
+                    # An initial lookup can fail before even identifying the
+                    # stage. A successful retry now permits a matching log.
+                    stage = (res.get("detail") or {}).get("failed_stage") or res.get("stage") or ""
+                if name == "design_detail" or (name == "read_log" and args.get("stage") == stage):
+                    seen.append(_texts(body))
+            messages.append({"role": "tool", "tool_call_id": c["id"], "name": name, "content": body})
+        if error:
+            break
     out = {"design": design, "model_calls": calls, "seconds": round(time.monotonic() - t0, 1), "usage": usage}
     if verdict is None:
         out.update(cause=None, grounded=False, error=error or "no verdict within %d steps" % max_steps)
@@ -410,8 +444,12 @@ def diagnose_many(adapter, tools_mod, job_id: str, designs: list[str], workers: 
     results = {}
     with ThreadPoolExecutor(workers) as pool:
         while queue and remaining > 0 and not (should_stop and should_stop()):
-            grant["last_chance"] = remaining <= len(queue)
-            wave = [queue.popleft() for _ in range(min(workers, len(queue), remaining))]
+            # Reserve an answer for every queued design. Only surplus calls can
+            # open tools, even when the surplus is smaller than a worker wave.
+            surplus = remaining - len(queue)
+            grant["last_chance"] = surplus <= 0
+            slots = remaining if grant["last_chance"] else surplus
+            wave = [queue.popleft() for _ in range(min(workers, len(queue), slots))]
             for (d, chat), v in zip(wave, pool.map(_advance, [item[1] for item in wave])):
                 results[d] = v
                 remaining -= 1
@@ -454,14 +492,15 @@ def diagnose_grouped(adapter, tools_mod, job_id: str, designs: list[str], worker
     """One sub-agent per group of designs with the same recorded failure signature; its verdict is carried over
     to the other members whose own record or log shows the same error, and every member it does not fit gets its
     own sub-agent. Accuracy does not rest on the grouping: a carried-over verdict is checked against that design."""
+    if not isinstance(tools_mod, Observations):
+        tools_mod = Observations(tools_mod)
     texts, groups = {}, {}
     for d in designs:
         if should_stop and should_stop():
             break
-        det = tools_mod.call("design_detail", {"job_id": job_id, "design": d})
-        stage = (det.get("detail") or {}).get("failed_stage") or det.get("stage") or ""
-        log = tools_mod.call("read_log", {"job_id": job_id, "design": d, "stage": str(stage), "lines": 80}) if stage else {}
-        texts[d] = _texts(_clip(det)) + "\n" + (log.get("log_tail") or "")
+        det, _, log = tools_mod._inputs(job_id, d)
+        texts[d] = [] if "error" in det or "error" in log else [
+            _texts(_clip(det)), (log.get("log_tail") or "")[-MAX_RESULT_CHARS:]]
         groups.setdefault(signature(det), []).append(d)
     reps = [m[0] for m in groups.values()]
     first = {v["design"]: v for v in diagnose_many(
@@ -473,7 +512,7 @@ def diagnose_grouped(adapter, tools_mod, job_id: str, designs: list[str], worker
             continue
         out.append(dict(rv, group_size=len(members)))
         for m in members[1:]:
-            if rv.get("cause") and _applies(rv, texts[m]):
+            if rv.get("cause") and any(_applies(rv, text) for text in texts[m]):
                 out.append({**{k: rv.get(k) for k in ("stage", "error_code", "cause", "evidence", "class", "next_step",
                                                        "confidence")}, "design": m, "carried_from": rv["design"],
                             "grounded": bool(rv.get("grounded")), "model_calls": 0, "seconds": 0.0, "usage": []})

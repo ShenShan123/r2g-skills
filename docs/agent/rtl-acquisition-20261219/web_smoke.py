@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import subprocess
 import tempfile
 import threading
 import time
@@ -26,16 +27,37 @@ def search(*args):
                  description="Local fixture", macro_hints=[], skip=False) for name in repos]
 
 
-def clone(url, dest):
-    repo = url.split("/")[-1]
-    downloaded.append(repo)
-    (dest / ".git").mkdir(parents=True, exist_ok=True)
-    (dest / ".git/HEAD").write_text("ref: refs/heads/main")
-    (dest / "dut.v").write_text(
-        f"module {repo}(input a); endmodule\n" +
-        ("module timer(input a); endmodule\n" if repo == "tx" else ""))
-    (dest / "simulation.sv").write_text(
+# Exercise real shallow clones and deletion using local repositories only.
+fixture = Path(home.name) / "fixtures"
+for name in repos:
+    repo = name.split("/")[-1]
+    source = fixture / name
+    source.mkdir(parents=True)
+    impl = "missing u(.i(a));" if repo == "spare" else "assign y = a;"
+    (source / "dut.v").write_text(
+        f"module {repo}(input a, output y); {impl} endmodule\n" +
+        ("module timer(input a, output y); assign y = ~a; endmodule\n" if repo == "tx" else ""))
+    (source / "simulation.sv").write_text(
         f"module tester; {repo} inst(); initial #3 $finish; endmodule\n")
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                        "-c", "core.hooksPath=/dev/null", *args], cwd=source, check=True,
+                       env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": os.devnull,
+                            "GIT_CONFIG_NOSYSTEM": "1"})
+
+net_env, real_clone = rtl_search._net_env, rtl_search._clone
+
+
+def clone(url, dest):
+    if not dest.exists():
+        downloaded.append(url.split("/")[-1])
+    real_clone(url, dest)
+
+
+rtl_search._net_env = lambda: dict(
+    net_env(), GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+    GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0=f"url.{fixture.as_uri()}/.insteadOf",
+    GIT_CONFIG_VALUE_0="https://github.com/")
 
 
 def run(jid, name, src, top, pdir, platform, output):
@@ -75,6 +97,8 @@ try:
         page.on("response", lambda r: errors.append(str((r.url, r.status))) if r.status >= 400 else None)
         page.goto(base + "/find?lang=zh")
         try:
+            # Manual mode keeps unopened repositories available for top-up.
+            page.get_by_label("只显示可用设计").uncheck()
             page.get_by_label("搜索关键词").fill("counter")
             page.get_by_role("button", name="搜索", exact=True).click()
             page.get_by_role("button", name="查看设计").first.click()
@@ -119,18 +143,20 @@ try:
             page.get_by_role("group", name="硬宏", exact=True).get_by_text("不限", exact=True).click()
             page.get_by_role("button", name="必须有", exact=True).click()
             assert not page.get_by_role("button", name="查看设计").count()
-            page.get_by_role("button", name="搜索", exact=True).click()
-            page.get_by_role("button", name="查看设计").first.click()
+            page.get_by_label("搜索关键词").fill("")
+            page.get_by_role("button", name="自动搜索", exact=True).click()
             tx.wait_for()
-            assert tx.is_enabled() and tm.is_disabled()
+            page.get_by_text("已检查 3 个仓库，找到 2 个可选设计").wait_for()
+            assert tx.is_enabled() and not tm.count()
+            assert not page.get_by_label("选择设计 . · spare").count()
+            assert not (Path(home.name) / "rtl_sources/local__spare").exists()
             print("PASS catalog restrictions, stale query guard and per-top TB evidence")
             rtl_search.macro_catalog = lambda _: {}
             page.goto(base + "/find?lang=zh")
             page.get_by_role("button", name="不含硬宏", exact=True).click()
             page.get_by_label("搜索关键词").fill("counter")
-            page.get_by_role("button", name="搜索", exact=True).click()
             with page.expect_response(lambda r: r.url.endswith("/api/rtl/fetch")) as res:
-                page.get_by_role("button", name="查看设计").first.click()
+                page.get_by_role("button", name="搜索", exact=True).click()
             tx.check()
             assert start.is_enabled()
             assert page.get_by_label("按通过数量自动补充").is_visible()
@@ -151,6 +177,43 @@ try:
             page.get_by_text("没有设计符合筛选条件（1 个已筛除）").wait_for()
             assert pipe.store.job(jid)["result"]["no_match"] and runs == ["tx", "rx"]
             print("PASS empty macro catalog and empty eligible pool")
+            page.goto(base + "/find?lang=zh")
+            page.get_by_label("搜索关键词").fill("local/tx")
+            page.get_by_role("button", name="搜索", exact=True).click()
+            tx.check()
+            page.get_by_role("button", name=re.compile("已下载的仓库")).click()
+            page.once("dialog", lambda dialog: dialog.dismiss())
+            delete = page.get_by_role("button", name="删除 local/tx", exact=True)
+            delete.click()
+            assert tx.is_checked()
+            page.once("dialog", lambda dialog: dialog.accept())
+            with page.expect_response(lambda r: r.request.method == "DELETE") as removed:
+                delete.click()
+            assert removed.value.ok
+            tx.wait_for(state="detached")
+            assert not start.count() and not (Path(home.name) / "rtl_sources/local__tx").exists()
+            assert (Path(home.name) / "rtl_sources/local__rx").is_dir()
+            assert pipe.store.job(jid)["result"]["no_match"]
+            print("PASS selected checkout removal and preservation of jobs and other sources")
+            # Both jobs have zero attempts. A failed clone must be visible
+            # and distinct from a successfully screened but empty repository.
+            for repo, message, status in (
+                ("spare", "没有设计符合筛选条件（1 个已筛除）", "done"),
+                ("unavailable", "候补仓库读取失败，未能完成筛选", "failed"),
+            ):
+                result = page.request.post(base + "/api/jobs", data={
+                    "designs": [], "collection": {"target": 1, "max_attempts": 1,
+                    "repositories": ["https://github.com/local/" + repo]},
+                })
+                assert result.ok, result.text()
+                jid = result.json()["job_id"]
+                page.goto(base + "/jobs/" + jid + "?lang=zh")
+                page.get_by_text(message, exact=True).wait_for(timeout=14000)
+                assert pipe.store.job(jid)["status"] == status
+                if status == "failed":
+                    assert page.get_by_text("1 个候补仓库读取失败").is_visible()
+                assert runs == ["tx", "rx"]
+            print("PASS no-match and unavailable reserve repositories")
             page.set_viewport_size({"width": 390, "height": 844})
             page.goto(base + "/find?lang=en")
             page.locator('input[maxlength="200"]').fill("uart")

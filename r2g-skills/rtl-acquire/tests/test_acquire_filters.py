@@ -844,3 +844,112 @@ def test_no_macro_catalog_means_exactly_zero_hard_macros():
     assert F.presynth_decision(SPEC({"macros": "required"}), metrics)["action"] != "run"
     # ...and after synthesis the census of an unbound netlist is 0, not unknown
     assert F.post_synth_verdict(SPEC({"macros": "none"}), 500, 0, masters={})["verdict"] == F.PASS
+
+
+# ----------------------------------------------------------------- topic-free discovery
+
+def _discover_repos(tmp_path, monkeypatch, args, search):
+    from acquire import discover_repo_manifest_candidates as D
+    out = tmp_path / "repos.csv"
+    monkeypatch.setattr(D, "github_search", search)
+    monkeypatch.setattr(D, "SEARCH_CACHE_DIR", None)
+    monkeypatch.setattr(sys, "argv", ["discover", "--out-csv", str(out),
+        "--out-md", str(tmp_path / "repos.md"), "--downloads-root", str(tmp_path / "downloads"), *args])
+    D.main()
+    assert not (tmp_path / "downloads").exists()
+    with out.open() as stream:
+        return list(csv.DictReader(stream))
+
+
+def _hit(name, desc="", stars=300):
+    return dict(full_name="org/"+name, name=name, description=desc, stargazers_count=stars,
+                html_url="https://github.com/org/"+name, default_branch="main")
+
+
+@pytest.mark.parametrize("args", [[], ["--keyword", " \t"]])
+def test_auto_discovery_merges_both_languages_and_favors_designs(tmp_path, monkeypatch, args):
+    queries = []
+
+    def search(q, **kw):
+        queries.append(q)
+        return [_hit("a", "Verilog simulator"), _hit("b", "Verilog CPU core"), _hit("c", stars=2)]
+
+    rows = _discover_repos(tmp_path, monkeypatch, args, search)
+    assert [q.split()[0] for q in queries] == ["language:Verilog", "language:SystemVerilog"]
+    assert [r["full_name"] for r in rows] == ["org/b", "org/a"]
+    assert all(r["prescreen"] == "" for r in rows)
+    assert "keywords: automatic" in (tmp_path / "repos.md").read_text()
+
+
+@pytest.mark.parametrize("args,expected", [
+    (["--keyword", "   ", "--keyword", " uart "], ["uart language:Verilog"]),
+    (["--keyword", "axi", "--language", ""], ["axi"]),
+    (["--language", "SystemVerilog"], ["language:SystemVerilog"]),
+])
+def test_explicit_topic_or_language_stays_narrow(tmp_path, monkeypatch, args, expected):
+    queries = []
+    _discover_repos(tmp_path, monkeypatch, args, lambda q, **kw: queries.append(q) or [])
+    assert [q.split(" size:")[0] for q in queries] == expected
+
+
+def test_filter_only_uses_one_macro_query_and_one_shared_listing_budget(tmp_path, monkeypatch):
+    from acquire import discover_repo_manifest_candidates as D
+    queries, listings = [], []
+
+    def search(q, **kw):
+        queries.append(q)
+        return [_hit("mem", stars=1)] if "fakeram45" in q else [_hit("cpu"), _hit("other")]
+
+    def tree(name, branch):
+        listings.append(name)
+        return [("rtl/design.v", 20000), ("tb/design_tb.v", 1000)], False, 45
+
+    monkeypatch.setattr(D, "github_tree", tree)
+    rows = _discover_repos(tmp_path, monkeypatch,
+                     ["--min-rtl-loc", "1000", "--testbench", "required", "--macros", "required",
+                      "--macro-term", "fakeram45", "--prescreen-limit", "1"], search)
+    assert len(queries) == 3 and queries[0].startswith("fakeram45 in:")
+    assert all("size:>=" in q for q in queries)
+    assert listings == ["org/mem"] and rows[0]["macro_evidence"] == "fakeram45"
+    assert len(rows) == 3 and sum(r["prescreen"] == "not_checked" for r in rows) == 2
+
+
+def test_listing_limit_does_not_hide_later_cached_results(tmp_path):
+    from acquire import discover_repo_manifest_candidates as D
+    spec = SPEC({"min_rtl_loc": 1000})
+    rows = [dict(backend="github", full_name="org/"+n, pushed_at="t", branch="main")
+            for n in ("new", "cached", "later")]
+    D.prescreen_rows(rows[1:2], spec, limit=1, cache_dir=tmp_path,
+                     fetch_tree=lambda *_: ([("tiny.v", 10)], False, 40))
+    calls = []
+
+    def refused(name, branch):
+        calls.append(name)
+        raise D.RateLimited("403")
+
+    counts = D.prescreen_rows(rows, spec, limit=3, cache_dir=tmp_path, fetch_tree=refused)
+    assert calls == ["org/new"] and counts["cached"] == 1
+    assert [r["prescreen"] for r in rows] == ["not_checked", "reject", "not_checked"]
+    assert rows[2]["prescreen_reason"].startswith("listing budget spent")
+
+
+def test_expansion_still_requires_a_topic_or_explicit_automatic_mode(tmp_path, monkeypatch):
+    import search_and_expand_until_target as batch
+    monkeypatch.setattr(batch, "current_targets", lambda *_: (0, 0))
+    calls = []
+
+    def fake_run(cmd):
+        calls.append(cmd)
+        Path(cmd[cmd.index("--out-csv")+1]).write_text("full_name\n")
+
+    monkeypatch.setattr(batch, "run", fake_run)
+    for opts in ([], ["--keyword", " "], ["--keyword", "uart", "--auto-discover"]):
+        monkeypatch.setattr(sys, "argv", ["expand", *opts])
+        with pytest.raises(SystemExit):
+            batch.main()
+    assert not calls
+    monkeypatch.setattr(sys, "argv", ["expand", "--auto-discover", "--work-root", str(tmp_path),
+                                     "--scan-state-json", str(tmp_path/"state.json"), "--min-cells", "400"])
+    batch.main()
+    assert len(calls) == 1 and "--min-cells" in calls[0]
+    assert not any(x.startswith("--keyword") for x in calls[0])

@@ -28,6 +28,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from itertools import zip_longest
 
 COMPACT_AT_CHARS = 60_000      # full-length tool results in the view before tier 1 fires
 KEEP_RECENT = 4                # at most this many of the newest tool results stay whole after a compaction
@@ -37,6 +38,7 @@ OMIT_TO = 0.6                  # tier 2 trims down to this share of the limit (h
 STUB_FIELD_CHARS = 80
 STUB_CHARS = 400
 JOB_ID = re.compile(r"\b\d{8}-[0-9a-f]{6}\b")      # jobs.JobStore.create_job: %m%d%H%M-<6 hex>
+LOG_ERROR = re.compile(r"\[(?:ERROR|FATAL)\b|\b(?:ERROR|FATAL):|\b\w+Error:|\[FAIL\]")
 
 STUB_NOTE = "[earlier tool result shortened to save context; call the tool again for the detail]"
 OMIT_NOTE = "[earlier conversation omitted to save context]"
@@ -76,28 +78,90 @@ def failure_fields(detail: dict) -> dict:
     return out
 
 
+def _local_scan_body(obj: dict, limit: int, encode) -> str:
+    # Direct API callers retain all verdicts. The chat needs totals, one
+    # concrete example per cause and names to investigate, not 700 copies
+    # of the same evidence. Interleave these lists so a long one cannot
+    # crowd out the rest. Counts always refer to the full scan.
+    keys = ("groups", "unresolved", "unconfirmed")
+    summary = {k: obj[k] for k in ("job_id", "failed", "diagnosed", "subagent_model_calls",
+                                   "unchecked_count", "next_cursor", "local_scan")}
+    summary.update(truncated=True, group_count=len(obj["groups"]), reused=obj["dispatch"]["reused"],
+                   unresolved_count=len(obj["unresolved"]), unconfirmed_count=len(obj["unconfirmed"]))
+    overview = dict(summary, groups=[], unresolved=[], unconfirmed=[])
+    room = limit - len(encode(overview))
+    if room < 0:
+        for small in (summary, {"truncated": True}):
+            if len(encode(small)) <= limit:
+                return encode(small)
+        return "{}"
+    for row in zip_longest(*(obj[k] for k in keys)):
+        if room < 2:
+            break
+        for key, item in zip(keys, row):
+            if item is None:
+                continue
+            if key == "groups":
+                item = dict(item)
+                item["example_design"] = item.pop("designs")[0]
+                if item.get("example_evidence") == item.get("example_cause"):
+                    item.pop("example_evidence", None)
+            separator = 2 if overview[key] else 0  # JSON list separator
+            cost = len(encode(item)) + separator
+            if key == "groups" and cost > room:
+                item = {k: item[k] for k in ("class", "stage", "error_code", "count", "grounded") if k in item}
+                cost = len(encode(item)) + separator
+            if cost <= room:
+                overview[key].append(item)
+                room -= cost
+    return encode(overview)
+
+
 def tool_body(obj, limit: int) -> str:
     """Clip oversized results without cutting off the error at the end of a stage log."""
     def encode(value):
         return json.dumps(value, ensure_ascii=False, default=str)
 
+    # Unchecked names recur on every subsequent page. Keep the full list
+    # available to direct API callers, but only send the model its current work.
+    diagnosis = isinstance(obj, dict) and "verdicts" in obj and "groups" in obj
+    if diagnosis and obj.get("local_scan") and obj["failed"] > 12:
+        return _local_scan_body(obj, limit, encode)
+    if diagnosis and obj.get("unchecked_count", 0) > 40 and "not_diagnosed" in obj:
+        obj = dict(obj, truncated=True, not_diagnosed_count=len(obj["not_diagnosed"]))
+        del obj["not_diagnosed"]
     body = encode(obj)
     if len(body) <= limit:
         return body
-    if isinstance(obj, dict) and "verdicts" in obj and "groups" in obj:
+    if diagnosis:
         # Never cut the list of failures halfway through a JSON object. Preserve
         # the names needing follow-up even if the examples do not fit.
         summary = {k: v for k, v in obj.items() if k not in ("groups", "verdicts")}
         summary.update(truncated=True, unconfirmed=[v["design"] for v in obj["verdicts"]
                                                    if not v.get("grounded")])
+        if "not_diagnosed" in summary and summary.get("unchecked_count"):
+            summary["not_diagnosed_count"] = len(summary.pop("not_diagnosed"))
         for fields in (None, ("class", "stage", "error_code", "count", "designs", "grounded"),
-                       ("class", "stage", "error_code", "count", "grounded")):
+                       ("class", "stage", "error_code", "count", "grounded"), ("stage", "count", "grounded")):
             groups = obj["groups"]
             if fields:
                 groups = [{k: g[k] for k in fields if k in g} for g in groups]
             body = encode(dict(summary, groups=groups))
             if len(body) <= limit:
                 return body
+        # Even one design name or model error can exceed the wire budget.
+        # Never send a partial name or an unusable fragment of a cursor.
+        core = {k: summary[k] for k in ("job_id", "failed", "diagnosed", "subagent_model_calls",
+                                       "unchecked_count", "next_cursor") if k in summary}
+        core.update(truncated=True, group_count=len(obj["groups"]),
+                    unresolved_count=len(summary.get("unresolved", [])),
+                    unconfirmed_count=len(summary["unconfirmed"]))
+        followup = dict(core, unresolved=summary.get("unresolved", []), unconfirmed=summary["unconfirmed"])
+        for small in (followup, core, {"truncated": True, "next_cursor": summary.get("next_cursor")}, {"truncated": True}):
+            body = encode(small)
+            if len(body) <= limit:
+                return body
+        return "{}"
     if isinstance(obj, dict) and isinstance(obj.get("log_tail"), str):
         tail = obj["log_tail"]
         # JSON escaping can make the same text much longer on the wire.
@@ -116,7 +180,37 @@ def tool_body(obj, limit: int) -> str:
                 body = encode(dict(core, events=events[-n:] if n else []))
                 if len(body) <= limit:
                     return body
-    return body[:limit - 14] + "...(truncated)"
+        # The failure itself can be oversized (a many-thousand-item verifier
+        # list, a long error line or an entire report in a repair attempt).
+        # Keep the terminal check counts and bound the samples individually.
+        detail = core["detail"]
+        if "verify" in detail and isinstance(detail["verify"].get("failed_checks"), list):
+            checks = detail["verify"]["failed_checks"]
+            verifier = detail["verify"]
+            verifier["failed_check_count"] = len(checks)
+            if len(encode(checks[:1])) <= STUB_FIELD_CHARS:
+                verifier["failed_checks"] = checks[:1]
+            else:
+                verifier.pop("failed_checks")
+        if "last_repair" in detail:
+            detail["last_repair"] = {k: v for k, v in detail["last_repair"].items()
+                                     if not isinstance(v, (dict, list)) and len(encode(v)) <= STUB_FIELD_CHARS}
+        reason = detail.pop("reason", "")
+        for size in (512, 80, 0):
+            if size and isinstance(reason, str) and reason:
+                half = size // 2
+                detail["reason"] = reason if len(reason) <= size else reason[:half] + "..." + reason[-half:]
+            else:
+                detail.pop("reason", None)
+            body = encode(core)
+            if len(body) <= limit:
+                return body
+        for small in (dict(core, detail={"failed_stage": detail.get("failed_stage")}), {"truncated": True}):
+            body = encode(small)
+            if len(body) <= limit:
+                return body
+        return "{}"
+    return (body[:max(0, limit - 14)] + "...(truncated)")[:limit]
 
 
 def stub(m: dict, call: dict | None) -> str:
@@ -129,11 +223,21 @@ def stub(m: dict, call: dict | None) -> str:
         obj = None
     if isinstance(obj, dict):
         keep = {}
+        # Shortening the head of a log usually preserves startup chatter.
+        # Name the last explicit error in this window without inferring its cause.
+        if isinstance(obj.get("log_tail"), str):
+            tail = obj["log_tail"]
+            error = next((s.strip() for s in reversed(tail.splitlines()) if LOG_ERROR.search(s)), "")
+            if error:
+                keep["last_error_in_tail"] = error[:STUB_FIELD_CHARS]
+            keep["log_tail"] = "..." + tail[-STUB_FIELD_CHARS:] if len(tail) > STUB_FIELD_CHARS else tail
         if isinstance(obj.get("detail"), dict):
             keep.update(failure_fields(obj["detail"]))
             if isinstance(keep.get("reason"), str):
                 keep["reason"] = keep["reason"][:STUB_FIELD_CHARS]
         for k, v in obj.items():
+            if k == "log_tail" and k in keep:
+                continue
             if isinstance(v, (str, int, float, bool)) or v is None:
                 keep[k] = v if not isinstance(v, str) or len(v) <= STUB_FIELD_CHARS else v[:STUB_FIELD_CHARS] + "..."
             elif isinstance(v, (list, dict)):

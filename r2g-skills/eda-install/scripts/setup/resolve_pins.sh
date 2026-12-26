@@ -30,9 +30,16 @@ set -uo pipefail
 _SETUP_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 _SKILLS_ROOT="$(cd -- "$_SETUP_DIR/../../.." && pwd)"      # …/r2g-skills
 
-# Consumer skills that carry a deployed pin file. eda-install is NOT one: it is
-# the producer, and giving it its own pin would create a second source of truth.
+# A packaged installer can be the only installed skill. Never let its
+# fallback compete with a pin deployed in a flow skill.
 CONSUMERS=(signoff-loop def-graph rtl-acquire)
+_fallback="$_SKILLS_ROOT/eda-install/references/standalone/env.local.sh"
+if [[ -d "$_SKILLS_ROOT/eda-install/_support" && -f "$_fallback" ]]; then
+  for _c in "${CONSUMERS[@]}"; do
+    if [[ -f "$_SKILLS_ROOT/$_c/references/env.local.sh" ]]; then _fallback=""; break; fi
+  done
+  if [[ -n "$_fallback" ]]; then CONSUMERS=(eda-install); fi
+fi
 
 emit() { printf '%s=%s\n' "$1" "${2:-}"; }
 
@@ -50,6 +57,7 @@ valid_pdk()   { [[ -n "${1:-}" && -d "$1" ]]; }
 declare -a PIN_FILES=() PIN_ORFS=() PIN_PDK=() PIN_SKILLS=()
 for _c in "${CONSUMERS[@]}"; do
   _f="$_SKILLS_ROOT/$_c/references/env.local.sh"
+  if [[ "$_c" == eda-install ]]; then _f="$_fallback"; fi
   [[ -f "$_f" ]] || continue
   _o="$(pin_value "$_f" ORFS_ROOT)"
   _p="$(pin_value "$_f" PDK_ROOT)"

@@ -23,13 +23,14 @@ def test_upper_metal_only():
     assert ids(drc("M5.S.4", "M6.S.5"))[0] == ["asap7_upper_metal_skip"]
 
 
-def test_gate_with_upper_metal_is_the_combo():
+def test_gate_with_upper_metal_prefers_the_combo_and_keeps_the_fallback():
     got, _ = ids(drc("GATE.S.3", "M5.S.4"))
-    assert got == ["asap7_gate_pad1_um"]
+    assert got == ["asap7_gate_pad1_um", "asap7_upper_metal_skip"]
 
 
-def test_gate_um_v1_offers_combo_then_v1():
-    assert ids(drc("GATE.S.3", "M7.S.4", "V1.S.1"))[0] == ["asap7_gate_pad1_um", "asap7_v1_obs_bloat"]
+def test_gate_um_v1_offers_combo_then_independent_repairs():
+    assert ids(drc("GATE.S.3", "M7.S.4", "V1.S.1"))[0] == [
+        "asap7_gate_pad1_um", "asap7_upper_metal_skip", "asap7_v1_obs_bloat"]
 
 
 def test_chain_after_combo_offers_only_whats_left_and_never_repeats():

@@ -192,7 +192,7 @@ def prescreen_rows(rows: list[dict], spec: "filters.FilterSpec", *, limit: int, 
                     "macro_hints": "", "prescreen": "not_checked", "prescreen_reason": "",
                     "filter_fit": ""})
     for row in rows[: max(0, limit)]:
-        if row.get("backend") != "github" or not budget_left:
+        if row.get("backend") != "github":
             continue
         key = re.sub(r"[^A-Za-z0-9_.-]+", "__", f"{row['full_name']}@{row.get('pushed_at', '')}")
         cache = cache_dir / f"{key}.json"
@@ -203,6 +203,11 @@ def prescreen_rows(rows: list[dict], spec: "filters.FilterSpec", *, limit: int, 
                 counts["cached"] += 1
             except (OSError, json.JSONDecodeError):
                 tree = None
+        # A rate limit stops new requests, but a later repository may have
+        # an up-to-date listing cached by an earlier search.
+        if tree is None and not budget_left:
+            row["prescreen_reason"] = "listing budget spent"
+            continue
         if tree is None:
             try:
                 entries, truncated, left = fetch_tree(row["full_name"], row.get("branch", ""))
@@ -429,9 +434,10 @@ def canonical_item(item: dict, *, backend: str) -> dict[str, object]:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Search code-hosting backends and generate a repo_manifest_candidates shortlist for graph expansion.")
-    parser.add_argument("--keyword", action="append", default=[], help="Keyword query. May be repeated.")
+    parser.add_argument("--keyword", action="append", default=[],
+                        help="Optional keyword. Repeat for several topics, or omit for automatic HDL discovery.")
     parser.add_argument("--min-stars", type=int, default=5)
-    parser.add_argument("--language", default="Verilog")
+    parser.add_argument("--language", help="Default: Verilog for keyword searches, Verilog and SystemVerilog otherwise.")
     parser.add_argument("--backend", action="append", choices=["github", "gitlab", "gitee"], default=[])
     parser.add_argument("--gitlab-base-url", default="https://gitlab.com")
     parser.add_argument("--gitee-base-url", default="https://gitee.com")
@@ -458,14 +464,19 @@ def main() -> None:
     filters.add_cli_args(parser)
     args = parser.parse_args()
 
-    if not args.keyword:
-        raise SystemExit("at least one --keyword is required")
+    # A blank alongside an explicit topic must not broaden that search.
+    args.keyword = [k.strip() for k in args.keyword if k.strip()]
+    language = args.language.strip() if args.language is not None else None
+    if args.keyword:
+        languages = ["Verilog" if language is None else language]
+    else:
+        languages = [language] if language else ["Verilog", "SystemVerilog"]
     try:
         spec = filters.FilterSpec.from_args(args)
     except ValueError as exc:
         raise SystemExit(f"bad filter: {exc}")
     # Stage 0: qualifiers ride the search itself, so they cost nothing.
-    qualifiers = {"github": filters.github_qualifiers(spec) if spec.active else []}
+    qualifiers = {"github": filters.github_qualifiers(spec) if spec.active or not args.keyword else []}
 
     global SEARCH_CACHE_DIR
     SEARCH_CACHE_DIR = (args.tree_cache_dir or (args.out_csv.parent / ".tree_cache")) / "search"
@@ -484,12 +495,17 @@ def main() -> None:
             or filters.DEFAULT_MACRO_FAMILIES.get(args.platform, [])
     plan: list[tuple[str, str, str, int, str]] = []          # backend, keyword, query, min stars, evidence
     for backend in backends:
-        for keyword in args.keyword:
+        for keyword in args.keyword or [""]:
             if backend == "github":
-                plan += [(backend, keyword, q, 0, family) for q, family in
+                plan += [(backend, keyword or family, q, 0, family) for q, family in
                          filters.macro_search_queries(keyword, macro_families, qualifiers.get(backend) or ())]
-            plan.append((backend, keyword, make_query([keyword], args.language, qualifiers.get(backend)),
-                         args.min_stars, ""))
+            for language in languages:
+                # With no topic GitHub can search by language alone. Other
+                # backends take a literal search string. Share the same pool
+                # so deduplication and the tree listing budget apply once.
+                query = (make_query([keyword], language, qualifiers.get(backend))
+                         if keyword or backend == "github" else language)
+                plan.append((backend, keyword or language, query, args.min_stars, ""))
     seen_queries: set[tuple[str, str]] = set()
     for backend, keyword, query, min_stars, evidence in plan:
         if (backend, query) in seen_queries:
@@ -544,6 +560,15 @@ def main() -> None:
                 )
                 nudge, nudge_bits = filters.score_adjustment(
                     spec, f"{name} {desc}", item.get("topics") or ())
+                # A language search also finds HDL compilers and simulators
+                # with large test suites. Prefer design descriptions, keeping
+                # every candidate available for screening.
+                if not args.keyword and re.search(
+                    r"\b(?:core|cpu|gpu|processor|accelerator|controller|synthesizable|ip|rtl)\b",
+                    f"{name} {desc}", re.IGNORECASE,
+                ):
+                    nudge += 20
+                    nudge_bits.append("design_terms")
                 score += nudge
                 if nudge_bits:
                     rationale = "; ".join([rationale, *nudge_bits])
@@ -650,9 +675,9 @@ def main() -> None:
     with args.out_md.open("w", encoding="utf-8") as fh:
         fh.write("# Repo Manifest Candidates\n\n")
         fh.write(f"- generated_at: {now_iso()}\n")
-        fh.write(f"- keywords: {', '.join(args.keyword)}\n")
+        fh.write(f"- keywords: {', '.join(args.keyword) or 'automatic'}\n")
         fh.write(f"- min_stars: {args.min_stars}\n")
-        fh.write(f"- language: {args.language}\n")
+        fh.write(f"- language: {', '.join(languages)}\n")
         fh.write(f"- backends: {', '.join(backends)}\n")
         fh.write(f"- preferred_size: {', '.join(sorted(preferred_sizes)) or 'any'}\n")
         fh.write(f"- quality_profile: {args.quality_profile}\n")

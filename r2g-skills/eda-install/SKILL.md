@@ -77,10 +77,11 @@ to get `platform_rules` and left out `graph` produced an install without the gra
    table; `check_env.sh --platform <p>` (or `R2G_TARGET_PLATFORM`) makes the NAMED campaign
    platform's strict readiness REQUIRED and fail-closed (RMD-P0-03);
    `R2G_STRICT_PLATFORMS="nangate45"` does the same for a standing list.
-4. **Pin** (`scripts/setup/write_env_local.sh`) — writes `references/env.local.sh` into **both**
-   `signoff-loop` and `def-graph` from the resolved paths, so the flow skills find a conda / `/proj`
-   toolchain with no manual edit. It pins only what autodetect would miss (e.g. omits openroad/yosys
-   already under `$ORFS_ROOT/tools/install`) and adds `R2G_GRAPH_PYTHON`.
+4. **Pin** (`scripts/setup/write_env_local.sh`) writes `references/env.local.sh` for the installed
+   `signoff-loop`, `def-graph`, and `rtl-acquire` skills. If you installed only the standalone
+   `eda-install` package, bootstrap saves the toolchain in `eda-install/references/standalone/env.local.sh`.
+   Run bootstrap again after installing a flow skill to give it the saved settings. An explicit
+   toolchain or an existing flow skill configuration takes precedence over this fallback.
 5. **Verify** — runs `scripts/flow/check_env.sh` (ORFS + required + optional + graph stage +
    platforms) and reports the same table the README documents.
 

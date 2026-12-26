@@ -445,19 +445,20 @@ class Pipeline:
         n_ok = sts.count(PASSED)
         # A design the acquisition filters set aside did not fail. A job in which
         # nothing failed is done even when nothing matched: the filters did what
-        # they were asked to (result.no_match says so); FAILED is for jobs in
-        # which a design really failed and none passed.
+        # they were asked to (result.no_match says so). A repository that
+        # could not be inspected leaves the search incomplete.
         n_filtered = sum(1 for d in j["designs"]
                          if d["status"] == FAILED and (d.get("detail") or {}).get("filtered"))
         n_failed = sts.count(FAILED) - n_filtered
-        # A pool exhausted entirely by the source gate has no design rows.
+        # A source gate or a successful scan of an empty repository can
+        # exhaust the pool before there are any design rows to dispatch.
         # Preserve download failures and cancellations as distinct outcomes.
         excluded_only = (collection and collection["stop"] == "pool_exhausted" and not sts
-                         and collection["ineligible"] and not j["spec"]["collection"].get("fetch_errors"))
-        clean_no_match = bool(excluded_only or
-                              (not n_ok and n_filtered and not n_failed and not sts.count(CANCELLED)))
-        status = CANCELLED if self.store.cancel_requested(jid) else (
-            "done" if n_ok or clean_no_match else FAILED)
+                         and (collection["ineligible"] or collection["fetched"]))
+        cancelled = self.store.cancel_requested(jid)
+        clean_no_match = (not cancelled and not (collection and collection["fetch_errors"])
+                          and bool(excluded_only or (n_filtered and n_filtered == len(sts))))
+        status = CANCELLED if cancelled else ("done" if n_ok or clean_no_match else FAILED)
         result = {"passed": n_ok, "total": len(sts), "failed": n_failed, "filtered": n_filtered}
         if collection:
             result["collection"] = collection

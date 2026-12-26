@@ -149,6 +149,12 @@ VENV="${R2G_AGENT_VENV:-${PREFIX:-$HOME/.r2g}/venv}"
 [[ -f "$REPO/agent/r2g_agent/web/dist/index.html" ]] || die "缺少预构建的界面（agent/r2g_agent/web/dist）"
 ok "agent 已装入 $VENV"
 
+# Optional downloads for the local UI. A source tarball may lack Git history.
+if [[ -d "$REPO/.git" || -f "$REPO/.git" ]]; then
+  "$VENV/bin/python" "$REPO/tools/package_skills.py" --committed >/dev/null \
+    || echo "    独立技能包未生成。可在仓库根目录执行 python3 tools/package_skills.py 重建。" >&2
+fi
+
 # ---- 5. command ---------------------------------------------------------------
 say "5/7 安装 r2g 命令"
 mkdir -p "$HOME/.local/bin"

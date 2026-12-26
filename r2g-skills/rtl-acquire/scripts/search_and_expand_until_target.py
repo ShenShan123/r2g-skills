@@ -209,7 +209,10 @@ def write_round_summary(
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Search GitHub, clone curated repo batches, expand the dataset, score repos, and repeat until target counts are met.")
-    parser.add_argument("--keyword", action="append", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--keyword", action="append", default=[])
+    mode.add_argument("--auto-discover", action="store_true",
+                      help="Find Verilog and SystemVerilog repositories without a topic, then clone and expand.")
     parser.add_argument("--backend", action="append", choices=["github", "gitlab", "gitee"], default=[])
     parser.add_argument("--min-stars", type=int, default=5)
     parser.add_argument("--preferred-size", choices=["medium", "large"], action="append", default=[])
@@ -237,6 +240,9 @@ def main() -> None:
                         help="per round: stop synthesizing once this many designs passed the filters")
     acquire_filters.add_cli_args(parser)
     args = parser.parse_args()
+    args.keyword = [k.strip() for k in args.keyword if k.strip()]
+    if not args.keyword and not args.auto_discover:
+        parser.error("use --auto-discover to start a batch without keywords")
 
     allowed_buckets = {"recommended_now", "review"}
     if args.allow_conditional_only_rounds:
@@ -280,7 +286,7 @@ def main() -> None:
         for backend in (args.backend or ["github"]):
             discover_cmd.extend(["--backend", backend])
         for keyword in args.keyword:
-            discover_cmd.extend(["--keyword", keyword])
+            discover_cmd.append("--keyword=" + keyword)
         for preferred_size in args.preferred_size:
             discover_cmd.extend(["--preferred-size", preferred_size])
         discover_cmd.extend(["--prescreen-limit", str(args.prescreen_limit), *filter_cli])

@@ -60,17 +60,17 @@ def test_filter_rules_are_rtl_acquires_own():
 
 # ----------------------------------------------------------------- search
 
-def _fake_search(monkeypatch, rows):
+def _fake_search(monkeypatch, rows, stdout=""):
     seen = {}
 
     def run(cmd, **kw):
         seen["cmd"] = cmd
         out = Path(cmd[cmd.index("--out-csv") + 1])
         with out.open("w", newline="") as fh:
-            w = csv.DictWriter(fh, fieldnames=list(rows[0]))
+            w = csv.DictWriter(fh, fieldnames=list(rows[0] if rows else ROW))
             w.writeheader()
             w.writerows(rows)
-        return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
     monkeypatch.setattr(rtl_search.subprocess, "run", run)
     return seen
 
@@ -184,13 +184,59 @@ def test_api_search_and_fetch(monkeypatch, repo):
     assert r.status_code == 200 and {d["rel"]: d["filter"] for d in r.json()["designs"]}["uart"] == "reject"
 
 
+@pytest.mark.parametrize("body", [
+    {}, {"keyword": ""}, {"keyword": "  \t  "},
+    {"filters": {"min_cells": 2000, "testbench": "required"}, "platform": "sky130hd"},
+])
+def test_search_without_a_topic_does_not_fetch(monkeypatch, body):
+    seen = _fake_search(monkeypatch, [ROW])
+    monkeypatch.setattr(rtl_search, "fetch", lambda *a, **k: pytest.fail("download"))
+    response = _client().post("/api/rtl/search", json=body)
+    assert response.status_code == 200
+    assert response.json()["repos"][0]["repo"] == "o/r"
+    cmd = seen["cmd"]
+    assert not any(arg.startswith("--keyword") for arg in cmd)
+    assert cmd[cmd.index("--platform") + 1] == body.get("platform", "nangate45")
+    if body.get("filters"):
+        assert cmd[cmd.index("--min-cells") + 1] == "2000"
+        assert cmd[cmd.index("--testbench") + 1] == "required"
+
+
+def test_search_tool_accepts_filters_alone_and_keeps_a_topic_literal(monkeypatch):
+    seen = _fake_search(monkeypatch, [ROW])
+    schema = tools.REGISTRY["search_rtl"]["spec"]["parameters"]
+    assert "keyword" not in schema["required"]
+    assert tools.call("search_rtl", {"filters": {"max_rtl_loc": 500}})["repos"]
+    assert "--max-rtl-loc" in seen["cmd"]
+    assert not any(arg.startswith("--keyword") for arg in seen["cmd"])
+    assert tools.call("search_rtl", {"keyword": " --help "})["repos"]
+    assert "--keyword=--help" in seen["cmd"] and "--help" not in seen["cmd"]
+
+
+def test_auto_result_cap_and_partial_query_failure(monkeypatch):
+    failure = "[discover][warning] backend query failed: error_type=RateLimited"
+    seen = _fake_search(monkeypatch, [ROW, {**ROW, "full_name": "o/second"}], failure)
+    rows = rtl_search.search(count=1)
+    assert len(rows) == 1 and rows[0]["partial_search"] is True
+    cmd = seen["cmd"]
+    assert cmd[cmd.index("--prescreen-limit") + 1] == "1"
+    _fake_search(monkeypatch, [], failure)
+    with pytest.raises(RuntimeError, match="限流"):
+        rtl_search.search()
+
+
 @pytest.mark.parametrize("path,body", [
-    ("/api/rtl/search", {"keyword": ""}),
+    ("/api/rtl/search", {"keyword": None}),
+    ("/api/rtl/search", {"keyword": 5}),
+    ("/api/rtl/search", {"keyword": []}),
+    ("/api/rtl/search", {"filters": {"min_cells": 30, "max_cells": 2}}),
+    ("/api/rtl/search", {"platform": "wrong"}),
     ("/api/rtl/search", {"keyword": "uart", "filters": {"min_cells": -1}}),
     ("/api/rtl/search", {"keyword": "uart", "filters": {"bogus": 1}}),
     ("/api/rtl/search", {"keyword": "uart", "filters": "x"}),
     ("/api/rtl/search", {"keyword": "uart", "count": "many"}),
     ("/api/rtl/fetch", {"url": ""}),
+    ("/api/rtl/fetch", {"url": "https://github.com/o/r", "usable_only": "false"}),
     ("/api/rtl/fetch", {"url": "https://github.com/o/r", "platform": "tsmc5"}),
     ("/api/rtl/fetch", {"url": "https://example.com/o/r"}),
     ("/api/rtl/fetch", {"url": "https://github.com/o/r", "filters": {"macros": "many"}}),
@@ -322,3 +368,18 @@ def test_missing_requested_macro_skips_synthesis(tmp_path, monkeypatch, repo):
     assert not ran
     assert d["detail"]["filtered"]["stage"] == "prepare"
     assert d["detail"]["filtered"]["reasons"][0]["criterion"] == "macros"
+
+
+def test_fetch_usable_only_propagates_from_ui_and_tool(monkeypatch):
+    calls = []
+
+    def fetch(url, filters, platform, *, usable_only):
+        calls.append((url, filters, platform, usable_only))
+        return {"designs": []}
+
+    monkeypatch.setattr(rtl_search, "fetch", fetch)
+    args = {"url": "https://github.com/x/y", "filters": {"min_cells": 10}, "platform": "sky130hd"}
+    assert _client().post("/api/rtl/fetch", json=dict(args, usable_only=True)).json() == {"designs": []}
+    assert tools.call("fetch_rtl", args) == {"designs": []}
+    assert tools.call("fetch_rtl", dict(args, usable_only=False)) == {"designs": []}
+    assert calls == [(args["url"], args["filters"], args["platform"], mode) for mode in (True, True, False)]

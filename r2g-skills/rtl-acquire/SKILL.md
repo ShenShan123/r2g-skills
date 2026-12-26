@@ -5,6 +5,47 @@ description: Discover, screen, and acquire RTL at corpus scale (local trees, rep
 
 # rtl-acquire — the RTL corpus supplier
 
+## Search only, including a standalone installation
+
+For an RTL search or a local shortlist, start here and stop after reporting
+the candidates. Run from this skill's directory with Bash and Python 3.10+.
+Use a writable workspace outside the installation. No model key or EDA tools
+are needed for discovery.
+
+```bash
+export R2G_ACQUIRE_ROOT="${R2G_ACQUIRE_ROOT:-$HOME/.r2g/rtl-acquire}"
+mkdir -p "$R2G_ACQUIRE_ROOT"
+python3 scripts/acquire/discover_repo_manifest_candidates.py \
+  --keyword uart --backend github --min-stars 1 --per-query-limit 5 \
+  --out-csv "$R2G_ACQUIRE_ROOT/uart.csv" --out-md "$R2G_ACQUIRE_ROOT/uart.md"
+```
+
+When no topic is given, omit `--keyword uart`. GitHub discovery then searches
+both Verilog and SystemVerilog and merges the results. Pass any requested
+filters, for example `--min-rtl-loc 100 --testbench required`. Use
+`--language SystemVerilog` to restrict automatic discovery to that language.
+The separate batch expansion command needs an explicit `--auto-discover`
+to acquire and synthesize candidates without a keyword.
+
+Check `backend_failures` before reporting no matches. The result lists
+repositories, not verified designs. Fetch only approved repositories. To
+screen existing local repositories without updating their Git checkouts,
+use their common parent as the downloads root.
+
+```bash
+python3 scripts/acquire/discover_download_candidates.py \
+  --downloads-root /path/to/repositories --no-sync-upstream \
+  --min-rtl-loc 50 --testbench required \
+  --out-csv "$R2G_ACQUIRE_ROOT/designs.csv" \
+  --scan-state-json "$R2G_ACQUIRE_ROOT/scan.json"
+```
+
+Repository metadata, testbench hints and predicted size are preliminary.
+Exact cell and macro counts require synthesis with ORFS and `signoff-loop`.
+Graph export also requires `def-graph` and its graph Python environment.
+
+## Corpus expansion
+
 Execute a staged, artifact-first corpus-expansion workflow for discovered RTL:
 **acquire → expand (synth-only) → repair → validate → publish**. Prefer
 deterministic scripts and policy files; treat the workspace ledgers and

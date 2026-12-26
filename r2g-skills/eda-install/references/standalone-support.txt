@@ -1,0 +1,17 @@
+r2g-skills/signoff-loop/assets/platforms/asap7/asap7_tech_asym.lef
+r2g-skills/signoff-loop/assets/platforms/asap7/asap7sc7p5t_R_edge_pin_window.lef
+r2g-skills/signoff-loop/assets/platforms/asap7/asap7sc7p5t_R_lvs_cells.cdl
+r2g-skills/signoff-loop/assets/platforms/asap7/asap7sc7p5t_R_side_safe_pin_window.lef
+r2g-skills/signoff-loop/assets/platforms/asap7/pdn_m1m2m3.tcl
+r2g-skills/signoff-loop/assets/platforms/nangate45/drc/FreePDK45.lydrc
+r2g-skills/signoff-loop/assets/platforms/nangate45/lvs/FreePDK45.lylvs
+r2g-skills/signoff-loop/scripts/flow/_env.sh
+r2g-skills/signoff-loop/scripts/flow/antenna_lef_patch.py
+r2g-skills/signoff-loop/scripts/flow/gf180_drc.py
+r2g-skills/signoff-loop/scripts/flow/platform_capability.py
+r2g-skills/signoff-loop/scripts/flow/platforms/gf180/drc_tables.json
+tools/install_nangate45_antenna.sh
+tools/install_nangate45_drc.sh
+tools/install_nangate45_lvs.sh
+tools/patch_sky130hs_lyt.py
+tools/sky130hs_gds_canary.py

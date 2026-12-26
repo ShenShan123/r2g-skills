@@ -111,10 +111,32 @@ class JobStore:
                 yield c
 
     # -- jobs -------------------------------------------------------------
+    @contextlib.contextmanager
+    def active_source_specs(self, *, deleting=False):
+        """Include queued collection candidates and reserve URLs, even before admission.
+
+        During a source deletion keep new submissions out until the directory
+        is renamed. Neither the Git checks nor recursive cleanup run here.
+        """
+        where, args = self._job_filter("active", None)
+        with self._conn(write=deleting) as c:
+            specs = [json.loads(r[0]) for r in c.execute("SELECT spec FROM jobs" + where, args)]
+            if deleting:
+                yield specs
+                return
+        yield specs  # release the connection before looking up paths for the UI
+
     def create_job(self, title: str, spec: dict, designs: list[dict]) -> str:
         jid = time.strftime("%m%d%H%M") + "-" + uuid.uuid4().hex[:6]
         now = time.time()
+        downloads = (r2g_home() / "rtl_sources").resolve()
+        paths = {Path(s["path"]).resolve() for s in spec.get("sources", []) if s.get("path")}
+        downloads_in_use = [p for p in paths if p.is_relative_to(downloads)]
         with self._lock, self._conn(write=True) as c:
+            # A download could have disappeared between validation and this
+            # transaction. Once the job exists, active_source_specs protects it.
+            if any(not p.exists() for p in downloads_in_use):
+                raise ValueError("RTL 下载已删除，请重新下载后再提交")
             c.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?)",
                       (jid, now, now, PENDING, title, json.dumps(spec), None))
             for d in designs:

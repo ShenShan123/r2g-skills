@@ -533,10 +533,11 @@ def inject(plan: dict, project_dir, *, platform: str, sid: str | None, conn: sql
         plan["learned_withheld"] = "the checker gave no verdict (status=%s): no symptom to match" % report_status
         return plan
     added = []
+    excluded = set(exclude or ())
     for rec in retrieve(conn, sid, platform, exclude_units=exclude_units, min_units=min_units):
+        if "learned:" + rec["recipe_id"] in excluded:
+            continue  # Do not materialize assets for excluded candidates.
         st = as_strategy(rec, project_dir, write_assets=write_assets)
-        if st["id"] in set(exclude or ()):
-            continue
         why = policy_failure(st) if policy_failure else None
         if why:
             plan.setdefault("learned_rejected", []).append({"id": st["id"], "reason": why}); continue

@@ -2,9 +2,7 @@
 # Helper (not a tier): materialize platform DRC/LVS/antenna rule decks into the
 # ORFS checkout. Upstream ORFS ships no LVS rule for nangate45 and no antenna
 # model in its tech LEF, so `make lvs` silently skips and repair_antennas is inert.
-# This dispatches to the repo's idempotent, backup-aware nangate45 rule installers
-# when they are reachable (they live in the agent-r2g repo `tools/`, not in the
-# installed skill).
+# Standalone installs ship the rule installers and their inputs in _support/.
 #
 # Selection model (RMD2-P1-01, three-platform pilot 2026-07-24):
 #   * SELECTED strict platforms (R2G_STRICT_PLATFORMS env or `--platforms a,b`)
@@ -48,11 +46,23 @@ req_or_hint() {
   hint "$*"
 }
 
-# eda-install/scripts/setup → r2g-skills (../../..) → repo root (../../../..)
-_repo="$(cd -- "$HERE/../../../.." 2>/dev/null && pwd || true)"
+# The packaged tools resolve their own LEFs and rule decks relative to the
+# support root. Never mix them with an unrelated installation's tools.
+if [[ -d "$_R2G_SKILL_DIR/_support" ]]; then
+  _default_tools="$_R2G_SKILL_DIR/_support/tools"
+  _rules_root="$_R2G_SKILL_DIR/_support/r2g-skills"
+else
+  # A linked skill can still use its original checkout. A bare copy must
+  # never guess that the unrelated directory ~/.codex/tools belongs to it.
+  _default_tools=""
+  if [[ "$HERE/../.." -ef "$HERE/../../../../r2g-skills/eda-install" ]]; then
+    _default_tools="$(cd -P -- "$HERE/../../../.." && pwd)/tools"
+  fi
+  _rules_root="$(cd -P -- "$HERE/../../.." && pwd)"
+fi
 _found=0
 declare -A _NG45_DONE=()
-for _base in "${R2G_TOOLS_DIR:-}" "$_repo/tools"; do
+for _base in "${R2G_TOOLS_DIR:-}" "$_default_tools"; do
   [[ -z "$_base" || ! -d "$_base" ]] && continue
   for _rule in install_nangate45_lvs.sh install_nangate45_drc.sh install_nangate45_antenna.sh; do
     if [[ -f "$_base/$_rule" ]]; then
@@ -132,7 +142,7 @@ fi
 # verdict + collateral digests so the installation is auditable. The manifest is
 # written even when the gate fails (the failure is the evidence).
 if [[ -n "$STRICT_PLATFORMS" && "$DRY" != "1" ]]; then
-  _cap_py="$HERE/../../../signoff-loop/scripts/flow/platform_capability.py"
+  _cap_py="$_rules_root/signoff-loop/scripts/flow/platform_capability.py"
   _cap_cmd=(python3 "$_cap_py")
   # Test seam / operator override — recorded in the manifest when used.
   # shellcheck disable=SC2206

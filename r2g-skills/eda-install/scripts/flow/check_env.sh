@@ -146,7 +146,12 @@ echo "[platform strict-signoff capability]"
 # (2026-07-21 pilot P0-3: green ENV, but nangate45 had no LVS rule and a 0-area
 # antenna diode). Probe borrowed from the sibling signoff-loop skill; advisory
 # here — export R2G_STRICT_PLATFORMS="nangate45" to make readiness REQUIRED.
-_cap_probe="$_skills_root/signoff-loop/scripts/flow/platform_capability.py"
+if [[ -d "$_R2G_SKILL_DIR/_support" ]]; then
+  _rules_root="$_R2G_SKILL_DIR/_support/r2g-skills"
+else
+  _rules_root="$(cd -P -- "$_R2G_SKILL_DIR/.." && pwd)"
+fi
+_cap_probe="$_rules_root/signoff-loop/scripts/flow/platform_capability.py"
 if [[ -f "$_cap_probe" && -n "${FLOW_DIR:-}" && -d "$FLOW_DIR/platforms" ]]; then
   python3 "$_cap_probe" --flow-dir "$FLOW_DIR" --summary 2>/dev/null \
     || echo "--    (capability probe failed)"
@@ -160,6 +165,10 @@ if [[ -f "$_cap_probe" && -n "${FLOW_DIR:-}" && -d "$FLOW_DIR/platforms" ]]; the
   fi
 else
   echo "--    (probe or ORFS platforms dir unavailable — capability not probed)"
+  if [[ -n "${R2G_STRICT_PLATFORMS:-}" ]]; then
+    echo "MISS strict capability: cannot verify $R2G_STRICT_PLATFORMS"
+    STATUS=1
+  fi
 fi
 
 echo

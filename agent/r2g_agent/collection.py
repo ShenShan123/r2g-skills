@@ -188,7 +188,13 @@ def reserve_repo(spec, store):
     cfg = spec["collection"]
     url = cfg["repositories"][cfg["fetched"]]
     cfg["fetched"] += 1
-    fetched = rtl_search.fetch(url, spec.get("filters"), spec["platform"])
+    # Use the same source checks and no-match cleanup as the Find page.
+    # Its display limit must not hide distinct designs after deduplication.
+    fetched = rtl_search.fetch(url, spec.get("filters"), spec["platform"],
+                               usable_only=True, max_listed=None)
+    summary = fetched.get("summary")
+    if summary:
+        cfg["ineligible"] = cfg.get("ineligible", 0) + summary["total"] - summary["selectable"]
     candidates = []
     for d in fetched["designs"]:
         if not rtl_search.selectable(d):
@@ -219,5 +225,5 @@ def state(job):
         reason = None
     return dict(target=cfg["target"], passed=passed, attempts=len(rows), active=active, reserve=left,
                 max_attempts=cfg["max_attempts"], duplicates=cfg["duplicates"],
-                ineligible=cfg.get("ineligible", 0), fetched=cfg["fetched"],
+                ineligible=cfg.get("ineligible", 0), fetched=cfg["fetched"], fetch_errors=cfg.get("fetch_errors", 0),
                 stop=reason if not active else None)

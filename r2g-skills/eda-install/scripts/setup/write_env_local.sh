@@ -45,6 +45,12 @@ if [[ "${#TARGETS[@]}" -eq 0 ]]; then
     "$SKILLS_ROOT/def-graph/references"
     "$SKILLS_ROOT/rtl-acquire/references"
   )
+  # A standalone package can be installed before any of the flow skills.
+  # Keep its fallback outside the path sourced unconditionally by _env.sh.
+  if [[ -d "$SKILL_ROOT/_support" && ! -d "${TARGETS[0]}" && ! -d "${TARGETS[1]}" && ! -d "${TARGETS[2]}" ]]; then
+    TARGETS=("$SKILL_ROOT/references/standalone")
+    if [[ "$do_dry" != 1 ]]; then mkdir -p -- "${TARGETS[0]}" || exit 1; fi
+  fi
 fi
 
 # Self-heal (2026-07-09, failure-patterns.md #29, generalizing #26): we resolve
@@ -56,6 +62,10 @@ fi
 # at resolution order #1; its -x / contains-sky130A validation still discards
 # stale pins (fail-closed), and autodetect refills them where possible.
 for _t in "${TARGETS[@]}"; do
+  # An explicit toolchain wins over the saved standalone fallback.
+  if [[ "$_t" == "$SKILL_ROOT/references/standalone" && -n "${R2G_ENV_FILE:-}${ORFS_ROOT:-}${PDK_ROOT:-}" ]]; then
+    break
+  fi
   if [[ -f "$_t/env.local.sh" ]]; then
     set +u   # pin files are user snippets; _env.sh sources them under +u too
     # shellcheck disable=SC1090,SC1091
@@ -71,6 +81,12 @@ done
 export R2G_GRAPH_PYTHON="$graph_python"
 # shellcheck source=/dev/null
 source "$FLOW_DIR_SH/_env.sh" 1>&2
+
+# The first consumer installed after standalone setup has no previous pin
+# file. Its selected environment can still carry the graph interpreter.
+if [[ -z "$graph_python" && -f "${R2G_GRAPH_PYTHON:-}" && -x "${R2G_GRAPH_PYTHON:-}" ]]; then
+  graph_python="$R2G_GRAPH_PYTHON"
+fi
 
 # Self-heal (2026-07-09, failure-patterns.md "Dataset-Extraction" #26): a pin
 # regeneration from a shell WITHOUT R2G_GRAPH_PYTHON used to silently DROP the
@@ -126,6 +142,14 @@ _orfs_install_prefix="${ORFS_ROOT:-}/tools/install/"
 emit_export() {
   local var="$1" val="$2" skip_prefix="${3:-}"
   [[ -z "$val" ]] && return 0
+  # The shared detector may leave a recalled value in place when it finds
+  # no replacement. Check only the executable fields it resolves. Paths to
+  # operator-provided Calibre resources may be mounted on another machine.
+  case "$var" in
+    OPENROAD_EXE|YOSYS_EXE|STA_EXE|IVERILOG_EXE|VVP_EXE|VERILATOR_EXE|KLAYOUT_CMD|MAGIC_EXE|NETGEN_EXE)
+      if [[ "$val" != */* ]]; then val="$(type -P -- "$val")" || return 0; fi
+      [[ -f "$val" && -x "$val" ]] || return 0 ;;
+  esac
   if [[ -n "$skip_prefix" && "$val" == "$skip_prefix"* ]]; then
     return 0   # under ORFS tools/install → _env.sh already finds it, don't pin
   fi

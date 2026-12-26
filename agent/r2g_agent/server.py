@@ -5,6 +5,7 @@ machine through an SSH tunnel rather than exposing it.
 """
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 import os
 import re
@@ -20,11 +21,11 @@ from fastapi.staticfiles import StaticFiles
 from starlette.concurrency import run_in_threadpool
 
 from . import __version__, agent_loop, batch, config, frontend, housekeeping, knowledge, tools, platforms
-from . import rtl_search
+from . import rtl_downloads, rtl_search
 from . import project as rtl_project
 from .jobs import JobStore
 from .llm import make_adapter
-from .paths import PKG_DIR, r2g_home
+from .paths import PKG_DIR, r2g_home, repo_root
 from .pipeline import STAGE_LABEL, STAGES, Pipeline
 from .deletion import DeletionManager
 
@@ -74,6 +75,54 @@ def _sse(obj: dict) -> str:
 
 
 # --- meta & config ----------------------------------------------------------
+SKILL_PACKAGES = ("rtl-acquire", "eda-install", "signoff-loop", "def-graph")
+
+
+def _skill_package(name: str) -> tuple[Path, str]:
+    # Serve only prebuilt archives. Never zip a user's live skill installation.
+    if name not in SKILL_PACKAGES:
+        raise HTTPException(404, "Unknown skill")
+    root = repo_root().resolve()
+    package = root / "dist" / "skills" / f"r2g-{name}.zip"
+    checksum = package.with_suffix(".zip.sha256")
+    try:
+        for path in (package, checksum):
+            if not path.is_file() or path.resolve() != path:
+                raise HTTPException(404, "Skill package unavailable")
+        digest = checksum.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError, RuntimeError):
+        raise HTTPException(404, "Skill package unavailable")
+    if not re.fullmatch(r"[0-9a-f]{64}  " + re.escape(package.name), digest):
+        raise HTTPException(409, "Invalid package checksum")
+    return package, digest[:64]
+
+
+@app.get("/api/skills")
+def skill_packages():
+    available = []
+    for name in SKILL_PACKAGES:
+        try:
+            path, digest = _skill_package(name)
+            available.append({"name": name, "bytes": path.stat().st_size, "sha256": digest})
+        except (HTTPException, OSError):
+            continue
+    return available
+
+
+@app.get("/api/skills/{name}/download")
+def download_skill(name: str):
+    path, digest = _skill_package(name)
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise HTTPException(404, "Skill package unavailable")
+    if sha256(data).hexdigest() != digest:
+        raise HTTPException(409, "Skill package changed. Rebuild the archive.")
+    return Response(data, media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{path.name}"',
+                             "Cache-Control": "no-cache", "ETag": f'"{digest}"'})
+
+
 @app.get("/api/health")
 def health():
     return {"version": __version__, "stages": [{"id": s, "label": STAGE_LABEL[s]} for s in STAGES],
@@ -346,15 +395,15 @@ async def rtl_find(req: Request):
     their file listing (nothing is downloaded) and the ones that cannot hold a matching
     design come back with skip=true and the reason."""
     body = await _body(req)
-    keyword = body.get("keyword")
-    if not isinstance(keyword, str) or not keyword.strip():
-        raise HTTPException(400, "请填写搜索关键词")
+    keyword = body.get("keyword", "")
+    if not isinstance(keyword, str):
+        raise HTTPException(400, "keyword must be a string")
     count = body.get("count", 12)
     if isinstance(count, bool) or not isinstance(count, int):
         raise HTTPException(400, "count must be an integer")
     filters = _filters_of(body)
     platform = body.get("platform") or "nangate45"
-    if platform not in platforms.PLATFORMS:
+    if not isinstance(platform, str) or platform not in platforms.PLATFORMS:
         raise HTTPException(400, "unknown platform: %s" % platform)
     try:
         repos = await run_in_threadpool(rtl_search.search, keyword.strip()[:120],
@@ -375,15 +424,38 @@ async def rtl_fetch(req: Request):
     if not isinstance(url, str) or not url.strip():
         raise HTTPException(400, "请给出仓库地址")
     platform = body.get("platform") or "nangate45"
-    if platform not in platforms.PLATFORMS:
+    if not isinstance(platform, str) or platform not in platforms.PLATFORMS:
         raise HTTPException(400, "unknown platform: %s" % platform)
     filters = _filters_of(body)
+    usable_only = body.get("usable_only", False)
+    if not isinstance(usable_only, bool):
+        raise HTTPException(400, "usable_only must be a boolean")
     try:
+        if usable_only:
+            return await run_in_threadpool(rtl_search.fetch, url.strip(), filters, platform, usable_only=True)
         return await run_in_threadpool(rtl_search.fetch, url.strip(), filters, platform)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:                                      # noqa: BLE001
         raise HTTPException(502, str(e)[:600])
+
+
+@app.get("/api/rtl/downloads")
+def list_rtl_downloads():
+    return {"downloads": rtl_downloads.downloads(tools.RT.store)}
+
+
+@app.delete("/api/rtl/downloads/{download_id}")
+def delete_rtl_download(download_id: str):
+    try:
+        rtl_downloads.delete(tools.RT.store, download_id)
+    except FileNotFoundError:
+        raise HTTPException(404, "下载不存在或已变更，请刷新列表")
+    except rtl_downloads.DownloadConflict as exc:
+        raise HTTPException(409, str(exc))
+    except OSError:
+        raise HTTPException(500, "删除下载失败，请检查目录权限")
+    return {"deleted": True}
 
 
 @app.post("/api/batch/scan")

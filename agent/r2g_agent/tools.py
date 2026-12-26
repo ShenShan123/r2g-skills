@@ -10,6 +10,7 @@ LVS are clean and the dataset verifier is green.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -403,18 +404,23 @@ def wait_for_job(job_id: str, timeout_s: int = 120) -> dict:
 
 @tool("Triage failed designs in batches. auto uses confirmed final check records first, then read-only "
       "sub-agents for ambiguous failures. records uses no model. deep investigates specific designs via logs. "
-      "Record verdicts identify failed checks only. Treat ungrounded conclusions as unconfirmed.",
+      "For one local overview of all failures set max_model_calls=0 and omit designs, max_designs and cursor. "
+      "Record verdicts identify failed checks only. Treat ungrounded conclusions as unconfirmed. "
+      "unresolved lists checked designs still needing review. unchecked_count counts those yet to inspect.",
       _obj({"job_id": {"type": "string"},
             "designs": {"type": "array", "items": {"type": "string"},
                         "description": "failed designs to explain; default: every failed design of the job"},
+            "cursor": {"type": "string", "description": "Pass next_cursor with the same designs, mode and "
+                       "max_model_calls for the next page. Each page has its own budget."},
             "mode": {"type": "string", "enum": ["auto", "records", "deep"]},
             "max_model_calls": {"type": "integer", "minimum": 0, "maximum": 200,
-                                "description": "Shared cap across this batch, including retries. Zero for local evidence only."},
+                                "description": "Shared cap across this page, including retries. Zero for local evidence only."},
             "workers": {"type": "integer", "minimum": 1, "maximum": 4,
                         "description": "Concurrent diagnosis calls, default 2."},
-            "max_designs": {"type": "integer", "description": "default 12, max 40"}}, ["job_id"]))
-def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int = 12, mode: str = "auto",
-                      max_model_calls: int | None = None, workers: int = 2) -> dict:
+            "max_designs": {"type": "integer", "description": "Request a detail page (max 40). Default 12 "
+                            "except for a zero-budget overview in auto or records mode."}}, ["job_id"]))
+def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int | None = None, mode: str = "auto",
+                      max_model_calls: int | None = None, workers: int = 2, cursor: str | None = None) -> dict:
     from . import subagents
     if max_model_calls is not None and (type(max_model_calls) is not int or not 0 <= max_model_calls <= 200):
         return {"error": "max_model_calls must be an integer between 0 and 200"}
@@ -428,35 +434,65 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
     failed = {d["name"]: d for d in j["designs"]
               if d["status"] == "failed" and not (d.get("detail") or {}).get("filtered")}
     want = list(dict.fromkeys(d for d in (failed if designs is None else designs) if d in failed))
-    try:
-        cap = max(1, min(int(max_designs), 40))
-    except (TypeError, ValueError):
-        cap = 12
+    # A single local pass uses one failure list, even if a live job changes
+    # between chat turns. Explicit detail pages and model calls remain capped.
+    local_scan = (mode in ("auto", "records") and max_model_calls == 0
+                  and designs is None and max_designs is None and cursor is None)
+    cap = len(want) if local_scan else 12
+    if max_designs is not None:
+        try:
+            cap = max(1, min(int(max_designs), 40))
+        except (TypeError, ValueError):
+            pass
     found, pending = {}, []
     stop = CURRENT_STOP.get()
     observations = subagents.Observations(sys.modules[__name__])
     cache = DIAG_CACHE.get() if mode == "auto" else None
+    # Cache validation reads both the record's events and its log. Only do
+    # that work for designs whose verdict could actually be reused.
+    cached_designs = {d for jid, d, _ in (cache or {}) if jid == job_id}
     # For an explicit shortlist, keep the requested design order. For large batches,
     # avoid spending the whole review window on the first recurring failure.
-    order = subagents.diverse_order(want, failed) if designs is None and len(want) > cap else want
-    for d in order[:cap]:
+    paged = cursor is not None or len(want) > cap
+    order = subagents.diverse_order(want, failed) if designs is None and paged else want
+
+    def continuation(index):
+        # A live job can gain or lose failures between pages. Reject a shifted
+        # window, a stale design version or an accidental increase in model budget.
+        rows = [(d, failed[d].get("updated")) for d in order]
+        key = json.dumps([job_id, designs is None, mode, max_model_calls, rows, index])
+        return f"{index}-{hashlib.sha256(key.encode()).hexdigest()[:20]}"
+
+    start = 0
+    if cursor is not None:
+        token = re.fullmatch(r"([1-9][0-9]{0,9})-[0-9a-f]{20}", cursor) if isinstance(cursor, str) else None
+        start = int(token[1]) if token else 0
+        if not 0 < start < len(order) or cursor != continuation(start):
+            return {"error": "Invalid or stale diagnosis cursor. Check job status and refresh the failure list."}
+    end = start
+    for d in order[start:start + cap]:
         if stop and stop():
             break
+        end += 1
         row = failed[d]
         v = subagents.from_record(row) if mode != "deep" else None
         if not v and mode == "auto" and row.get("stage") in ("flow", "synth", "graph", "repair"):
             log = observations.call("read_log", dict(job_id=job_id, design=d, stage=row["stage"], lines=80))
             v = subagents.from_log(row, log.get("log_tail"))
-        if not v and cache:
+        if not v and d in cached_designs:
             cached = cache.get(observations.cache_key(job_id, d))
             if cached:
                 v = dict(cached, source="turn_cache", model_calls=0)
+        if local_scan:
+            # No model retries in this pass. Do not keep every log in memory.
+            observations.reads.clear()
         if v:
             found[d] = v
         else:
             pending.append(d)
     adapter = CURRENT_ADAPTER.get()
-    pending = subagents.diverse_order(pending, failed)
+    if not local_scan:
+        pending = subagents.diverse_order(pending, failed)
     limit = subagents.MAX_STEPS * len(pending)
     if mode == "records":
         limit = 0
@@ -486,8 +522,15 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
         for u in v.pop("usage", []):
             if sink is not None:
                 sink({**u, "subagent": "diagnose_failures", "design": v["design"]})
+    # Keep the legacy list in request order. Only unresolved names have
+    # actually been considered on this page and may need a model follow-up.
+    remaining = set(order[start:]) - completed
     return {"job_id": job_id, "failed": len(failed), "diagnosed": len(verdicts),
-            "not_diagnosed": [d for d in want if d not in completed],
+            **({"local_scan": True} if local_scan else {}),
+            "not_diagnosed": [d for d in want if d in remaining],
+            "unresolved": [d for d in order[start:end] if d not in completed],
+            "unchecked_count": len(order) - end,
+            "next_cursor": continuation(end) if end == start + cap and end < len(order) else None,
             "incomplete": {v["design"]: v["error"] for v in attempts if v.get("error")},
             "unconfirmed": [v["design"] for v in verdicts if not v.get("grounded")],
             "subagent_model_calls": spent,
@@ -628,19 +671,20 @@ def knowledge_lookup(query: str) -> dict:
             "total": len(hits)}
 
 
-@tool("Search public GitHub repositories for RTL by keyword (e.g. 'uart', 'risc-v core', 'fft'). "
+@tool("Search public GitHub repositories for RTL. Omit keyword to discover Verilog and SystemVerilog "
+      "repositories using only the requested filters, or supply a topic such as 'uart' or 'fft'. "
       "Returns candidate repositories ranked by rtl-acquire's quality score. With `filters`, the "
       "search is targeted: repositories are screened on their file listing WITHOUT downloading "
       "them, and one that cannot hold a matching design comes back with skip=true and "
-      "screen_reason -- do not fetch those. Use only when the user asks you to find designs; then "
+      "screen_reason -- do not fetch those. Report partial_search if a query failed and treat "
+      "not_checked as unverified. Use only when the user asks you to find designs; then "
       "fetch_rtl one of the others with the same filters.",
       _obj({"keyword": {"type": "string"}, "count": {"type": "integer", "description": "1-30, default 10"},
             "filters": _FILTERS_SCHEMA,
             "platform": {"type": "string", "description": "platform the designs are for (default nangate45); "
                          "with filters.macros='required' the search looks for repositories that name "
-                         "this platform's hard-macro family and returns them first (macro_evidence)"}},
-           ["keyword"]))
-def search_rtl(keyword: str, count: int = 10, filters: dict | None = None, platform: str = "nangate45") -> dict:
+                         "this platform's hard-macro family and returns them first (macro_evidence)"}}))
+def search_rtl(keyword: str = "", count: int = 10, filters: dict | None = None, platform: str = "nangate45") -> dict:
     from . import rtl_search
     try:
         spec = rtl_search.filter_spec(filters)
@@ -653,23 +697,27 @@ def search_rtl(keyword: str, count: int = 10, filters: dict | None = None, platf
 
 
 @tool("Shallow-clone one repository found by search_rtl (or given by the user) and list the designs in "
-      "it: one per directory, with top-module candidates and any modules it uses but does not define. "
+      "it. By default keep only selectable designs, and discard a new checkout with no match. "
+      "For diagnostics set usable_only=false to keep the checkout and inspect rejected rows. "
       "Each design carries rtl_loc, has_testbench, platform_macros, predicted_cells (a rough guess "
       "from RTL lines, often off by several times; predicted_cells_likely is the range half of "
       "measured designs fall in) and, when "
       "`filters` is given, `filter` (pass/reject/unknown) with the reason per filter; cells and "
       "hard-macro counts are exact only after synthesis, so pass the same `filters` to start_job "
       "and non-matching designs stop before place-and-route. "
-      "Only a self_contained design can be submitted as is: start_job with its `path` and a `top`. "
+      "Submit only selectable designs: start_job with the returned `path` and `top`. "
       "Always tell the user the repository's licence.",
       _obj({"url": {"type": "string", "description": "https://github.com/<owner>/<repo>"},
+            "usable_only": {"type": "boolean", "description": "Keep only source-checked matches (default true)"},
             "filters": _FILTERS_SCHEMA,
             "platform": {"type": "string", "description": "platform whose hard macros to look for (default nangate45)"}},
            ["url"]))
-def fetch_rtl(url: str, filters: dict | None = None, platform: str = "nangate45") -> dict:
+def fetch_rtl(url: str, filters: dict | None = None, platform: str = "nangate45", usable_only: bool = True) -> dict:
     from . import rtl_search
     try:
-        return rtl_search.fetch(url, filters=filters, platform=platform)
+        if not isinstance(usable_only, bool):
+            raise ValueError("usable_only must be a boolean")
+        return rtl_search.fetch(url, filters=filters, platform=platform, usable_only=usable_only)
     except Exception as e:                                      # noqa: BLE001
         return {"error": str(e)}
 

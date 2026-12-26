@@ -150,13 +150,29 @@ def _explicit_family(name: str, families: dict) -> str | None:
     return None
 
 
-def parse_config(text: str) -> dict:
-    """Parse `export VAR = value` / `VAR := value` lines (last assignment wins)."""
+def _config_assignments(text: str) -> dict:
+    """Last assignment per key, respecting override precedence for delta reporting."""
     cfg = {}
     for line in text.splitlines():
-        m = re.match(r"\s*(?:override\s+)?(?:export\s+)?([A-Z0-9_]+)\s*[:?]?=\s*(.*?)\s*$", line)
+        m = re.match(r"\s*(?:(override)\s+)?(?:(export)\s+)?([A-Z0-9_]+)\s*([:?]?=)\s*(.*?)\s*$", line)
         if m:
-            cfg[m.group(1)] = m.group(2).strip()
+            override, export, key, op, value = m.groups()
+            if key in cfg and (op == "?=" or (cfg[key][0] and not override)):
+                continue
+            cfg[key] = (override, export, op, value.strip())
+    return cfg
+
+
+class _ParsedConfig(dict):
+    """Keep make flags off the key/value map used for edits, hashing and reporting."""
+    overrides: frozenset
+
+
+def parse_config(text: str) -> dict:
+    """Parse assignments, keeping the last override if any for each key."""
+    assignments = _config_assignments(text)
+    cfg = _ParsedConfig((k, a[-1]) for k, a in assignments.items())
+    cfg.overrides = frozenset(k for k, a in assignments.items() if a[0])
     return cfg
 
 
@@ -166,9 +182,15 @@ def _all_antenna(categories: dict) -> bool:
 
 
 def _applied(cfg: dict, edits: dict) -> bool:
-    if not edits:
+    if not edits or any(str(cfg.get(k)) != str(v) for k, v in edits.items()):
         return False
-    return all(str(cfg.get(k)) == str(v) for k, v in edits.items())
+    # Plain dictionaries describe resolved settings. In a design makefile
+    # every plain key can be superseded by the later platform assignment.
+    if isinstance(cfg, _ParsedConfig) and cfg.get("PLATFORM"):
+        plain = edits.keys() - cfg.overrides
+        if plain:
+            return plain.isdisjoint(_clobbered_keys(cfg["PLATFORM"]))
+    return True
 
 
 
@@ -634,7 +656,6 @@ def _asap7_drc_strategies(cats: dict, cfg: dict, exclude: set) -> list:
         pad = int(float(cfg.get("CELL_PAD_IN_SITES_DETAIL_PLACEMENT") or 0))
     except ValueError:
         pad = 0
-    um_on = cfg.get("TECH_LEF") == ASAP7_UM_TECH_LEF
     out = []
     # GATE padding and gap_close are alternative treatments. An inherited hook
     # must not silently be combined with new padding, even on a later attempt.
@@ -648,7 +669,9 @@ def _asap7_drc_strategies(cats: dict, cfg: dict, exclude: set) -> list:
                     "config_edits": {"CELL_PAD_IN_SITES_DETAIL_PLACEMENT": "1", "TECH_LEF": ASAP7_UM_TECH_LEF},
                     "override_keys": ["TECH_LEF"],
                     "rerun_from": _ASAP7_LEF_RERUN, "recheck": "drc", "auto_apply": True, "platform": "asap7"})
-    if "UM" in fam and not um_on and not any(x["id"] == "asap7_gate_pad1_um" for x in out):
+    # Keep the independent action available through policy/lifecycle filtering and
+    # strict A/B selection. _applied below checks the effective TECH_LEF.
+    if "UM" in fam:
         out.append({"id": "asap7_upper_metal_skip",
                     "rationale": ("M5-M7 min-PRL / tip-to-tip rules the router LEF cannot express: router spacing on "
                                   "M5-M7 raised by 1 nm so adjacent tracks are never both used (recorded: 131/145 "
@@ -1600,7 +1623,7 @@ def platform_dont_use_cells(platform: str) -> list:
     return platform_config_values(text).get("DONT_USE_CELLS", "").split()
 
 
-def platform_assigned_keys(platform: str) -> set:
+def platform_assigned_keys(platform: str) -> set | None:
     """Variables the PLATFORM config assigns with a plain `=` / `:=`.
 
     These are the keys a design-config `export` CANNOT set, because
@@ -1617,20 +1640,52 @@ def platform_assigned_keys(platform: str) -> set:
     DONT_USE_CELLS with a plain `=`, so a DONT_USE edit without `override` does
     nothing at all on either.
 
-    Returns an empty set when the platform config cannot be located -- callers
-    then emit a plain `export`, which is the pre-existing behaviour.
+    None means the file is unavailable. An empty set means a readable file
+    contains no such assignments.
     """
     if not platform:
-        return set()
+        return None
     flow_dir = _find_flow_dir()
     if not flow_dir:
-        return set()
+        return None
     cfg = Path(flow_dir) / "platforms" / platform / "config.mk"
     try:
         return assigned_keys_from_text(cfg.read_text(encoding="utf-8",
                                                      errors="ignore"))
     except OSError:
-        return set()
+        return None
+
+
+def _clobbered_keys(platform: str) -> set:
+    assigned = platform_assigned_keys(platform)
+    if assigned is not None:
+        return assigned
+    # With an unknown platform file, preserve known recipe requirements
+    # only. Forcing DONT_USE_CELLS on an append-only platform drops its bans.
+    return {
+        "asap7": {"TECH_LEF", "DONT_USE_CELLS"},
+        "gf180": {"DONT_USE_CELLS"},
+        "nangate45": {"DONT_USE_CELLS", "TECH_LEF"},
+    }.get(platform.lower(), set())
+
+
+def _drop_shadowed_edits(plan: dict, cfg: _ParsedConfig, assigned: set) -> None:
+    """Never credit a bundle for its unblocked subset. Only declared keys may
+    override another assignment. A matching design override needs no change."""
+    eligible = []
+    for strategy in plan.get("strategies", []):
+        edits = strategy.get("config_edits") or {}
+        allowed = set(strategy.get("override_keys") or ()) | set(strategy.get("override_appended_keys") or ())
+        ordinary = edits.keys() - allowed
+        blocked = (ordinary - cfg.overrides) & assigned
+        blocked.update(k for k in ordinary & cfg.overrides if cfg[k] != str(edits[k]))
+        if blocked:
+            plan.setdefault("shadowed_edits", {})[strategy["id"]] = sorted(blocked)
+        else:
+            eligible.append(strategy)
+    plan["strategies"] = eligible
+    if "learned_offered" in plan:
+        plan["learned_offered"] = [s["id"] for s in eligible if s.get("learned_recipe")]
 
 
 def apply_edits(config_text: str, edits: dict, override_keys=()) -> str:
@@ -2794,6 +2849,10 @@ def main(argv=None) -> int:
     # Offering a strategy that provably cannot run is the same waste the
     # antenna-model precheck exists to prevent, one layer up.
     _drop_unmaterializable(plan, proj, cfg)
+    # Do not infer conflicts from a missing platform file. A blocked built-in
+    # must leave the independent or learned fallback available.
+    assigned = platform_assigned_keys(cfg.get("PLATFORM") or "") or set()
+    _drop_shadowed_edits(plan, cfg, assigned)
 
     _annotate_live_gates(plan, proj, check=args.check, sid=_sid,
                          design_class=design_class, platform=plat)
@@ -2806,6 +2865,8 @@ def main(argv=None) -> int:
     # a learned recipe is matched to a symptom read from a FINISHED report; a timed-out / skipped checker has none
     _inject_learned_recipes(plan, proj, platform=plat, sid=_sid, exclude=exclude,
                             report_status=({"drc": drc, "lvs": lvs}.get(args.check) or {}).get("status"))
+    if plan.get("learned_offered"):
+        _drop_shadowed_edits(plan, cfg, assigned)
 
     if args.rank_first:
         head = [s for s in plan["strategies"] if s["id"] == args.rank_first]
@@ -2819,6 +2880,11 @@ def main(argv=None) -> int:
               f"not '{args.apply}'", file=sys.stderr)
         return 7
     if args.apply:
+        blocked = plan.get("shadowed_edits", {}).get(args.apply)
+        if blocked:
+            print(json.dumps({"status": "precondition_failed", "applied": None,
+                              "strategy": args.apply, "unmet": [f"config_edit_shadowed:{k}" for k in blocked]}))
+            return 4
         strat = next((s for s in plan["strategies"] if s["id"] == args.apply), None)
         if strat is None:
             # Strategy may be filtered out because it was already applied (idempotent
@@ -2922,15 +2988,22 @@ def main(argv=None) -> int:
                                      for k, v in strat["config_edits"].items()}
             strat["materialized"] = info
 
+        config_delta = {}
         if strat["config_edits"]:
+            prior = _config_assignments(cfg_text)
             # Only keys the PLATFORM config also assigns get `override` -- a blanket
             # override would also defeat make's command-line variables, and
             # run_orfs.sh passes DESIGN_CONFIG/FLOW_VARIANT that way.
             _declared = set(strat.get("override_keys") or ())
-            _needs_override = _declared & platform_assigned_keys(cfg.get("PLATFORM") or "")
+            _needs_override = _declared & _clobbered_keys(cfg.get("PLATFORM") or "")
             # A key the platform only APPENDS to (`+=`, e.g. asap7's per-VT ADDITIONAL_LEFS) is
             # not clobbered, but a recipe that must REPLACE the appended value declares it here.
             _needs_override |= set(strat.get("override_appended_keys") or ())
+            # Replacing a handwritten override also needs override, even
+            # if this process cannot locate the platform config.
+            _needs_override |= _declared & cfg.overrides
+            _needs_override |= {k for k, v in strat["config_edits"].items()
+                                if k in cfg.overrides and cfg[k] == str(v)}
             if _declared - _needs_override:
                 print(f"NOTE: {sorted(_declared - _needs_override)} written as a plain "
                       f"export -- platform {cfg.get('PLATFORM')} does not clobber them",
@@ -2987,10 +3060,14 @@ def main(argv=None) -> int:
         unmet = []
         if strat["config_edits"]:
             cfg_after = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else ""
+            landed = _config_assignments(cfg_after)
             for k, v in strat["config_edits"].items():
-                if not re.search(rf"(?m)^\s*(?:override\s+)?export\s+"
-                                 rf"{re.escape(str(k))}\s*=\s*"
-                                 rf"{re.escape(str(v))}\s*$", cfg_after):
+                # Verify every declared key, but credit only changed assignments.
+                if landed.get(k) != prior.get(k):
+                    config_delta[k] = v
+                line = (rf"(?m)^\s*(?:override\s+)?export\s+{re.escape(str(k))}\s*=\s*"
+                        rf"{re.escape(str(v))}\s*$")
+                if k not in landed or landed[k][-1] != str(v) or not re.search(line, cfg_after):
                     unmet.append(f"config_edit_not_landed:{k}")
         if sdc_new_p is not None:
             sdc_after = sdc_path.read_text(encoding="utf-8") if sdc_path.exists() else ""
@@ -3010,7 +3087,7 @@ def main(argv=None) -> int:
                               "config_edits": {}}))
             return 0
         out = {"status": "applied", "applied": strat["id"],
-               "config_edits": strat["config_edits"]}
+               "config_edits": config_delta}
         if sdc_edits:
             out["sdc_edits"] = sdc_edits
         print(json.dumps(out))

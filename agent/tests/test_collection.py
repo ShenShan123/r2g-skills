@@ -107,7 +107,8 @@ def test_late_or_duplicate_watchers_do_not_admit(pipe, tmp_path):
 def test_download_only_the_next_authorized_repo_on_shortage(pipe, tmp_path, monkeypatch):
     urls = ["https://github.com/org/" + k for k in "abc"]
     fetched = []
-    def fetch(url, filters, platform):
+    def fetch(url, filters, platform, *, usable_only, max_listed):
+        assert usable_only and max_listed is None
         fetched.append(url)
         if url == urls[0]:
             raise RuntimeError("unavailable")
@@ -125,6 +126,68 @@ def test_download_only_the_next_authorized_repo_on_shortage(pipe, tmp_path, monk
     pipe.store.set_design(jid, "b_top", status=PASSED)
     pipe._replenish(jid)
     assert pipe.finalize_if_done(jid) and fetched == urls[:2]
+
+
+@pytest.mark.parametrize("kind,excluded", [("empty", 0), ("shell", 0), ("testbench", 1)])
+def test_reserve_without_eligible_design_is_not_an_attempt_or_a_failure(pipe, monkeypatch, r2g_home, kind, excluded):
+    def clone(url, root):
+        root.mkdir(parents=True)
+        if kind == "shell":
+            source(root, "empty", "module top(input a, output y); endmodule\n")
+        elif kind == "testbench":
+            source(root, "bare", "module top(input a, output y); assign y = a; endmodule\n")
+
+    monkeypatch.setattr(rtl_search, "_clone", clone)
+    jid = pipe.submit([], output="signoff", filters={"testbench": "required"} if kind == "testbench" else {},
+                      collection=dict(target=1, max_attempts=1, repositories=["https://github.com/org/empty"]))
+    pipe._replenish(jid)
+    assert pipe.finalize_if_done(jid)
+    job = pipe.store.job(jid)
+    assert not job["designs"] and job["status"] == "done" and job["result"]["no_match"]
+    state = job["result"]["collection"]
+    assert state["fetched"] == 1 and state["attempts"] == 0 and state["ineligible"] == excluded
+    assert not list((r2g_home / "rtl_sources").iterdir())
+
+
+def test_reserve_searches_past_the_display_limit_before_deduplication(pipe, monkeypatch):
+    def clone(url, root):
+        root.mkdir(parents=True)
+        for i in range(rtl_search.MAX_LISTED):
+            source(root, "copy%02d" % i, "module top(input a, output y); assign y = a; endmodule\n")
+        source(root, "last", "module other(input a, output y);\n assign y = ~a;\nendmodule\n")
+
+    monkeypatch.setattr(rtl_search, "_clone", clone)
+    jid = pipe.submit([], output="signoff",
+                      collection=dict(target=2, max_attempts=2, repositories=["https://github.com/org/many"]))
+    pipe._replenish(jid)
+    job = pipe.store.job(jid)
+    assert [d["name"] for d in job["designs"]] == ["many_top", "many_other"]
+    assert job["spec"]["collection"]["duplicates"] == rtl_search.MAX_LISTED - 1
+    assert all(Path(d["detail"]["source"]).is_dir() for d in job["designs"])
+
+
+@pytest.mark.parametrize("second", ["broken", "usable"])
+def test_empty_reserve_does_not_mask_a_later_match_or_download_failure(pipe, monkeypatch, second):
+    def clone(url, root):
+        if url.endswith("/broken"):
+            raise RuntimeError("unavailable")
+        root.mkdir(parents=True)
+        if url.endswith("/usable"):
+            source(root, "rtl", "module top(input a, output y); assign y = a; endmodule\n")
+
+    monkeypatch.setattr(rtl_search, "_clone", clone)
+    urls = ["https://github.com/org/" + r for r in ("empty", second)]
+    jid = pipe.submit([], output="signoff", collection=dict(target=1, max_attempts=1, repositories=urls))
+    pipe._replenish(jid)
+    assert not pipe.finalize_if_done(jid)
+    pipe._replenish(jid)
+    if second == "usable":
+        pipe.store.set_design(jid, "usable_top", status=PASSED)
+    assert pipe.finalize_if_done(jid)
+    job = pipe.store.job(jid)
+    assert not job["result"].get("no_match")
+    assert job["status"] == ("done" if second == "usable" else FAILED)
+    assert job["result"]["collection"]["fetched"] == 2
 
 
 def test_deadline_prevents_new_subprocess(pipe, tmp_path, monkeypatch):
@@ -309,7 +372,8 @@ def test_a_candidate_the_testbench_gate_must_reject_is_never_admitted(pipe, tmp_
     # it cannot pass the prepare gate, so it would only burn an attempt -- and while it sat in
     # the reserve the next authorized repository was not fetched
     fetched = []
-    def fetch(url, filters, platform):
+    def fetch(url, filters, platform, *, usable_only, max_listed):
+        assert usable_only and max_listed is None
         fetched.append(url)
         checkout = tmp_path / "repo"
         (checkout / ".git").mkdir(parents=True)
@@ -364,7 +428,7 @@ def test_graceful_recovery_retains_deadline_but_excludes_downtime_from_history(p
 
 
 def test_ineligible_pool_does_not_hide_a_failed_reserve_download(pipe, tmp_path, monkeypatch):
-    def fail(*args):
+    def fail(*args, **kwargs):
         raise OSError("fixture")
     monkeypatch.setattr(rtl_search, "fetch", fail)
     jid = pipe.submit([source(tmp_path, "bare")], output="signoff",
@@ -375,3 +439,20 @@ def test_ineligible_pool_does_not_hide_a_failed_reserve_download(pipe, tmp_path,
     job = pipe.store.job(jid)
     assert job["status"] == FAILED and not job["result"].get("no_match")
     assert job["spec"]["collection"]["fetch_errors"] == 1
+
+
+def test_filtered_attempt_does_not_hide_a_failed_reserve_download(pipe, tmp_path, monkeypatch):
+    def fail(*args, **kwargs):
+        raise OSError("fixture")
+
+    monkeypatch.setattr(rtl_search, "fetch", fail)
+    jid = pipe.submit([source(tmp_path, "small")], output="signoff", filters={"min_cells": 5000},
+                      collection=dict(target=1, max_attempts=2, repositories=["https://github.com/org/missing"]))
+    pipe._replenish(jid)
+    pipe.store.set_design(jid, "small", status=FAILED, detail={"filtered": {"stage": "size"}})
+    pipe._replenish(jid)
+    assert pipe.finalize_if_done(jid)
+    job = pipe.store.job(jid)
+    assert job["status"] == FAILED and not job["result"].get("no_match")
+    assert job["result"]["collection"]["fetch_errors"] == 1
+    assert job["result"]["filtered"] == 1 and job["result"]["failed"] == 0

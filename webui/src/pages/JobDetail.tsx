@@ -98,6 +98,9 @@ export default function JobDetail() {
   const filtered = ds.filter((d) => viewStatus(d) === "filtered").length;
   const ineligible = job.result?.collection?.ineligible ?? collection?.ineligible ?? 0;
   const excluded = filtered + ineligible;
+  const fetchErrors = job.result?.collection?.fetch_errors ?? collection?.fetch_errors ?? 0;
+  const noMatch = !fetchErrors && (job.result?.no_match || (job.status === "done" && !passed && !failed && filtered > 0));
+  const fetchFailed = fetchErrors > 0 && !passed && !failed;
   const cancelled = ds.filter((d) => d.status === "cancelled").length;
   const running = ds.filter((d) => d.status === "running").length;
   const pending = ds.filter((d) => d.status === "pending").length;
@@ -138,7 +141,8 @@ export default function JobDetail() {
         <div className="card mt-4 flex flex-wrap items-center gap-3 p-4 text-sm">
           <strong className="text-accent">{t("有效交付 {n}/{total}", { n: passed, total: collection.target })}</strong>
           <span>{t("已尝试 {n}/{total}", { n: ds.length, total: collection.max_attempts })}</span>
-          <span className="text-muted">{t("已去重 {n} 个，已读取 {m} 个候补仓库", { n: collection.duplicates, m: collection.fetched })}</span>
+          <span className="text-muted">{t("已去重 {n} 个，已读取 {m} 个候补仓库", { n: collection.duplicates, m: Math.max(0, collection.fetched - fetchErrors) })}</span>
+          {fetchErrors > 0 && <span className="text-warn">{t("{n} 个候补仓库读取失败", { n: fetchErrors })}</span>}
           {ineligible > 0 && <span className="text-muted">
             {t("派发前已排除 {n} 个，不占尝试次数", { n: ineligible })}</span>}
           {job.result?.collection?.stop && <span className="chip bg-panel2">
@@ -156,9 +160,21 @@ export default function JobDetail() {
               {now && running > 0 && !stopping && <div className="mt-1 truncate text-sm text-muted">{now.design ?? ""} {tb(now.message)}</div>}
             </>) : (
             <>
-              <div className="font-semibold">{job.status === "cancelled" ? t("任务已停止：{n} 个设计已取消", { n: cancelled }) : passed ? t("完成：{n}/{total} 个设计通过", { n: passed, total: ds.length }) : (job.result?.no_match || (failed === 0 && filtered)) ? t("没有设计符合筛选条件（{n} 个已筛除）", { n: excluded }) : t("没有设计通过（{n}/{total} 失败）", { n: failed, total: ds.length })}</div>
+              <div className="font-semibold">
+                {job.status === "cancelled" ? t("任务已停止：{n} 个设计已取消", { n: cancelled })
+                  : passed ? t("完成：{n}/{total} 个设计通过", { n: passed, total: ds.length })
+                  : fetchFailed ? t("候补仓库读取失败，未能完成筛选")
+                  : noMatch ? (excluded ? t("没有设计符合筛选条件（{n} 个已筛除）", { n: excluded })
+                    : t("候补仓库中没有可用设计"))
+                  : t("没有设计通过（{n}/{total} 失败）", { n: failed, total: ds.length })}
+              </div>
               <div className="mt-1 text-sm text-muted">
-                {job.status === "cancelled" ? t("已完成的结果和报告保留。") : passed ? (signoffOnly ? t("通过的设计都已签核（DRC、LVS 干净）。") : t("通过的设计都已签核（DRC、LVS 干净）并通过数据集校验，已打包。")) : (job.result?.no_match || (failed === 0 && filtered)) ? t("它们在综合前或布局布线前就停止了，没有占用后续算力。可以放宽条件后重新提交。") : t("点开失败的设计查看原因，或让 agent 帮你分析。")}
+                {job.status === "cancelled" ? t("已完成的结果和报告保留。")
+                  : passed ? (signoffOnly ? t("通过的设计都已签核（DRC、LVS 干净）。") : t("通过的设计都已签核（DRC、LVS 干净）并通过数据集校验，已打包。"))
+                  : fetchFailed ? t("请检查仓库地址和网络连接，或改选其他仓库。")
+                  : noMatch ? (excluded ? t("它们在综合前或布局布线前就停止了，没有占用后续算力。可以放宽条件后重新提交。")
+                    : t("请尝试其他仓库或放宽筛选条件。"))
+                  : t("点开失败的设计查看原因，或让 agent 帮你分析。")}
                 {passed > 0 && failed > 0 && !signoffOnly && t(" {n} 个失败的设计不在数据集里。", { n: failed })}{t(" 用时 {m} 分钟。", { m: minutes })}
               </div>
             </>)}

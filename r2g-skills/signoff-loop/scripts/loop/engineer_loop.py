@@ -438,7 +438,7 @@ def _symptom_check(conn, symptom_id: str | None, strategy: str | None = None) ->
     route), a timing recipe -> 'timing' (fix_signoff --check timing reflow). Then fall
     back to the symptom table: a route/place backend abort (check=orfs_stage) -> that
     stage; everything else (DRC/LVS/antenna/density) -> 'both' (the DRC/LVS signoff
-    fixer, where R2G_FIX_EXCLUDE/RANK_FIRST already diverge the arms)."""
+    fixer, where A measures the baseline and B can apply only the candidate)."""
     if strategy in _PLACE_STRATEGIES:
         return "place"
     if strategy in _TIMING_STRATEGIES:
@@ -2050,8 +2050,8 @@ def process_one(led: Ledger, entry: dict, conn, *,
             return "escalated"
     led.set_state(design, "signoff")
     status = _signoff_status(entry)
-    # A signoff A/B arm MUST always reach _run_fix so arm A's R2G_FIX_EXCLUDE and
-    # arm B's R2G_FIX_RANK_FIRST actually diverge the two arms — never short-circuit
+    # A signoff A/B arm MUST always reach _run_fix for measurement-only A and
+    # candidate-only B. Never short-circuit
     # it to clean on an inherited (or genuinely-empty) verdict (2026-06-23 audit,
     # bug #1, defense-in-depth alongside the reports/-exclude copytree fix above).
     if entry.get("kind") != "ab_arm" and _all_signoff_clean(status):
@@ -2277,9 +2277,9 @@ def _reset_arm_config_baseline(dst: Path, *, source: Path | None = None,
     Without this, BOTH arms inherit that post-repair config, so arm A is not a clean
     control and arm B's forced recipe may already be applied (_applied() no-ops) → the
     trial ties inconclusive and the causal reading of the verdict is lost. Stripping the
-    block restores the human-authored baseline; each arm then re-derives its OWN edits
-    (arm A free-choice, arm B rank-first) during its own fix run (reports/ is excluded so
-    the fixer always re-runs). Returns the arm config's sha256 (12 hex) AFTER reset for
+    block restores the human-authored baseline. Arm A measures it with zero fix
+    iterations. Arm B may apply only the assigned recipe. Each arm regenerates
+    its reports during the run. Returns the arm config's sha256 (12 hex) AFTER reset for
     the trial ledger, or None when there is no config.mk. Uses the CANONICAL block markers
     from diagnose_signoff_fix (scripts/reports on sys.path at module load) so the strip and
     the apply can never drift. NOTE: place/synth backend-abort relief writes BARE exports
@@ -2315,7 +2315,7 @@ def _reset_arm_config_baseline(dst: Path, *, source: Path | None = None,
     return _config_sha(dst)
 
 
-_ARM_KNOB_RE = re.compile(r"(?:export\s+)?([A-Za-z_]\w*)\s*[:+?]?=\s*(.*)$")
+_ARM_KNOB_RE = re.compile(r"(?:(override)\s+)?(?:export\s+)?([A-Za-z_]\w*)\s*([:+?]?=)\s*(.*)$")
 
 
 def _arm_knob_digest(project_path: str | os.PathLike) -> tuple[str, int] | None:
@@ -2349,6 +2349,7 @@ def _arm_knob_digest(project_path: str | os.PathLike) -> tuple[str, int] | None:
     if not cfg.is_file():
         return None
     knobs: dict[str, str] = {}
+    overrides = set()
     for ln in cfg.read_text(encoding="utf-8", errors="ignore").splitlines():
         t = ln.strip()
         if not t or t.startswith("#"):
@@ -2356,10 +2357,19 @@ def _arm_knob_digest(project_path: str | os.PathLike) -> tuple[str, int] | None:
         m = _ARM_KNOB_RE.match(t)
         if not m:
             continue
-        knobs[m.group(1)] = m.group(2).strip()
+        override, key, op, value = m.groups()
+        if op == "?=" and key in knobs:
+            continue
+        # A same-value override can be the intervention (ASAP7 TECH_LEF).
+        # Subsequent plain assignments cannot supersede it in GNU make.
+        if override:
+            overrides.add(key)
+        elif key in overrides:
+            continue
+        knobs[key] = value.strip()
     _root = str(Path(project_path)).rstrip("/")
     canon = "\n".join(
-        f"{k}={knobs[k].replace(_root, '<ARM>') if _root else knobs[k]}"
+        f"{'override ' if k in overrides else ''}{k}={knobs[k].replace(_root, '<ARM>') if _root else knobs[k]}"
         for k in sorted(knobs))
     return hashlib.sha256(canon.encode("utf-8")).hexdigest()[:12], len(knobs)
 
@@ -2970,8 +2980,8 @@ def plan_arms_for_candidates(led: Ledger, conn, *, n_ab_designs: int = 2,
                         # lvs.json, fix_log.jsonl are clean. If copied in, process_one
                         # reads the stale-clean verdict (_signoff_status) and
                         # short-circuits to _mark_clean BEFORE _run_fix ever runs — so
-                        # arm A's R2G_FIX_EXCLUDE and arm B's R2G_FIX_RANK_FIRST never
-                        # take effect, both arms do byte-identical work, and NO
+                        # arm A never measures the baseline, arm B never tries
+                        # its assigned treatment, and NO
                         # nangate45 signoff recipe could ever earn a real win. A fresh
                         # arm must start with no inherited verdict and recompute its own
                         # signoff (the route arm reseeds reports/route.json itself).
