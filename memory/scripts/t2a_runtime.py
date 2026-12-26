@@ -450,8 +450,8 @@ def public_task_contract(manifest):
         manifest = resolve_area_reference(manifest)
     extra={}
     if manifest.get('engineer_executor'):
-        from engineer_executor import RULES
-        extra['tool_contract']=RULES
+        from engineer_executor import tool_rules
+        extra['tool_contract']=tool_rules(manifest)
         if manifest.get('initial_mapping')=='table2-stock-area-v1':
             extra['tool_contract']+=' Unedited mapping uses the stock area script without an internal delay target. Driver value 5 is not a 5 ps target.'
     return {**extra,'task':manifest.get('task'),

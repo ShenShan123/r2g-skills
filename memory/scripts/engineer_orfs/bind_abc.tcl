@@ -5,7 +5,7 @@ proc target_script {template period} {
   set source_text [read $file]
   close $file
   set path [file join $::env(OBJECTS_DIR) [file tail $template]]
-  if {$period eq "5" && [file tail $template] eq "abc_area.script"} {
+  if {$::env(PLATFORM) eq "sky130hd" && $period eq "5" && [file tail $template] eq "abc_area.script"} {
     # Original custom script receives no internal mapping delay arguments.
     file copy -force $template $path
     puts "R2G_STOCK_AREA [lindex [exec sha256sum $path] 0]"

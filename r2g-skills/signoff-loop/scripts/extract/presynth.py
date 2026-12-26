@@ -32,6 +32,8 @@ import re
 import sys
 from pathlib import Path
 
+import timing_units
+
 FEATURE_KEYS = ("instance_count", "primary_io", "est_logic_depth",
                 "target_utilization", "clock_period_ns", "routing_layers")
 
@@ -92,6 +94,9 @@ def _primary_io(project: Path) -> int | None:
 
 
 def _clock_period(project: Path, cfg: dict) -> float | None:
+    context = timing_units.unit_context(project)
+    if context is not None:
+        return timing_units.clock_ns(project, context)
     if cfg.get("CLOCK_PERIOD"):
         try:
             return float(cfg["CLOCK_PERIOD"])

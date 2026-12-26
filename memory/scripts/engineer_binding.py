@@ -51,3 +51,69 @@ def bind_memory(H, project, env, history, evidence, *, portfolio_policy=None):
                R2G_TEHM_V2_POLICY=str(history/'tehm-v2-policy.json'))
     effective.REGISTRY = history/'effective-defaults.json'
     return adapter(make_memory(H, project, 'TM0', history, env), evidence)
+
+
+class PublicEngineer:
+    """One current-layout advisory. No store, donor, native action or delegation."""
+    from t2_tehm_local_capacity import VERSION as logic_only_policy
+
+    def __init__(self, H, project, env):
+        from engineer_executor import ASAP7_VERSION, asap7_contract, period
+        self.host = H
+        self.project = Path(project)
+        self.path = self.project/'manifest.json'
+        self.manifest = json.loads(self.path.read_bytes())
+        if (not asap7_contract(self.manifest) or Path(env['R2G_TASK_MANIFEST']) != self.path
+                or env.get('R2G_ENGINEER_EXECUTOR') != ASAP7_VERSION
+                or env.get('R2G_RUN_BOUND_SIGNOFF') != '1' or env.get('R2G_INCREMENTAL_SIGNOFF') != '1'
+                or env.get('R2G_ENGINEER_SKILL_REFERENCE') == '1'
+                or env.get('R2G_MEMORY_BACKEND','none') != 'none'
+                or any(env.get(k) for k in ('TEHM_DB','TEHM_ARTIFACTS_ROOT','R2G_TEHM_V2_POLICY',
+                                            'R2G_TEHM_PRIORITY_FILE','R2G_RECIPE_FILE'))):
+            raise IntegrityStop('Unbound public engineering adapter or foreign memory')
+        period(self.manifest)
+        self.flow = Path(env['ORFS_ROOT'])/'flow'
+
+    def bind_repair_context(self, context, verdict):
+        self.context, self.verdict = context, verdict
+
+    def agent_context(self, observation, gateway):
+        from engineer_options import physical_reference, asap7_timing_reference
+        from t2_attempt_feedback import read_bound_failure
+        from t2a_runtime import event
+        if self.manifest != json.loads(self.path.read_bytes()):
+            raise IntegrityStop('Engineering task changed')
+        observation.pop('public_engineering_reference', None)
+        self.note = None
+        v = self.verdict
+        proof = v.get('partial_execution') or (v.get('native_failure_receipt') or {}).get('proof')
+        if proof and not v.get('final_layout') and not v.get('technical_signoff'):
+            state, _ = read_bound_failure(self.project, proof)
+            if state == observation.get('current_physical_failure'):
+                self.note = physical_reference(state,self.manifest,observation.get('last_execution_transition'))
+        elif v.get('final_layout') and not v.get('technical_signoff'):
+            self.note = asap7_timing_reference(self.project,self.manifest,v,self.context,self.flow)
+        if self.note:
+            observation['public_engineering_reference'] = {k:v for k,v in self.note.items() if k!='source_ids'}
+        event(self.host,self.project,'public_engineering_reference',dict(
+            selected=(self.note or {}).get('id'),source_ids=(self.note or {}).get('source_ids',[]),
+            automatic_execution=False,write_back=False))
+        return ''
+
+    def consume(self, messages, prefix):
+        from t2_tehm_agent_memory import digest, verify_request
+        from t2a_runtime import event
+        data = json.loads(messages[-1]['content'].removeprefix('Current evidence:\n'))
+        shown = data.get('public_engineering_reference')
+        if shown != ({k:v for k,v in self.note.items() if k!='source_ids'} if self.note else None):
+            raise IntegrityStop('Public engineering reference changed during rendering')
+        receipt = verify_request(self.project,dict(request_prefix=Path(prefix).name,
+            messages_sha256=digest(messages), selected_skill=(self.note or {}).get('id'),
+            automatic_execution=False,write_back=False))
+        if not receipt['serialized_request_present']:
+            raise IntegrityStop('Missing public engineering request')
+        event(self.host,self.project,'public_engineering_consumption',receipt)
+
+
+def bind_public_engineer(H, project, env):
+    return PublicEngineer(H, project, env)

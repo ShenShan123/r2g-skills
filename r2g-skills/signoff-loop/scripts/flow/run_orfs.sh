@@ -15,8 +15,7 @@ set -euo pipefail
 # the shared ORFS checkout under /opt.
 
 PROJECT_DIR="${1:-}"
-PLATFORM="${2:-sky130hd}"   # asap7 is unsupported in this version (#57); sky130hd is
-                            # the reference platform: STRICT-READY and clean-able
+PLATFORM="${2:-sky130hd}"   # Product support is checked by platform_capability below.
 # Derive FLOW_VARIANT from project directory basename to isolate ORFS work dirs
 # per project config (e.g., swerv_cfg1 vs swerv_cfg2 get separate directories).
 # This prevents directory collisions when multiple configs share the same DESIGN_NAME.
@@ -206,6 +205,18 @@ fi
 if [[ ! -f "$SDC_FILE" ]]; then
   echo "ERROR: constraint.sdc not found at $SDC_FILE" >&2
   exit 1
+fi
+
+# An opt-in executor must grade its own platform on every successful stage.
+if [[ -n "${R2G_ENGINEER_EXECUTOR:-}" ]]; then
+  case "$PLATFORM:$R2G_ENGINEER_EXECUTOR" in
+    sky130hd:sky130hd-abc-cts-v1|asap7:asap7-rvt-nldm-v1) ;;
+    *) echo "ERROR: mismatched engineer executor $R2G_ENGINEER_EXECUTOR for $PLATFORM" >&2; exit 76 ;;
+  esac
+  if [[ -z "${R2G_TASK_MANIFEST:-}" || ! -f "${R2G_TEHM_ROOT:-}/scripts/engineer_executor.py" ]]; then
+    echo "ERROR: engineer executor requires a task manifest and audit script" >&2
+    exit 76
+  fi
 fi
 
 # Create a project-local design-config directory.  The ORFS checkout, platform
@@ -584,9 +595,10 @@ fi
 # it, and matches it against a parent run's recorded stage digest; a missing,
 # unhashable, or unattributable artifact STOPS the resume (exit 4). The decision
 # + per-stage {artifact, sha256, parent_run, verified} land in resume_meta.json.
-# Guard only the opt-in, frozen engineer flow. The workspace lock is still held.
+# The synth equivalence cache fingerprints the SKY130HD library only. ASAP7
+# always continues through all requested physical stages, including on a hit.
 _synth_guard_enabled=false
-if [[ "${R2G_ENGINEER_EXECUTOR:-}" == sky130hd-abc-cts-v1 && "${R2G_INCREMENTAL_SIGNOFF:-}" == 1 &&
+if [[ "$PLATFORM" == sky130hd && "${R2G_ENGINEER_EXECUTOR:-}" == sky130hd-abc-cts-v1 && "${R2G_INCREMENTAL_SIGNOFF:-}" == 1 &&
       -n "${R2G_TASK_MANIFEST:-}" && "$ORFS_STAGES_LIST" == "synth floorplan place cts route finish" ]]; then
   [[ "${R2G_SKIP_WORKSPACE_LOCK:-0}" != 1 ]] && _synth_guard_enabled=true
 fi
@@ -699,7 +711,7 @@ run_stage() {
   fi
   set -e -o pipefail
 
-  if [[ "${R2G_ENGINEER_EXECUTOR:-}" == sky130hd-abc-cts-v1 && "$STAGE_STATUS" == 0 ]]; then
+  if [[ -n "${R2G_ENGINEER_EXECUTOR:-}" && "$STAGE_STATUS" == 0 ]]; then
     local _suffix="$PLATFORM/$DESIGN_NICKNAME/$FLOW_VARIANT"
     python3 "$R2G_TEHM_ROOT/scripts/engineer_executor.py" "$BACKEND_DIR" "$stage" \
       "$WORK_HOME/logs/$_suffix" "$WORK_HOME/objects/$_suffix" || STAGE_STATUS=76

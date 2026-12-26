@@ -64,16 +64,18 @@ def cts_legalization_metrics(log):
 
 def route_fraction(log, effective, manifest):
     """Use the bound tool receipt, never the generic make default as capacity."""
-    if (manifest.get('routing_policy')!='explicit-hook-v1' or manifest.get('platform')!='sky130hd'):
+    from engineer_executor import route_receipt, asap7_contract
+    from engineer_orfs.prepare_overlay import STOCK_CAPACITY_BY_PLATFORM
+    platform=manifest.get('platform')
+    if (manifest.get('routing_policy')!='explicit-hook-v1' or
+            (platform!='sky130hd' and not asap7_contract(manifest))):
         return None
-    from engineer_executor import route_receipt
-    from engineer_orfs.prepare_overlay import STOCK_CAPACITY_REDUCTION
     try:
         value=effective['ROUTING_LAYER_ADJUSTMENT']
         if value.get('origin') not in ('file','command line'):
             return None
-        observed=route_receipt(log,value)
-        fraction=float(STOCK_CAPACITY_REDUCTION if observed is None else observed)
+        observed=route_receipt(log,value,platform=platform)
+        fraction=float(STOCK_CAPACITY_BY_PLATFORM[platform] if observed is None else observed)
         return fraction if 0 <= fraction < 1 else None
     except (AttributeError,KeyError,TypeError,ValueError):
         return None
@@ -115,6 +117,10 @@ def read_bound_failure(project,proof):
         if out['error']=='DPL-0036' or out['error'] in ROUTE_CONGESTION_CODES:
             eff=cfg.get('effective') or {}
             out['utilization_pct']=(eff.get('CORE_UTILIZATION') or {}).get('value','UNKNOWN')
+            if json.loads(manifest).get('platform')=='asap7' and not (eff.get('PLACE_DENSITY_LB_ADDON') or {}).get('value'):
+                density=eff.get('PLACE_DENSITY') or {}
+                if density.get('origin') in ('file','command line'):
+                    out['place_density']=density.get('value')
             out.update(placement_routing_metrics(log,out['error']))
             if any((eff.get(k) or {}).get('value') for k in ('DIE_AREA','CORE_AREA','FLOORPLAN_DEF','FOOTPRINT')):
                 out['fixed_floorplan']=True

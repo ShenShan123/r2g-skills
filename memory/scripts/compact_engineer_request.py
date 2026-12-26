@@ -112,8 +112,10 @@ def messages(platform, observation, transcript, context, *, bound_routing=False)
             prior = public.get('last_execution_transition') or {}
             if prior.get('rolled_back') is True and prior.get('current_state_after_recovery')==state:
                 public['last_execution_transition']=dict(prior,current_state_after_recovery='see current_physical_failure')
+            from engineer_orfs.prepare_overlay import STOCK_CAPACITY_BY_PLATFORM
+            stock = STOCK_CAPACITY_BY_PLATFORM[platform]
             system += (' Density floor depends on geometry. PLACE_DENSITY_LB_ADDON overrides PLACE_DENSITY.'
-                       ' ROUTING_LAYER_ADJUSTMENT reduces global capacity (fraction, stock 0.2, restart floorplan).')
+                       f' ROUTING_LAYER_ADJUSTMENT reduces global capacity (fraction, stock {stock}, restart floorplan).')
 
     if _redundant_areas(public):
         public['task_quality_feedback'] = {key: value for key, value in

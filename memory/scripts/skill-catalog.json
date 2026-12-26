@@ -1,8 +1,9 @@
 {
   "schema": "tehm-engineer-skill-catalog-v1",
-  "catalog_revision": 4,
+  "catalog_revision": 5,
   "general_skill_platforms": [
     "sky130hd",
+    "asap7",
     "nangate45",
     "gf180"
   ],
@@ -64,6 +65,10 @@
     "openroad-layer-hotspots": {
       "kind": "community_report",
       "url": "https://github.com/The-OpenROAD-Project/OpenROAD/discussions/4672"
+    },
+    "orfs-asap7-fastroute": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/platforms/asap7/fastroute.tcl"
     },
     "orfs-sky130hd-fastroute": {
       "kind": "upstream_implementation",

@@ -81,6 +81,9 @@ def select(project, manifest, signoff, verdict, *, allow_other_known_failures=Fa
         return None
     if (verdict.get('envelope') or {}).get('status')!='PASS':
         return None
+    # ASAP7 uses the isolated public adapter and never the SKY donor registry.
+    if manifest.get('platform') == 'asap7':
+        return None
     fails=signoff['failed_checks']
     t=signoff['timing_ns']
     if 'A6_setup' in fails and measured(t.get('setup_wns')) and t['setup_wns']<0:

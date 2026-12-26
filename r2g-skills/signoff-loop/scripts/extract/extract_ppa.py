@@ -11,6 +11,7 @@ import sys
 # Atomic report writes: a kill -9/OOM mid-write must never leave a torn
 # reports/*.json for ingest to misread (2026-07-04 robustness audit M1).
 import report_io
+import timing_units
 
 
 def parse_area_report(text: str) -> dict:
@@ -123,6 +124,8 @@ def _read_stage_json(path: Path, ws_key: str, tns_key: str) -> dict:
     try:
         d = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
     except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(d, dict):
         return {}
     out = {}
     if ws_key in d:
@@ -403,12 +406,16 @@ def main():
         ppa.update({'orfs_status': 'fail', 'orfs_last_stage': None,
                     'orfs_fail_stage': 'synth'})
 
+    context = timing_units.unit_context(project_root, ppa)
     for key, parser in [
         ('area_report', parse_area_report),
         ('timing_report', parse_timing_report),
         ('power_report', parse_power_report),
         ('drc_report', parse_drc_report),
     ]:
+        # Only raw ORFS metrics JSON has a known time unit on ASAP7.
+        if key == 'timing_report' and context is not None:
+            continue
         rpt_path = reports.get(key)
         if rpt_path and Path(rpt_path).exists():
             text = Path(rpt_path).read_text(encoding='utf-8', errors='ignore')
@@ -421,7 +428,7 @@ def main():
         text = Path(flow_log).read_text(encoding='utf-8', errors='ignore')
         if not ppa['summary']['area']:
             ppa['summary']['area'] = parse_area_report(text)
-        if not ppa['summary']['timing']:
+        if context is None and not ppa['summary']['timing']:
             ppa['summary']['timing'] = parse_timing_report(text)
         if not ppa['summary']['power']:
             ppa['summary']['power'] = parse_power_report(text)
@@ -430,7 +437,8 @@ def main():
     if reports.get('run_dir'):
         report_json = Path(reports['run_dir']) / 'logs' / '6_report.json'
         if report_json.exists():
-            rj = json.loads(report_json.read_text(encoding='utf-8', errors='ignore'))
+            rj = (timing_units.read_object(report_json) if context is not None
+                  else json.loads(report_json.read_text(encoding='utf-8', errors='ignore')))
             geo = {}
             key_map = {
                 'die_area_um2': 'finish__design__die__area',
@@ -457,22 +465,7 @@ def main():
             # Extract timing from 6_report.json — these values are authoritative
             # and OVERWRITE the flow.log-parsed values which can be wrong
             # (e.g. regex matches ORFS command '-repair_tns 100' instead of actual TNS).
-            timing_map = {
-                'setup_wns': 'finish__timing__setup__ws',
-                'setup_tns': 'finish__timing__setup__tns',
-                'hold_wns': 'finish__timing__hold__ws',
-                'hold_tns': 'finish__timing__hold__tns',
-                'clock_skew_setup': 'finish__clock__skew__setup',
-                'clock_skew_hold': 'finish__clock__skew__hold',
-                'setup_violation_count': 'finish__timing__drv__setup_violation_count',
-                'hold_violation_count': 'finish__timing__drv__hold_violation_count',
-                'max_cap_violations': 'finish__timing__drv__max_cap',
-                'max_slew_violations': 'finish__timing__drv__max_slew',
-            }
-            report_timing = {}
-            for out_key, json_key in timing_map.items():
-                if json_key in rj:
-                    report_timing[out_key] = rj[json_key]
+            report_timing = timing_units.finish_timing(rj)
             if report_timing:
                 ppa['summary']['timing'] = report_timing
 
@@ -499,10 +492,14 @@ def main():
             ppa['summary']['timing_staged'] = staged
         if stage_arg in ('floorplan', 'place'):
             sm = parse_stage_metrics(reports['run_dir'], stage_arg)
-            if sm:
+            if sm or context is not None:
                 # For a place-only Fmax probe there is no finish/6_report; surface
                 # the requested stage's slack in the standard summary.timing shape.
                 ppa['summary']['timing'] = sm
+
+    if context is not None:
+        stage = stage_arg if stage_arg in ('floorplan', 'place') else 'finish'
+        timing_units.normalize_ppa(ppa, context, stage)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     report_io.write_json_atomic(out_path, ppa)

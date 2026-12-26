@@ -20,7 +20,8 @@ def digest(path):return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 def stock_mapping(manifest, config):
     # Reproduce the unedited Table 2 synthesis even on a full rollback.
     # Any explicit mapping change enters the engineering delay-binding contract.
-    if manifest.get('initial_mapping') != 'table2-stock-area-v1':
+    if (manifest.get('platform', 'sky130hd') != 'sky130hd'
+            or manifest.get('initial_mapping') != 'table2-stock-area-v1'):
         return False
     keys = ('ABC_AREA', 'ABC_CLOCK_PERIOD_IN_PS', 'ADDER_MAP_FILE', 'R2G_FA_MODE',
             'R2G_USE_BOOTH', 'SWAP_ARITH_OPERATORS', 'OPENROAD_HIERARCHICAL', 'SYNTH_HIERARCHICAL')
@@ -82,11 +83,76 @@ def verify(manifest, project, executed, values, environment):
     return errors
 
 
+def check_overlay(manifest, project, flow, values, env):
+    """Verify Make selected the reviewed hook. The stage log proves Tcl consumed it."""
+    from engineer_orfs.prepare_overlay import parameterized_route
+    platform = manifest.get('platform')
+    config = E.effective_config((project/'constraints/config.mk').read_text())
+    if (platform not in ('sky130hd', 'asap7') or
+            env.get('R2G_ROUTE_POLICY') != 'explicit-hook-v1' or
+            manifest.get('routing_policy') != 'explicit-hook-v1' or
+            values.get('PLATFORM', {}).get('value') != platform):
+        return [{'kind': 'routing_policy_mismatch'}]
+    errors = []
+    directory = flow/'platforms'/platform
+    stock = directory/'fastroute.tcl'
+    hook = flow/'scripts/r2g_fastroute.tcl'
+    try:
+        if hook.is_symlink() or hook.read_text() != parameterized_route(stock.read_text(), platform):
+            raise ValueError('Wrong generated routing hook')
+    except (ValueError, OSError):
+        errors.append({'kind': 'routing_script_mismatch'})
+    explicit = 'ROUTING_LAYER_ADJUSTMENT' in config
+    expected = hook if explicit else stock
+    if (values.get('FASTROUTE_TCL') != {'origin': 'override' if explicit else 'file', 'value': str(expected)}
+            or values.get('ROUTING_LAYER_ADJUSTMENT', {}).get('origin') != ('command line' if explicit else 'file')):
+        errors.append({'kind': 'unbound_routing_adjustment'})
+    if explicit:
+        try:
+            if not 0 <= float(config['ROUTING_LAYER_ADJUSTMENT']) < 1:
+                raise ValueError
+        except ValueError:
+            errors.append({'kind': 'invalid_routing_adjustment'})
+    if platform == 'asap7':
+        from engineer_executor import ASAP7_VERSION
+        if (manifest.get('engineer_executor') != ASAP7_VERSION or env.get('R2G_ENGINEER_EXECUTOR') != ASAP7_VERSION):
+            errors.append({'kind': 'unbound_asap7_executor'})
+        profile = {'ASAP7_USE_VT': 'RVT', 'VT_LIST': 'RVT', 'LIB_MODEL': 'NLDM', 'CORNER': 'BC',
+                   'PLATFORM_DIR': str(directory), 'LIB_DIR': str(directory/'lib/NLDM'),
+                   'ADDER_MAP_FILE': str(directory/'yoSys/cells_adders_R.v')}
+        for key, required in profile.items():
+            row = values.get(key, {})
+            if row.get('origin') != 'file' or row.get('value', '').strip() != required:
+                errors.append({'kind': 'asap7_profile_mismatch', 'knob': key})
+        libs = values.get('LIB_FILES', {}).get('value', '').split()
+        groups = {'AO','INVBUF','OA','SIMPLE','SEQ'}
+        found = set()
+        for path in map(Path, libs):
+            match = re.fullmatch(r'asap7sc7p5t_([A-Z]+)_RVT_FF_nldm_[0-9]+[.]lib(?:[.]gz)?', path.name)
+            if match and path.parent == directory/'lib/NLDM' and path.is_file():
+                found.add(match[1])
+        if len(libs) != len(groups) or found != groups or values['LIB_FILES']['origin'] != 'file':
+            errors.append({'kind': 'asap7_library_mismatch'})
+        if values.get('ABC_AREA', {}).get('value') not in ('0', '1'):
+            errors.append({'kind': 'invalid_asap7_mapping'})
+        if values.get('R2G_PIN_AVOID', {}).get('value') or values.get('CORNERS', {}).get('value'):
+            errors.append({'kind': 'asap7_unsupported_override'})
+    return errors
+
+
 def capture(project, backend, flow, design_config, variant):
     manifest=json.loads(Path(os.environ['R2G_TASK_MANIFEST']).read_text())
     keys=set(E.effective_config((project/'constraints/config.mk').read_text()))
     keys.update(manifest.get('allowlist',{}));keys.update(manifest.get('immutable',{}).get('knobs',[]))
     keys.update(('CORE_UTILIZATION','PLACE_DENSITY','PLACE_DENSITY_LB_ADDON','DIE_AREA','CORE_AREA'))
+    bound_route = (manifest.get('routing_policy') == 'explicit-hook-v1' or
+                   os.getenv('R2G_ROUTE_POLICY') == 'explicit-hook-v1' or
+                   (manifest.get('platform') == 'asap7' and manifest.get('engineer_executor')))
+    if bound_route:
+        keys.update(('FASTROUTE_TCL','ROUTING_LAYER_ADJUSTMENT','PLATFORM'))
+    if bound_route and manifest.get('platform') == 'asap7':
+        keys.update(('ASAP7_USE_VT','VT_LIST','LIB_MODEL','CORNER','CORNERS','PLATFORM_DIR',
+                     'LIB_DIR','LIB_FILES','ADDER_MAP_FILE','R2G_PIN_AVOID','ABC_AREA'))
     if any(not re.fullmatch('[A-Z_][A-Z_0-9]*',k) for k in keys):raise ValueError('Invalid config key')
     start,cpu=time.time(),resource.getrusage(resource.RUSAGE_CHILDREN)
     cmd=['make','--no-print-directory','-f',str(flow/'Makefile'),'-f',str(Path(__file__).with_suffix('.mk')),
@@ -100,6 +166,10 @@ def capture(project, backend, flow, design_config, variant):
             values[key]={'origin':origin,'value':value}
     errors=verify(manifest,project,design_config,values,os.environ) if result.returncode==0 else [
           {'kind':'make_resolution_failed','rc':result.returncode}]
+    if os.getenv('R2G_ENGINEER_EXECUTOR') and os.getenv('R2G_ENGINEER_EXECUTOR') != manifest.get('engineer_executor'):
+        errors.append({'kind': 'executor_manifest_mismatch'})
+    if bound_route and result.returncode == 0:
+        errors += check_overlay(manifest, project, flow, values, os.environ)
     after=resource.getrusage(resource.RUSAGE_CHILDREN)
     receipt={'status':'FAIL' if errors else 'PASS','run_dir':str(backend),'errors':errors,'effective':values,
          'project_config_sha256':digest(project/'constraints/config.mk'),'executed_config_sha256':digest(design_config),

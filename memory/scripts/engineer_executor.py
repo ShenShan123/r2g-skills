@@ -1,12 +1,14 @@
-"""Contract and tool receipts for the isolated SKY130HD, 5 ns DEV executor."""
+"""Contract and tool receipts for isolated SKY130HD and ASAP7 DEV executors."""
 import hashlib
 import os
 import json
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
 
 VERSION = 'sky130hd-abc-cts-v1'
+ASAP7_VERSION = 'asap7-rvt-nldm-v1'
+ASAP7_PROFILE = dict(platform='asap7', sta_time_unit='1ps', primary_vt='RVT', lib_model='NLDM', corner='BC')
 ABC = 'ABC_CLOCK_PERIOD_IN_PS'
 RULES = ('Ordinary ABC only: ABC_AREA=1 uses abc_area.script, 0 uses abc_speed.script. '
          'ABC target is in ps for mapping only, default 5000. STA stays fixed. '
@@ -17,20 +19,61 @@ RULES = ('Ordinary ABC only: ABC_AREA=1 uses abc_area.script, 0 uses abc_speed.s
 
 
 def period(manifest):
-    n = Decimal(str(manifest['expected_clock_period_ns'])) * 1000
-    if manifest.get('engineer_executor') != VERSION or not n.is_finite() or n != 5000:
+    try:
+        n = Decimal(str(manifest['expected_clock_period_ns'])) * 1000
+    except (InvalidOperation, KeyError) as exc:
+        raise ValueError('Invalid task clock') from exc
+    if manifest.get('platform') == 'asap7':
+        if (not asap7_contract(manifest) or not n.is_finite() or not 0 < n <= 2147483647 or n != n.to_integral_value()
+                or manifest.get('initial_mapping') == 'table2-stock-area-v1'):
+            raise ValueError('Unregistered ASAP7 ABC/STA contract')
+    elif (manifest.get('platform', 'sky130hd') != 'sky130hd'
+          or manifest.get('engineer_executor') != VERSION or not n.is_finite() or n != 5000):
         raise ValueError('Unregistered ABC/STA contract')
     return str(int(n))
 
 
+def asap7_contract(manifest):
+    return (manifest.get('engineer_executor') == ASAP7_VERSION
+            and all(manifest.get(k) == v for k, v in ASAP7_PROFILE.items()))
+
+
+def tool_rules(manifest):
+    if manifest.get('platform') != 'asap7':
+        return RULES
+    return (f"ASAP7 RVT NLDM BC. ABC target defaults to {period(manifest)} ps. "
+            "ABC_AREA=1 selects area, 0 speed. Mapping does not change the STA clock. "
+            "SETUP_SLACK_MARGIN is in ps. Reported timing_ns is in ns. "
+            "GPL_KEEP_OVERFLOW requires timing-driven GPL. ENABLE_PLACE_REPAIR_TIMING runs before CTS.")
+
+
+def targets(ps):
+    # Retain the 80/90/100 percent mapping choices only where exactly representable.
+    n = int(ps)
+    return [str(n*i//10) for i in (8, 9, 10) if n*i % 10 == 0]
+
+
 def configure(manifest):
-    if manifest['platform'] != 'sky130hd':
+    platform = manifest['platform']
+    if platform not in ('sky130hd', 'asap7'):
         raise ValueError('Unsupported platform')
-    manifest['engineer_executor'] = VERSION
-    target = period(manifest)
-    enums = {ABC:['4000','4500',target], 'R2G_FA_MODE':['half','full'],
-             'R2G_USE_BOOTH':['1'], 'OPENROAD_HIERARCHICAL':['1'],
-             'SWAP_ARITH_OPERATORS':['1']}
+    version = ASAP7_VERSION if platform == 'asap7' else VERSION
+    target = period(dict(manifest, engineer_executor=version))
+    manifest['engineer_executor'] = version
+    enums = {ABC:targets(target)}
+    if platform == 'sky130hd':
+        enums.update(R2G_FA_MODE=['half','full'], R2G_USE_BOOTH=['1'],
+                     OPENROAD_HIERARCHICAL=['1'], SWAP_ARITH_OPERATORS=['1'])
+    else:
+        for knob in ('R2G_PIN_AVOID', 'R2G_FA_MODE', 'R2G_USE_BOOTH', 'OPENROAD_HIERARCHICAL',
+                     'SWAP_ARITH_OPERATORS', 'ADDER_MAP_FILE'):
+            manifest['allowlist'].pop(knob, None)
+        margin = manifest['allowlist'].get('SETUP_SLACK_MARGIN')
+        if margin:
+            if (margin.get('type')!='enum' or not margin.get('values')
+                    or set(margin['values'])-{'0','0.2','200'}):
+                raise ValueError('Unknown ASAP7 setup margin contract')
+            enums['SETUP_SLACK_MARGIN'] = ['200' if v=='0.2' else v for v in margin['values']]
     manifest['allowlist'].update({k:{'type':'enum','values':v} for k,v in enums.items()})
     manifest['allowlist']['GPL_KEEP_OVERFLOW'] = {'type':'number','min':0,'max':1}
     return manifest
@@ -102,13 +145,16 @@ def _stock_command_path(cfg, logs, path):
     return work.joinpath('objects', *parts, path.name)
 
 
-def route_receipt(text, effective, *, flow_home=None):
+def route_receipt(text, effective, *, flow_home=None, platform='sky130hd'):
     """A make value alone does not show the FastRoute hook consumed the edit."""
     hooks = re.findall(r'^source (\S*fastroute\S*\.tcl)\s*$',text,re.M)
-    require(len(hooks)==1, 'Missing or ambiguous routing hook')
+    require(platform in ('sky130hd', 'asap7') and len(hooks)==1, 'Missing or ambiguous routing hook')
+    if platform == 'asap7' and effective['origin'] != 'command line':
+        require(Path(hooks[0]).parts[-3:] == ('platforms', 'asap7', 'fastroute.tcl'),
+                'Unexpected ASAP7 stock routing hook')
     if flow_home is not None:
         rel = ('scripts/r2g_fastroute.tcl' if effective['origin']=='command line'
-               else 'platforms/sky130hd/fastroute.tcl')
+               else f'platforms/{platform}/fastroute.tcl')
         require(Path(hooks[0]).resolve(strict=True)==(flow_home/rel).resolve(strict=True),
                 'Routing hook does not belong to the frozen flow')
     marker = 'R2G_ROUTE_ADJUSTMENT '
@@ -133,7 +179,7 @@ def audit(stage, cfg, logs, objects):
         script = 'abc_speed_gia_only.script' if swap else (
                 'abc_area.script' if cfg['ABC_AREA']=='1' else 'abc_speed.script')
         ps = cfg[ABC]
-        if ps=='5' and script=='abc_area.script':
+        if cfg.get('PLATFORM')!='asap7' and ps=='5' and script=='abc_area.script':
             # The original SDC-derived driver argument is not a 5 ps internal target.
             path = objects / script
             sha = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -145,7 +191,10 @@ def audit(stage, cfg, logs, objects):
             require(call.startswith('abc -script '+str(invoked)+' ') and ' -D 5 ' in call+' ',
                     'Wrong Table 2 ABC invocation')
             return dict(stage='synth',abc_script=script,ps=None,sha256=sha,stock_driver_arg=5)
-        require(ps in ('4000','4500','5000'), 'Unregistered delay target')
+        if cfg.get('PLATFORM') == 'asap7':
+            require(re.fullmatch('[1-9][0-9]*', ps), 'Invalid ASAP7 mapping target')
+        else:
+            require(ps in ('4000','4500','5000'), 'Unregistered delay target')
         raw = (objects/script).read_bytes()
         digest = hashlib.sha256(raw).hexdigest()
         commands = re.findall(r'^(?:map|&nf|upsize|dnsize)\b.*$',raw.decode(),re.M)
@@ -228,7 +277,8 @@ def audit(stage, cfg, logs, objects):
         text=log('4_1_cts.log' if stage=='cts' else '3_6_place_repair_timing.log')
         for key,flag in [('TNS_END_PERCENT','-repair_tns'),('SETUP_SLACK_MARGIN','-setup_margin')]:
             if key not in cfg or (stage=='place' and key=='SETUP_SLACK_MARGIN'):continue
-            if not cfg[key] or (key=='SETUP_SLACK_MARGIN' and cfg[key]!='0.2'):continue
+            setup_target = '200' if cfg.get('PLATFORM')=='asap7' else '0.2'
+            if not cfg[key] or (key=='SETUP_SLACK_MARGIN' and cfg[key]!=setup_target):continue
             if key=='TNS_END_PERCENT' and cfg[key]=='100':continue
             commands=re.findall(r'^repair_timing .+$',text,re.M)
             require(bool(commands),'Missing repair_timing')
@@ -245,10 +295,16 @@ if __name__=='__main__':
     rec = json.loads((Path(run)/'effective-config.json').read_text())
     require(rec['status']=='PASS','Unverified config')
     cfg = {k:v['value'] for k,v in rec['effective'].items()}
+    if cfg.get('PLATFORM') == 'asap7' or os.getenv('R2G_ENGINEER_EXECUTOR') == ASAP7_VERSION:
+        manifest = json.loads(Path(os.environ['R2G_TASK_MANIFEST']).read_bytes())
+        require(asap7_contract(manifest) and cfg.get('PLATFORM') == 'asap7'
+                and os.getenv('R2G_ENGINEER_EXECUTOR') == ASAP7_VERSION
+                and cfg[ABC] in targets(period(manifest)) and cfg[ABC] in manifest['allowlist'][ABC]['values'],
+                'Unbound ASAP7 execution')
     with (Path(run)/'executor.jsonl').open('a') as file:
         result=audit(stage,cfg,Path(logs),Path(objects))
         if stage=='floorplan' and os.getenv('R2G_ROUTE_POLICY')=='explicit-hook-v1':
             result['routing_layer_adjustment_override']=route_receipt(
                 (Path(logs)/'2_1_floorplan.log').read_text(errors='replace'),
-                rec['effective']['ROUTING_LAYER_ADJUSTMENT'],flow_home=Path(os.environ['ORFS_ROOT'])/'flow')
+                rec['effective']['ROUTING_LAYER_ADJUSTMENT'],platform=cfg['PLATFORM'],flow_home=Path(os.environ['ORFS_ROOT'])/'flow')
         print(json.dumps(result,sort_keys=True),file=file)

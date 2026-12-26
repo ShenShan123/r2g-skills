@@ -579,7 +579,8 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
             except D.OnlineAllowanceSpent:
                 if audit:audit.end(interruption='online_allowance_spent')
                 stop_reason='online_allowance_spent';break
-            exposed=bool(context or getattr(memory,'offer',None) or observation.get('engineering_physical_reference'))
+            exposed=bool(context or getattr(memory,'offer',None) or observation.get('engineering_physical_reference')
+                         or observation.get('public_engineering_reference'))
             if arm=='TM0' and (exposed or memory_exposed or not cold_parity):
                 observation['experience_mode']='experience_assisted' if exposed else 'no_experience'
                 if not exposed:

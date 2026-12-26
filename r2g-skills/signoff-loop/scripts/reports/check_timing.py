@@ -14,6 +14,9 @@ The combined tier = max(wns_tier, tns_tier) where severity ordering is:
   clean < minor < moderate < severe < unconstrained
 
 Writes structured result to reports/timing_check.json.
+ASAP7 supports only the registered single-clock SDC template with exactly
+one set clk_period and one matching create_clock. Clock and slack outputs
+are in ns. Unsupported or unverified inputs produce an unknown tier.
 
 Exit codes:
   0 — proceed (clean or minor auto-fixable)
@@ -26,6 +29,9 @@ import math
 import re
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extract"))
+import timing_units
 
 # Severity ordering for tier comparison
 TIER_ORDER = {'clean': 0, 'minor': 1, 'moderate': 2, 'severe': 3, 'unconstrained': 4}
@@ -78,6 +84,9 @@ def classify_tns(tns: float, moderate_thr: float, severe_thr: float) -> str:
 
 def read_clock_period(project: Path) -> float | None:
     """Read clock period from constraint.sdc."""
+    context = timing_units.unit_context(project)
+    if context is not None:
+        return timing_units.clock_ns(project, context)
     sdc_file = project / 'constraints' / 'constraint.sdc'
     if not sdc_file.exists():
         return None
@@ -355,7 +364,7 @@ def main():
         print(f'ERROR: failed to parse {ppa_file}: {e}', file=sys.stderr)
         sys.exit(2)
 
-    timing = ppa.get('summary', {}).get('timing', {})
+    timing, units = timing_units.verified_timing(project, ppa)
     wns = timing.get('setup_wns')
     tns_raw = timing.get('setup_tns')
     violation_count = timing.get('setup_violation_count', 'N/A')
@@ -363,6 +372,22 @@ def main():
     hold_tns = timing.get('hold_tns')
     drv = drv_summary(timing)
     binding = ppa_binding(project, ppa, ppa_raw)
+
+    if units is not None:
+        binding['timing_units'] = units
+        clock_period = timing_units.clock_ns(project, units)
+        if wns is None or tns_raw is None or clock_period is None:
+            reason = units.get('reason', 'missing_asap7_setup_or_clock')
+            result = {**binding, 'tier': 'unknown', 'wns_tier': 'unknown', 'tns_tier': 'unknown',
+                      'wns': None, 'wns_ns': None, 'tns': None, 'clock_period': None,
+                      'clock_period_ns': None, 'drv': drv, 'auto_fixable': False,
+                      'message': reason, 'options': []}
+            out_file.parent.mkdir(parents=True, exist_ok=True)
+            out_file.write_text(json.dumps(result, indent=2), encoding='utf-8')
+            print(f'TIMING GATE: {reason}', file=sys.stderr)
+            sys.exit(1)
+    else:
+        clock_period = read_clock_period(project)
 
     # Handle missing WNS
     if wns is None or not isinstance(wns, (int, float)):
@@ -389,11 +414,12 @@ def main():
             print(f"  [{opt['number']}] {opt['description']} (risk: {opt['risk']})")
         sys.exit(1)
 
-    clock_period = read_clock_period(project)
     utilization = read_core_utilization(project)
 
     # Classify WNS and TNS independently
     wns_tier = classify_wns(wns, wns_moderate, wns_severe)
+    if units is not None and wns >= 1e30:
+        wns_tier = 'unconstrained'
     tns = tns_raw if isinstance(tns_raw, (int, float)) else 0.0
     tns_tier = classify_tns(tns, tns_moderate, tns_severe) if isinstance(tns_raw, (int, float)) else 'clean'
 
