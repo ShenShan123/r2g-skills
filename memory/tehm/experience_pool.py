@@ -137,6 +137,8 @@ class Pool:
             eid, scope = identity(u)
             payload = stable(u)
             prepared.append((u, eid, scope, 'variant:' + sha(u), payload))
+        if len({v[3] for v in prepared}) != len(prepared):
+            raise ValueError('duplicate variant in one source batch')
         with self.writer(), self.connect() as c:
             c.execute('BEGIN IMMEDIATE')
             if c.execute('SELECT 1 FROM sources WHERE source_id=?', (sid,)).fetchone():
@@ -230,44 +232,69 @@ class Pool:
 
     def verify(self):
         with self.connect() as c:
-            if c.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or c.execute('PRAGMA foreign_key_check').fetchall():
-                raise ValueError('database integrity failure')
-            previous = '0' * 64
-            for r in c.execute('SELECT * FROM events ORDER BY seq'):
-                event = json.loads(r['event_json'])
-                if r['previous_hash'] != previous or sha([previous, event]) != r['event_hash']:
-                    raise ValueError('broken event hash chain')
-                previous = r['event_hash']
-            for r in c.execute('SELECT * FROM variants'):
-                unit = json.loads(r['payload_json'])
-                if ('variant:' + sha(unit) != r['variant_id'] or identity(unit)[0] != r['experience_id']
-                    or sha(unit['raw_row']) != r['raw_digest'] or sha(unit.get('shared_label')) != r['label_digest']):
-                    raise ValueError('unit content changed')
-                recorded = c.execute('SELECT identity_json FROM experiences WHERE experience_id=?',
-                                     (r['experience_id'],)).fetchone()[0]
-                if stable(identity(unit)[1]) != recorded:
-                    raise ValueError('stored physical identity changed')
-            for p in (self.root/'objects').glob('*') if (self.root/'objects').exists() else []:
-                if sha(p.read_bytes()) != p.name:
-                    raise ValueError('archived input corrupted')
-            for r in c.execute('SELECT * FROM sources'):
-                m = json.loads(r['manifest_json'])
-                if ('source:' + sha(m) != r['source_id'] or m['name'] != r['name'] or m['role'] != r['role']):
-                    raise ValueError('source manifest or role changed')
-                for expected in m['inputs'].values():
-                    if not (self.root/'objects'/expected).is_file():
-                        raise ValueError('archived input missing')
-                occurrences = c.execute('''SELECT o.metadata_json,v.unit_id FROM occurrences o
-                    JOIN variants v USING(variant_id) WHERE o.source_id=?''',(r['source_id'],)).fetchall()
-                for o in occurrences:
-                    if json.loads(o['metadata_json']) != m['metadata'].get(o['unit_id'], {}):
-                        raise ValueError('source lineage metadata changed')
-            return {'passed': True, 'event_head': previous, **self._summary(c)}
+            c.execute('BEGIN')
+            return self._verify(c)
+
+    def _verify(self, c):
+        if c.execute('PRAGMA integrity_check').fetchone()[0] != 'ok' or c.execute('PRAGMA foreign_key_check').fetchall():
+            raise ValueError('database integrity failure')
+        previous = '0' * 64
+        committed = {}
+        for r in c.execute('SELECT * FROM events ORDER BY seq'):
+            event = json.loads(r['event_json'])
+            if r['previous_hash'] != previous or sha([previous, event]) != r['event_hash']:
+                raise ValueError('broken event hash chain')
+            sid = event.get('source_id')
+            if (not sid or sid in committed or event.get('status') != 'COMMITTED'
+                    or type(event.get('units')) is not int):
+                raise ValueError('invalid or duplicate source event')
+            committed[sid] = event['units']
+            previous = r['event_hash']
+        if c.execute('SELECT 1 FROM experiences e WHERE NOT EXISTS '
+                     '(SELECT 1 FROM variants v WHERE v.experience_id=e.experience_id) LIMIT 1').fetchone():
+            raise ValueError('experience has no variant')
+        linked = set()
+        for r in c.execute('SELECT * FROM variants'):
+            unit = json.loads(r['payload_json'])
+            if (unit.get('unit_id') != r['unit_id'] or 'variant:' + sha(unit) != r['variant_id']
+                or identity(unit)[0] != r['experience_id']
+                or sha(unit['raw_row']) != r['raw_digest'] or sha(unit.get('shared_label')) != r['label_digest']):
+                raise ValueError('unit content changed')
+            recorded = c.execute('SELECT identity_json FROM experiences WHERE experience_id=?',
+                                 (r['experience_id'],)).fetchone()[0]
+            if stable(identity(unit)[1]) != recorded:
+                raise ValueError('stored physical identity changed')
+        for p in (self.root/'objects').glob('*') if (self.root/'objects').exists() else []:
+            if sha(p.read_bytes()) != p.name:
+                raise ValueError('archived input corrupted')
+        for r in c.execute('SELECT * FROM sources'):
+            m = json.loads(r['manifest_json'])
+            if ('source:' + sha(m) != r['source_id'] or m['name'] != r['name'] or m['role'] != r['role']):
+                raise ValueError('source manifest or role changed')
+            for expected in m['inputs'].values():
+                if not (self.root/'objects'/expected).is_file():
+                    raise ValueError('archived input missing')
+            # v1 stores the source's ordered list digest. Its append-only
+            # occurrences are inserted in exactly that order, not ID order.
+            occurrences = c.execute('''SELECT o.metadata_json,v.unit_id,v.variant_id,v.payload_json
+                FROM occurrences o JOIN variants v USING(variant_id)
+                WHERE o.source_id=? ORDER BY o.rowid''',(r['source_id'],)).fetchall()
+            if (committed.pop(r['source_id'], None) != len(occurrences)
+                    or sha([json.loads(o['payload_json']) for o in occurrences]) != m['units_digest']):
+                raise ValueError('source membership differs from committed batch')
+            for o in occurrences:
+                linked.add(o['variant_id'])
+                if json.loads(o['metadata_json']) != m['metadata'].get(o['unit_id'], {}):
+                    raise ValueError('source lineage metadata changed')
+        if committed or len(linked) != c.execute('SELECT count(*) FROM variants').fetchone()[0]:
+            raise ValueError('unlinked source event or variant')
+        return {'passed': True, 'event_head': previous, **self._summary(c)}
 
     def snapshot(self):
         """Publish a consistent archive with an atomic HEAD; originals are untouched."""
         with self.writer(), self.connect() as c:
             c.execute('BEGIN')
+            self._verify(c)
             rows = list(self.records(c)); summary = self._summary(c)
             versions = self.root/'snapshots'; versions.mkdir(exist_ok=True)
             content = ''.join(stable(r)+'\n' for r in rows).encode()
@@ -314,6 +341,7 @@ class Pool:
         kept, dropped = [], []
         with self.writer(), self.connect() as c:
             c.execute('BEGIN')
+            self._verify(c)
             for r in self.records(c):
                 reason = None
                 metadata = [s['metadata'] for s in r['sources']]
