@@ -8,6 +8,10 @@ import tempfile
 import sys
 
 SOURCE = Path(__file__).resolve().parents[1]
+BRANCH = 'maint/tehm-runtime'
+EXPORT = ('memory', 'r2g-skills/signoff-loop', 'r2g-skills/def-graph/scripts/flow',
+          'tools/freeze_runtime.py', ':(exclude)memory/evaluation',
+          ':(exclude)memory/fixtures')
 
 
 def check_signoff(code):
@@ -21,34 +25,63 @@ def check_signoff(code):
                    stdout=subprocess.DEVNULL, timeout=20)
 
 
-def export(destination):
-    def git(*args):
-        return subprocess.check_output(['git', '-C', str(SOURCE), *args], text=True).strip()
+def _git(*args):
+    return subprocess.check_output(['git', '-C', str(SOURCE), *args], text=True)
 
-    if git('branch', '--show-current') != 'maint/tehm-runtime' or git('status', '--porcelain'):
-        raise ValueError('Use a clean maint/tehm-runtime checkout')
-    rev = git('rev-parse', 'HEAD')
+
+def _source_state():
+    rev = _git('rev-parse', 'HEAD').strip()
+    # Tracked changes anywhere still invalidate the maintenance revision.
+    # Untracked helpers outside the archive cannot contribute any bytes.
+    if (_git('branch', '--show-current').strip() != BRANCH
+            or _git('status', '--porcelain', '--untracked-files=no')
+            or _git('ls-files', '-z', '--others', '--exclude-standard', '--', *EXPORT)):
+        raise ValueError(f'Use a clean {BRANCH} checkout')
+    expected = set()
+    for row in _git('ls-files', '-z', '--stage', '--', *EXPORT).split('\0'):
+        if not row:
+            continue
+        metadata, name = row.split('\t', 1)
+        if metadata.split()[0] not in ('100644', '100755'):
+            raise ValueError(f'Unsupported code link or submodule: {name}')
+        expected.add(name)
+    if not expected:
+        raise ValueError('Empty runtime export')
+    return rev, expected
+
+
+def export(destination):
+    rev, expected = _source_state()
     destination.mkdir(parents=True, exist_ok=False)
     code = destination / 'code'
     code.mkdir()
     with tempfile.TemporaryFile() as stream:
-        subprocess.run(['git', '-C', str(SOURCE), 'archive', '--format=tar', rev,
-                        'memory', 'r2g-skills/signoff-loop', 'r2g-skills/def-graph/scripts/flow',
-                        'tools/freeze_runtime.py',
-                        ':(exclude)memory/evaluation', ':(exclude)memory/fixtures'],
+        subprocess.run(['git', '-C', str(SOURCE), 'archive', '--format=tar', rev, *EXPORT],
                        check=True, stdout=stream)
         stream.seek(0)
         subprocess.run(['tar', '-xf', '-', '-C', str(code)], stdin=stream, check=True)
-    check_signoff(code)
     hashes = {}
+    directories = [code]
     for p in sorted(code.rglob('*')):
         if p.is_symlink():
             raise ValueError(f'External code link: {p}')
-        if p.is_file():
-            hashes[str(p.relative_to(code))] = hashlib.sha256(p.read_bytes()).hexdigest()
-            p.chmod(p.stat().st_mode & ~0o222)
-    receipt = dict(source=str(SOURCE), revision=rev, files=hashes)
-    (destination / 'snapshot.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        if p.is_dir():
+            directories.append(p)
+            continue
+        if not p.is_file() or p.stat().st_nlink != 1:
+            raise ValueError(f'Unsupported runtime entry: {p}')
+        hashes[str(p.relative_to(code))] = hashlib.sha256(p.read_bytes()).hexdigest()
+        p.chmod(p.stat().st_mode & ~0o222)
+    if set(hashes) != expected or _source_state() != (rev, expected):
+        raise ValueError('Runtime file set or maintenance revision changed during export')
+    for p in reversed(directories):
+        p.chmod(p.stat().st_mode & ~0o222)
+    check_signoff(code)
+    receipt = dict(source=str(SOURCE), branch=BRANCH, revision=rev, files=hashes)
+    manifest = destination / 'snapshot.json'
+    with manifest.open('x') as f:
+        f.write(json.dumps(receipt, indent=2) + '\n')
+    manifest.chmod(manifest.stat().st_mode & ~0o222)
     print(rev, len(hashes), code)
 
 

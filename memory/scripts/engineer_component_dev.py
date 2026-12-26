@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,54 @@ import traceback
 CODE = Path(__file__).resolve().parents[2]
 ROOT = CODE.parent
 SKILL = CODE / 'r2g-skills/signoff-loop'
+
+
+def _runtime_files(folder):
+    """Walk only actual directories and fail on unreadable paths or links."""
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            path = Path(entry.path)
+            if entry.is_dir(follow_symlinks=False):
+                yield from _runtime_files(path)
+            elif entry.is_file(follow_symlinks=False) and entry.stat().st_nlink == 1:
+                yield path
+            else:
+                raise ValueError(f'Runtime link or special file: {path}')
+
+
+def validate_code():
+    """Verify the exact exported tree, including files Python could import."""
+    receipt = ROOT/'snapshot.json'
+    if (CODE != ROOT/'code' or CODE.resolve() != CODE or not CODE.is_dir()
+            or receipt.is_symlink() or not receipt.is_file() or receipt.stat().st_nlink != 1):
+        raise ValueError('Runtime export or snapshot missing or linked')
+    info = json.loads(receipt.read_bytes())
+    if (not isinstance(info, dict) or info.get('branch') != 'maint/tehm-runtime'
+            or not isinstance(info.get('revision'), str)
+            or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', info['revision'])
+            or not isinstance(info.get('files'), dict) or not info['files']):
+        raise ValueError('Runtime snapshot has missing or invalid metadata')
+    expected = info['files']
+    remaining = set(expected)
+    for path in _runtime_files(CODE):
+        name = str(path.relative_to(CODE))
+        if name not in remaining:
+            raise ValueError('Runtime unregistered file: '+name)
+        if hashlib.sha256(path.read_bytes()).hexdigest() != expected[name]:
+            raise ValueError('Runtime changed: '+name)
+        remaining.remove(name)
+    if remaining:
+        raise ValueError('Runtime missing file: '+min(remaining))
+    return info['revision']
+
+
+# Reject a shadow module before importing the experiment dependencies. Prepare
+# and each registered worker also validate the snapshot at their own boundary.
+if Path(__file__).absolute().parents[2].name == 'code':
+    if Path(__file__).absolute() != Path(__file__).resolve():
+        raise ValueError('Runtime entry point or parent directory is linked')
+    validate_code()
+
 sys.path[:0] = [str(CODE/'memory/scripts'), str(CODE/'memory'), str(SKILL/'scripts/flow')]
 import engineer_executor as executor
 import t2a_envelope as envelope
@@ -89,13 +138,6 @@ def settings(project, cpus, label):
                R2G_ACTION_ID=project.name, R2G_RUN_BOUND_SIGNOFF='1', R2G_INCREMENTAL_SIGNOFF='1')
     os.environ.update(env)
     return env
-
-
-def validate_code():
-    info = read(ROOT/'snapshot.json')
-    for name, sha in info['files'].items():
-        require(digest(CODE/name)==sha, 'Runtime changed: '+name)
-    return info['revision']
 
 
 def cfg_text(values):
