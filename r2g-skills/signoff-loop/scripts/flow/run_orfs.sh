@@ -225,7 +225,6 @@ DESIGN_NICKNAME=$(grep -E '^[[:space:]]*export[[:space:]]+DESIGN_NICKNAME[[:spac
 DESIGN_NICKNAME="${DESIGN_NICKNAME:-$DESIGN_NAME}"
 
 ORFS_DESIGN_DIR="$PROJECT_DIR/.orfs-design/$PLATFORM/$DESIGN_NAME/$FLOW_VARIANT"
-mkdir -p "$ORFS_DESIGN_DIR"
 
 # variables.mk honors these environment variables through ?=.  DESIGN_HOME
 # deliberately remains the canonical ORFS designs tree because stock configs
@@ -275,12 +274,15 @@ if (( ${#_missing_inputs[@]} > 0 )); then
   exit 66
 fi
 
-ORFS_DESIGN_DIR="$FLOW_DIR/designs/$PLATFORM/$DESIGN_NAME/$FLOW_VARIANT"
+# Overlay checkouts may share designs/ through a symlink. The workspace
+# lock cannot protect another project's WORK_HOME. Stage only in our project.
+if [[ "$(realpath -m "$ORFS_DESIGN_DIR")" != "$(realpath "$PROJECT_DIR")/.orfs-design/$PLATFORM/$DESIGN_NAME/$FLOW_VARIANT" ]]; then
+  echo "ERROR: invalid or redirected project-local ORFS configuration directory" >&2
+  exit 66
+fi
 mkdir -p "$ORFS_DESIGN_DIR"
-
-# Copy config.mk and constraint.sdc
-cp "$CONFIG_MK" "$ORFS_DESIGN_DIR/config.mk"
-cp "$SDC_FILE" "$ORFS_DESIGN_DIR/constraint.sdc"
+cp --remove-destination "$CONFIG_MK" "$ORFS_DESIGN_DIR/config.mk"
+cp --remove-destination "$SDC_FILE" "$ORFS_DESIGN_DIR/constraint.sdc"
 
 # Some deployed ORFS revisions carry official designs with
 # ``SYNTH_HDL_FRONTEND = slang`` but their synth_preamble.tcl still invokes
