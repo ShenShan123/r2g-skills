@@ -4,7 +4,9 @@ Prepare only in a fresh maintenance export. No writes to the archived runs.
 """
 import argparse
 import csv
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -16,6 +18,7 @@ import time
 
 import engineer_portfolio_dev as dev
 from engineer_component_dev import CODE, ROOT, cfg_text, digest, read, require, save
+from experiment_paths import relocated, relocated_pins, verify_migrated_inputs
 from t2a_envelope import effective_config
 from t2_tehm_execution_policy import load_evidence
 
@@ -69,10 +72,46 @@ def observed(first, timing):
                 timing={k:timing[k] for k in ('setup_wns','hold_wns','setup_tns')})
 
 
+def _valid_area(area):
+    return (isinstance(area,dict) and set(area)=={'core','die','stdcell'}
+            and all(type(v) in (int,float) and math.isfinite(v) and v>0 for v in area.values()))
+
+
+def start_identity(project,manifest,row):
+    """Compare the effective inputs, dropping only per-worker path prefixes."""
+    proof=row['initial_proof']
+    if 'proof' in proof:
+        run=Path(proof['proof']['run_dir'])
+        expected=proof['effective_config_sha256']
+    else:
+        run=project/'backend'/proof['run']
+        expected=proof['hashes']['effective-config.json']
+    require(run.name.startswith('RUN_') and run.resolve()==project/'backend'/run.name
+            and _valid_area(row.get('fresh_area')),'Invalid initial run or area reference')
+    raw=(run/'effective-config.json').read_bytes()
+    require(hashlib.sha256(raw).hexdigest()==expected,'Initial effective configuration changed')
+    eff=json.loads(raw)
+    require(eff.get('status')=='PASS' and not eff.get('errors') and eff.get('effective')
+            and eff['run_dir']==str(run) and manifest['source_project']==str(project)
+            and eff['manifest_sha256']==digest(project/'manifest.json')
+            and eff['project_config_sha256']==manifest['initial_config_sha256']==digest(project/'constraints/config.mk'),
+            'Unbound initial configuration')
+    files=manifest['immutable']['files']
+    require('constraints/constraint.sdc' in files and
+            all('sha256:'+digest(project/k)==v for k,v in files.items()),'Changed immutable initial inputs')
+    contract={k:v for k,v in manifest.items() if k not in ('source_project','initial_config_sha256')}
+    normalized=json.dumps([contract,eff['effective']],sort_keys=True,separators=(',',':'),
+                          allow_nan=False).replace(str(project)+'/','@project/')
+    return dict(fresh_area=row['fresh_area'],inputs_sha256=hashlib.sha256(normalized.encode()).hexdigest())
+
+
 def qualify(project, first, manifest, row):
     control = ROOT/'controls'/(row['id']+'.json')
     if manifest.get('initial_utilization_pilot'):
-        return qualify_utilization(project, first, manifest, row, control)
+        if not qualify_utilization(project, first, manifest, row, control):
+            return False
+        row['starting_inputs']=start_identity(project,manifest,row)
+        return True
     expected = read(control)['observation']
     obs,proof = dev.read_transition(project, first, verify_drc=True)
     initial = dev.observation_for(project,first)
@@ -84,6 +123,8 @@ def qualify(project, first, manifest, row):
         delta.append('unbound_configuration')
     row.update(qualification_observation=initial, initial_proof=proof, starting_differences=delta,
                control_input_sha256=digest(control), eligible_reference=None)
+    if not delta:
+        row.update(starting_signature=actual,starting_inputs=start_identity(project,manifest,row))
     return not delta
 
 
@@ -118,6 +159,9 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
     require(1<=width<=8 and set(range(first_cpu,first_cpu+8*width))<=os.sched_getaffinity(0),'CPU slots unavailable')
     require(initial_utilization is None or area_pair and 5<=initial_utilization<=90,
             'Initial utilization override requires the paired pilot and a valid percentage')
+    previous, audit, sky = map(relocated, (previous, audit, sky))
+    verify_migrated_inputs([previous/'registration.json', sky/'registration.json',
+                            audit/'cells.csv', audit/'summary.csv'])
     rev = dev.validate_code()
     dev.gate_check(CODE)
     online = dev.configure()
@@ -132,15 +176,20 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
     cohort = roster(audit)
     if area_pair:
         cohort = {i:cohort[i] for i in AREA_PAIR_IDS}
-    tasks = {t['id']:t for t in read(sky/'registration.json')['tasks']}
-    history = Path(ref['history'])
-    pins = {k:h for k,h in ref['pins'].items() if Path(k).is_relative_to(tools) or Path(k).is_relative_to(history)}
+    task_rows = read(sky/'registration.json')['tasks']
+    tasks = {t['id']:t for t in task_rows}
+    require(len(tasks)==len(task_rows), 'Duplicate task identity in source registration')
+    history = relocated(ref['history'])
+    pins = relocated_pins({k:h for k,h in ref['pins'].items() if Path(k).is_relative_to(tools)
+                           or Path(k).is_relative_to(ref['history'])})
+    inputs = relocated_pins({k:h for k,h in ref['pins'].items() if Path(k).parent.name=='inputs'})
+    require(any(Path(k).is_relative_to(history) for k in pins), 'No bound history inputs')
     for k,h in pins.items():
         require(digest(Path(k))==h,'Changed frozen input: '+k)
     for name in ('inputs','episodes','receipts','work','preflight','online-phase','logs','ledgers','controls'):
         (ROOT/name).mkdir()
     for src in (previous/'inputs').iterdir():
-        require(digest(src)==ref['pins'][str(src)],'Changed worker inputs')
+        require(digest(src)==inputs[str(src)],'Changed worker inputs')
         shutil.copyfile(src,dev.INPUTS/src.name)
     require(read(dev.INPUTS/'budget.json')==dev.episode_budget() and
             read(dev.INPUTS/'online-budget.json')==dev.PHASE_BUDGET, 'Budget drift')
@@ -155,8 +204,8 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
     jobs=[]
     for n,(i,base) in enumerate(cohort.items()):
         t=tasks[i]
-        src=Path(t['template'])
-        require(src==sky/'tasks'/i and digest(src/'manifest.json')==t['pins'][str(src/'manifest.json')],
+        src=relocated(t['template'])
+        require(src==sky/'tasks'/i and digest(src/'manifest.json')==t['pins'][str(Path(t['template'])/'manifest.json')],
                 'Template identity changed: '+i)
         manifest=read(src/'manifest.json')
         require(manifest['source_handoff_id']==i and manifest['expected_clock_period_ns']==5
@@ -164,11 +213,11 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
                         for k in manifest['immutable']['files']), 'Wrong source')
         check_isolation(i,t['source_repository'],manifest['immutable']['files'],origins)
         b=base['NB']
-        path=audit.parent/b['receipt']
-        require(path.is_relative_to(sky) and digest(path)==b['sha256'], 'Bad control receipt: '+i)
+        path=relocated(audit.parent/b['receipt'])
+        require(path.is_relative_to(sky) and path.resolve().is_relative_to(sky.resolve()) and digest(path)==b['sha256'], 'Bad control receipt: '+i)
         raw=read(path)
         first=raw['initial']
-        require(first['judged_run']==b['initial_tag'] and sorted(first['final_config'].replace(raw['project']+'/',str(src)+'/').splitlines())
+        require(first['judged_run']==b['initial_tag'] and sorted(first['final_config'].replace(raw['project']+'/',t['template']+'/').splitlines())
                 ==sorted((src/'constraints/config.mk').read_text().splitlines()), 'Starting configuration differs: '+i)
         expected=observed(first,{x:float(b['initial_'+x+'_ns']) for x in ('setup_wns','hold_wns','setup_tns')})
         if area_pair:
@@ -194,7 +243,7 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
             name=i+'--'+label
             slot=first_cpu+8*(len(jobs)%width)
             cpus=list(range(slot,slot+8))
-            cfg=dev.create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
+            cfg=dev.create_cell(src,manifest,manifest['initial_config'],name,{},cpus,logical_source=t['template'])
             project=ROOT/'episodes'/name
             expected_cfg=first['final_config'].replace(raw['project']+'/',str(project)+'/')
             if initial_utilization is not None:
@@ -220,6 +269,7 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
     if area_pair:
         from compact_engineer_request import PAIRED_PROMPT
         reg['paired_prompt'] = PAIRED_PROMPT
+        reg['pairing_policy'] = 'effective-inputs-and-floorplan-v1'
         reg['area_protocol']={'stdcell_max_rel_increase':None,'stdcell_soft_rel_increase':.55,
                              'core_max_rel_increase':1.,'die_max_rel_increase':1.,
                              'reference':'initial_2_1_floorplan','write_back':False}
@@ -238,7 +288,7 @@ def _arm_totals(rows, registered):
         values=[x[key] for x in rows]
         return sum(values) if values and all(map(valid,values)) else None
     return dict(registered=registered, ended=len(rows),
-        accepted=sum(x['status']=='ACCEPTED' for x in rows),
+        accepted=sum(x['status']=='ACCEPTED' and x['pair_ready'] is True for x in rows),
         measured=sum(x['pair_ready'] is True and x['status'] in ('ACCEPTED','NOT_ACCEPTED') for x in rows),
         residual_measured=sum(x['residual'] is not None for x in rows),
         qualification_blocked=sum(x['status']=='QUALIFICATION_BLOCKED' for x in rows),
@@ -247,6 +297,22 @@ def _arm_totals(rows, registered):
         known_tokens=sum(x['known_tokens'] for x in rows if valid(x['known_tokens'])),
         unknown_requests=total('unknown_requests'), requests=total('requests'),
         flows=total('flows'), tool_calls=total('tool_calls'))
+
+
+def _same_start(reg,a,b):
+    strict=reg.get('pairing_policy')=='effective-inputs-and-floorplan-v1'
+    if strict or reg.get('initial_core_utilization_pct') is not None:
+        if not a['starting_signature'] or a['starting_signature']!=b['starting_signature']:
+            return False
+    if strict or any(x['fresh_area'] is not None for x in (a,b)):
+        if not _valid_area(a['fresh_area']) or not _valid_area(b['fresh_area']) or a['fresh_area']!=b['fresh_area']:
+            return False
+    if strict or any(x['starting_inputs'] is not None for x in (a,b)):
+        inputs=a['starting_inputs']
+        if (not isinstance(inputs,dict) or not inputs.get('inputs_sha256')
+                or inputs.get('fresh_area')!=a['fresh_area'] or inputs!=b['starting_inputs']):
+            return False
+    return True
 
 
 def report(reg, active, pending, phase):
@@ -261,6 +327,10 @@ def report(reg, active, pending, phase):
         if not r.get('ended'):
             continue
         m=r.get('repair_residual') or {}
+        measured=r.get('pair_ready') is True and r['status'] in ('ACCEPTED','NOT_ACCEPTED')
+        if (not measured or m.get('status')!='MEASURED'
+                or type(m.get('fraction')) not in (int,float) or not 0<=m['fraction']<=1):
+            m=dev.repair_residual.unknown(m.get('reason') or 'no_measured_residual')
         c=r.get('costs') or {}
         refs=read(ROOT/'controls'/(job['id']+'.json'))['controls']
         final=r.get('final') or {}
@@ -274,6 +344,7 @@ def report(reg, active, pending, phase):
             ppa={}
         output.append(dict(id=job['id'],arm=job['label'],status=r['status'],reason=r.get('reason'),pair_ready=r.get('pair_ready'),
             initial_rc=r.get('initial_rc'),initial_native_failure=r.get('initial_native_failure'),
+            fresh_area=r.get('fresh_area'),starting_inputs=r.get('starting_inputs'),
             starting_signature=r.get('starting_signature'),initial_accepted=(r.get('initial') or {}).get('accepted'),
             remaining=m.get('remaining'),new=m.get('new'),residual=m.get('fraction'),setup_residual=m.get('setup_deficit_fraction'),
             initial_wns=m.get('initial_wns_ns'),final_wns=m.get('final_wns_ns'),
@@ -284,47 +355,55 @@ def report(reg, active, pending, phase):
             flows=c.get('flows'),tool_calls=c.get('tool_calls'),engineer_trials=r.get('engineer_charges'),wall_s=r.get('wall_s'),
             final_area=metrics,power=ppa.get('summary',{}).get('power'),utilization=ppa.get('geometry',{}).get('utilization')))
     paired=[x for x in output if x['residual'] is not None]
-    comparison=dict(rows=output,accepted=sum(x['status']=='ACCEPTED' for x in output),
-         measured=len(paired),mean_residual=sum(x['residual'] for x in paired)/len(paired) if paired else None,
+    eligible=[x for x in output if x['pair_ready'] is True and x['status'] in ('ACCEPTED','NOT_ACCEPTED')]
+    comparison=dict(rows=output,accepted=sum(x['status']=='ACCEPTED' for x in eligible),
+         measured=len(eligible),residual_measured=len(paired),
+         mean_residual=sum(x['residual'] for x in paired)/len(paired) if paired else None,
          paired_R2G_residual=sum(float(x['R2G_residual']) for x in paired)/len(paired) if paired and not area_pair else None)
     if area_pair:
         # A native failure is a measured outcome without a signoff residual.
         # The old 20% hard-area control is never a paired result for this pilot.
         pairs=[]
-        eligible=[x for x in output if x['pair_ready'] is True and x['status'] in ('ACCEPTED','NOT_ACCEPTED')]
         for i in AREA_PAIR_IDS:
             group=[x for x in eligible if x['id']==i]
             arms={x['arm']:x for x in group}
             if len(group)!=2 or set(arms)!={'NB','TEHM'}:
                 continue
-            if reg.get('initial_core_utilization_pct') is not None:
-                sig=arms['NB']['starting_signature']
-                if not sig or sig!=arms['TEHM']['starting_signature']:
-                    continue
+            if not _same_start(reg,arms['NB'],arms['TEHM']):
+                continue
             pairs.append({'id':i,**arms})
         comparison['matched_pairs']=pairs
-        comparison.update(measured=len(eligible),residual_measured=len(paired),
-            paired_gains=sum(p['TEHM']['status']=='ACCEPTED' and p['NB']['status']=='NOT_ACCEPTED' for p in pairs),
-            paired_regressions=sum(p['NB']['status']=='ACCEPTED' and p['TEHM']['status']=='NOT_ACCEPTED' for p in pairs))
+        comparison.update(matched_n=len(pairs),
+            paired_gains=sum(p['TEHM']['status']=='ACCEPTED' and p['NB']['status']=='NOT_ACCEPTED' for p in pairs) if pairs else None,
+            paired_regressions=sum(p['NB']['status']=='ACCEPTED' and p['TEHM']['status']=='NOT_ACCEPTED' for p in pairs) if pairs else None)
         residual_pairs=[p for p in pairs if all(p[a]['residual'] is not None for a in ('NB','TEHM'))]
         comparison['residual_pairs']=len(residual_pairs)
         for arm,label in [('NB','R2G'),('TEHM','TEHM')]:
             comparison['paired_'+label+'_residual']=(sum(p[arm]['residual'] for p in residual_pairs)
                 /len(residual_pairs) if residual_pairs else None)
-        comparison['arm_totals']={arm:_arm_totals([x for x in output if x['arm']==arm],
-            sum(j['label']==arm for j in reg['jobs'])) for arm in ('NB','TEHM')}
+    comparison['arm_totals']={arm:_arm_totals([x for x in output if x['arm']==arm],
+            sum(j['label']==arm for j in reg['jobs'])) for arm in (('NB','TEHM') if area_pair else ('TEHM',))}
     save(ROOT/'comparison.json',comparison)
     save(ROOT/'state.json',dict(phase=phase,pid=os.getpid(),updated=time.time(),registered=len(reg['jobs']),
          active={name:p.pid for name,p in active.items()},queued=len(pending),finished=len(output)))
 
 
+def cohort_scope(reg):
+    jobs=reg.get('jobs',[])
+    require(all(j['name']==j['id']+'--'+j['label'] and Path(j['name']).name==j['name'] for j in jobs),
+            'Invalid cohort worker name')
+    if reg.get('cohort')==AREA_PAIR:
+        require(len(jobs)==6 and {(j['id'],j['label']) for j in jobs}==
+                {(i,arm) for i in AREA_PAIR_IDS for arm in ('NB','TEHM')},'Wrong paired cohort scope')
+    else:
+        require(reg.get('cohort')==VERSION and len(jobs)==len({j['id'] for j in jobs})==35
+                and all(j['label']=='TEHM' for j in jobs),'Wrong historical cohort scope')
+
+
 def run():
     reg=dev.registration()
-    scope_ok=(reg['cohort']==VERSION and len(reg['jobs'])==35 or
-              reg['cohort']==AREA_PAIR and len(reg['jobs'])==6 and
-              {(j['id'],j['label']) for j in reg['jobs']}==
-              {(i,arm) for i in AREA_PAIR_IDS for arm in ('NB','TEHM')})
-    require(scope_ok and not list((ROOT/'receipts').glob('*.json')),
+    cohort_scope(reg)
+    require(not list((ROOT/'receipts').glob('*.json')),
             'Wrong batch or prior receipts')
     require(bool(dev.harness.llm_key(Path.home()/'.llm_env')), 'Missing model credential')
     with socket.create_connection((dev.HOST,443),timeout=12) as raw:
@@ -340,12 +419,7 @@ def run():
             dst=ROOT/'receipts'/(name+'.json')
             row=read(dst) if dst.is_file() and dst.stat().st_size else {'name':name}
             if not row.get('ended'):
-                row.update(status='TECHNICAL_WORKER_EXIT',ended=time.time(),exit_code=p.returncode,
-                           repair_residual=dev.repair_residual.unknown('no_terminal_observation'))
-                project=ROOT/'episodes'/name
-                if (project/'reports/resource_ledger.jsonl').exists():
-                    try:dev.settle(row,project)
-                    except Exception as exc:row.update(status='ACCOUNTING_FAILURE',accounting_error=str(exc))
+                dev.worker_exit(row,p.returncode)
                 save(dst,row)
             print('ENDED',name,row['status'],row.get('reason',''),flush=True)
         free=shutil.disk_usage(ROOT).free
@@ -386,4 +460,4 @@ if __name__=='__main__':
                                    area_pair=cli.area_pair,first_cpu=cli.first_cpu,
                                    initial_utilization=cli.initial_utilization)
     elif cli.mode=='run':run()
-    else:dev.worker(cli.index,qualifier=qualify)
+    else:dev.worker(cli.index,qualifier=qualify,scope=cohort_scope)

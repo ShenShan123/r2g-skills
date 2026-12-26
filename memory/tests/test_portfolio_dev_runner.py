@@ -102,3 +102,57 @@ def test_pilot_keeps_registered_cpu_assignment():
         runner.choose_jobs(jobs,64,'unknown')
     with pytest.raises(ValueError):
         runner.choose_jobs(jobs*2,64,'a')
+
+
+def test_partial_unknown_cost_retains_known_components(tmp_path, monkeypatch):
+    monkeypatch.setattr(runner,'ROOT',tmp_path)
+    (tmp_path/'ledgers').mkdir()
+    project=tmp_path/'cell'
+    ledger=project/'reports/resource_ledger.jsonl'
+    ledger.parent.mkdir(parents=True)
+    usages=[(123,None),(-10,3),(True,4),(5,False)]
+    ledger.write_text(''.join(json.dumps(dict(type='llm_request',role='repair',request_bytes=80,
+        model_reported='deepseek-flash',usage_reported=dict(prompt_tokens=a,completion_tokens=b)))+'\n'
+        for a,b in usages))
+    row=dict(status='TECHNICAL_STOP')
+    runner.settle(row,project)
+    assert row['status']=='ACCOUNTING_FAILURE'
+    assert row['costs']['known_tokens']==135
+    assert row['costs']['unknown_requests']==4
+    assert row['token_usage']['total_tokens']=='UNKNOWN'
+
+
+def test_exit_with_truncated_ledger_does_not_break_dispatch(tmp_path,monkeypatch):
+    monkeypatch.setattr(runner,'ROOT',tmp_path)
+    (tmp_path/'ledgers').mkdir()
+    dst=tmp_path/'episodes/cell/reports/resource_ledger.jsonl'
+    dst.parent.mkdir(parents=True)
+    dst.write_text('{"type":')
+    row=runner.worker_exit({'name':'cell'},-9)
+    assert row['status']=='ACCOUNTING_FAILURE' and row['underlying_status']=='TECHNICAL_WORKER_EXIT'
+    assert row['ended'] and row['exit_code']==-9 and row['repair_residual']['status']=='UNKNOWN'
+    assert row['ledger_sha256']==runner.digest(dst)
+
+
+def test_dev_rejects_cohort_before_network_or_worker(tmp_path,monkeypatch):
+    monkeypatch.setattr(runner,'ROOT',tmp_path)
+    (tmp_path/'receipts').mkdir()
+    reg=dict(cohort='sky130hd-soft-stdcell-area-paired-v1',
+             jobs=[dict(id='C00924',name='C00924--NB',label='NB')])
+    monkeypatch.setattr(runner,'registration',lambda *a:reg)
+    monkeypatch.setattr(runner.socket,'create_connection',lambda *a,**kw: pytest.fail('network'))
+    with pytest.raises(ValueError,match='scope'):
+        runner.dispatch()
+    (tmp_path/'dispatch.started').touch()
+    with pytest.raises(ValueError,match='scope'):
+        runner.worker(0)
+    assert not list((tmp_path/'receipts').iterdir())
+
+
+def test_single_dev_task_and_repeated_task_gate():
+    job=dict(id='C00924',name='C00924--SHORT_CARD',label='SHORT_CARD')
+    runner.dev_scope(dict(jobs=[job]))
+    with pytest.raises(ValueError):
+        runner.dev_scope(dict(jobs=[job,job]))
+    with pytest.raises(ValueError):
+        runner.dev_scope(dict(jobs=[dict(job,name='C00924--NB')]))

@@ -21,6 +21,7 @@ from engineer_component_dev import (CODE, ROOT, SKILL, create_cell, digest, exec
                                     harness, ledger_cost, read, read_transition, require,
                                     resolve_area_reference, runtime, save, settings,
                                     validate_code, verdict)
+from experiment_paths import relocated, relocated_pins
 from dynamic_card import VERSION as DYNAMIC
 from engineer_binding import bind_memory
 from engineer_delegation import LIMIT, POLICY
@@ -92,28 +93,33 @@ def prepare(previous, tools, evidence, first_cpu, only_design=None):
     require(not (ROOT/'registration.json').exists(), 'Already registered')
     revision = validate_code()
     gate_check(CODE)
+    previous = relocated(previous)
     old = check_baseline(previous)
     selected = choose_jobs(old["jobs"],first_cpu,only_design)
     online = configure()
     for name in ('inputs','episodes','receipts','work','preflight','online-phase','logs','ledgers','controls'):
         (ROOT/name).mkdir()
     env_file = previous/'code/r2g-skills/signoff-loop/references/env.local.sh'
-    checker = Path(old['jobs'][0]['checker'])
-    require(all(Path(j['checker'])==checker for j in old['jobs']), 'Checker mismatch')
+    checker = relocated(old['jobs'][0]['checker'])
+    expected = relocated_pins({k:v for k,v in old['runtime_pins'].items() if
+        Path(k).name in ('env.local.sh',checker.name) or Path(k).parent.name=='controls'})
+    require(all(relocated(j['checker'])==checker for j in old['jobs']), 'Checker mismatch')
     for src, dest in [(env_file,INPUTS/'env.local.sh'),(checker,INPUTS/'checker.json')]+[
             (previous/'controls'/(j['id']+'.json'),ROOT/'controls'/(j['id']+'.json')) for j,_ in selected]:
         shutil.copyfile(src,dest)
-        require(digest(dest)==old['runtime_pins'][str(src)],'Changed prior data '+str(src))
+        require(digest(dest)==expected[str(src)],'Changed prior data '+str(src))
     save(INPUTS/'budget.json',episode_budget())
     save(INPUTS/'online-budget.json',PHASE_BUDGET)
     if evidence:
         require(isinstance(read(evidence),dict),'Expected a JSON evidence object')
         shutil.copyfile(evidence, INPUTS/'component-evidence.json')
-    history = Path(old['history'])
+    history = relocated(old['history'])
+    source_pins = relocated_pins({k:v for k,v in old['source_pins'].items()
+        if Path(k).is_relative_to(old['history']) or Path(k).name=='manifest.json'})
     external = {str(previous/'registration.json'):digest(previous/'registration.json')}
     for path in history.rglob('*'):
         if path.is_file():
-            external[str(path)] = old['source_pins'][str(path)]
+            external[str(path)] = source_pins[str(path)]
     for path, sha in old['source_pins'].items():
         if Path(path).is_relative_to(tools):
             external[path] = sha
@@ -126,14 +132,14 @@ def prepare(previous, tools, evidence, first_cpu, only_design=None):
     require(set(sum(slots,[]))<=os.sched_getaffinity(0),'CPU set unavailable')
     jobs=[]
     for job, cpus in selected:
-        src = Path(job['template'])
-        require(digest(src/'manifest.json')==old['source_pins'][str(src/'manifest.json')],'Task drift')
+        src = relocated(job['template'])
+        require(digest(src/'manifest.json')==source_pins[str(src/'manifest.json')],'Task drift')
         manifest = read(src/'manifest.json')
         manifest['allowlist'].update(job['allowlist'])
         executor.configure(manifest)
         manifest['allowlist']['R2G_PIN_AVOID'] = dict(type='enum',values=['1'])
         name = job['id']+'--SHORT_CARD'
-        cfg = create_cell(src,manifest,manifest['initial_config'],name,{},cpus)
+        cfg = create_cell(src,manifest,manifest['initial_config'],name,{},cpus,logical_source=job['template'])
         require(cfg['ABC_AREA']=='1' and cfg[executor.ABC]=='5000' and cfg['ADDER_MAP_FILE'],
                 'Expected initial mapped SKY130HD state')
         project = ROOT/'episodes'/name
@@ -161,12 +167,29 @@ def registration(index=None):
     require(digest(path)==(ROOT/'registration.sha256').read_text().strip(),'Registration drift')
     reg = read(path)
     require(validate_code()==reg['revision'] and reg['portfolio_policy']==PORTFOLIO,'Runtime drift')
+    require(reg['platform']=='sky130hd' and reg['clock_ns']==5 and reg['model']=='deepseek-flash'
+            and reg['paper_data'] is False and reg['write_back'] is False
+            and reg['max_requests_per_episode']==3 and reg['max_engineer_trials']==LIMIT
+            and reg['delegation_policy']==POLICY and reg['dynamic_policy']==DYNAMIC
+            and reg['residual_metric']==repair_residual.VERSION,'Experiment contract drift')
+    if index is not None:
+        require(type(index) is int and 0<=index<len(reg['jobs']),'Unregistered worker index')
     gate_check(CODE)
     require(configure()==reg['online'],'Online policy drift')
     for pins in [reg['pins']]+[j['pins'] for i,j in enumerate(reg['jobs']) if index is None or i==index]:
         for name, sha in pins.items():
             require(digest(Path(name))==sha,'Input drift: '+name)
     return reg
+
+
+def dev_scope(reg):
+    """The original pilot cannot dispatch the separate cohort runner's jobs."""
+    jobs=reg.get('jobs',[])
+    require('cohort' not in reg and 1<=len(jobs)<=2
+            and len({j['id'] for j in jobs})==len(jobs)
+            and all(j['id'] in ('C00382','C00924') and j['label']=='SHORT_CARD'
+                    and j['name']==j['id']+'--SHORT_CARD' for j in jobs),
+            'Wrong DEV registration scope')
 
 
 def online_settings(project, job, reg):
@@ -219,12 +242,19 @@ def settle(row, project):
     src=project/'reports/resource_ledger.jsonl'
     dst=ROOT/'ledgers'/(project.name+'.jsonl')
     shutil.copyfile(src,dst)
+    row.update(ledger=str(dst),ledger_sha256=digest(dst))
     events=list(map(json.loads,dst.read_text().splitlines()))
     usage=runtime.request_token_totals(events)
-    audit=runtime.accounting_check(events,list((project/'backend').glob('RUN_*')))
+    # Use the strict per-field subtotals even on interrupted requests. The
+    # historical cost helper also counts tool calls from the project log.
+    costs=ledger_cost(src)
+    costs.update(requests=usage['llm_requests'],unknown_requests=usage['unknown_usage_requests'],
+                 known_tokens=usage['known_input_tokens']+usage['known_output_tokens'])
     charges=sum(e.get('type')=='engineering_trial_charge' for e in events)
-    row.update(ledger=str(dst),ledger_sha256=digest(dst),costs=ledger_cost(src),token_usage=usage,
-               accounting=audit,engineer_charges=charges)
+    row.update(costs=costs,token_usage=usage,engineer_charges=charges)
+    require(digest(src)==row['ledger_sha256'],'Ledger changed during settlement')
+    audit=runtime.accounting_check(events,list((project/'backend').glob('RUN_*')))
+    row['accounting']=audit
     if not audit['passed'] or not usage['measurement_complete'] or usage['llm_requests']>3 or charges>LIMIT:
         row.update(underlying_status=row['status'],status='ACCOUNTING_FAILURE')
     from experience_audit import summarize
@@ -234,9 +264,27 @@ def settle(row, project):
         save(project/'reports/experience_omission.json',summary)
 
 
-def worker(index, *, qualifier=qualify):
+def worker_exit(row,exit_code):
+    """Preserve the failed worker and costs without stopping its peers."""
+    ended=time.time()
+    row.update(status='TECHNICAL_WORKER_EXIT',ended=ended,exit_code=exit_code,
+               repair_residual=repair_residual.unknown('no_terminal_observation'))
+    if type(row.get('started')) in (int,float):
+        row['wall_s']=ended-row['started']
+    project=ROOT/'episodes'/row['name']
+    if (project/'reports/resource_ledger.jsonl').exists():
+        try:
+            settle(row,project)
+        except Exception as exc:
+            row.update(underlying_status='TECHNICAL_WORKER_EXIT',status='ACCOUNTING_FAILURE',
+                       accounting_error=str(exc))
+    return row
+
+
+def worker(index, *, qualifier=qualify, scope=dev_scope):
     require((ROOT/'dispatch.started').is_file(),'Dispatcher must start first')
     reg=registration(index)
+    scope(reg)
     job=reg['jobs'][index]
     project=ROOT/'episodes'/job['name']
     dest=ROOT/'receipts'/(project.name+'.json')
@@ -296,6 +344,7 @@ def worker(index, *, qualifier=qualify):
 
 def dispatch():
     reg=registration()
+    dev_scope(reg)
     require(not (ROOT/'dispatch.started').exists() and not list((ROOT/'receipts').glob('*.json')),
             'Already started')
     with socket.create_connection((HOST,443),timeout=12) as raw:
@@ -316,11 +365,7 @@ def dispatch():
             path=ROOT/'receipts'/(name+'.json')
             row=read(path) if path.exists() and path.stat().st_size else {'name':name}
             if 'ended' not in row:
-                project=ROOT/'episodes'/name
-                row.update(status='TECHNICAL_WORKER_EXIT',exit_code=p.returncode,ended=time.time())
-                if (project/'reports/resource_ledger.jsonl').exists():
-                    settle(row,project)
-                row['repair_residual']=repair_residual.unknown('no_terminal_observation')
+                worker_exit(row,p.returncode)
                 save(path,row)
             rows.append({k:row.get(k) for k in ('name','status','reason','initial','costs','token_usage',
                                                 'engineer_charges','final_observation','repair_residual','wall_s')})

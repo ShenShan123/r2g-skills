@@ -83,3 +83,89 @@ def test_unverified_stock_script_rejected(tmp_path):
     (tmp_path/'1_2_yosys.log').write_text('R2G_STOCK_AREA bad')
     with pytest.raises(ValueError,match='Unverified'):
         audit('synth',dict(ABC_AREA='1',ABC_CLOCK_PERIOD_IN_PS='5'),tmp_path,tmp_path)
+
+
+def test_bound_start_is_arm_independent_but_not_area_or_effective_input_blind(tmp_path):
+    def case(arm,util='80',sdc=b'clock',area=10):
+        p=tmp_path/arm
+        (p/'constraints').mkdir(parents=True)
+        path=p/'constraints/constraint.sdc'
+        path.write_bytes(sdc)
+        cfg=p/'constraints/config.mk'
+        cfg.write_text(f'export SDC_FILE = {path}\n')
+        run=p/'backend'/('RUN_'+arm)
+        run.mkdir(parents=True)
+        eff=run/'effective-config.json'
+        manifest={'source_project':str(p),'initial_config_sha256':cohort.digest(cfg),
+                  'initial_config':{'SDC_FILE':str(path)},
+                  'immutable':{'files':{'constraints/constraint.sdc':'sha256:'+cohort.digest(path)}}}
+        cohort.save(p/'manifest.json',manifest)
+        cohort.save(eff,dict(status='PASS',errors=[],run_dir=str(run),
+                    manifest_sha256=cohort.digest(p/'manifest.json'),project_config_sha256=cohort.digest(cfg),
+                    effective={'CORE_UTILIZATION':{'value':util},'SDC_FILE':{'value':str(path)}}))
+        proof={'proof':dict(run_dir=str(run)),'effective_config_sha256':cohort.digest(eff)}
+        row=dict(initial_proof=proof,fresh_area=dict(core=area,die=12,stdcell=8))
+        return cohort.start_identity(p,manifest,row)
+    first=case('NB')
+    assert first==case('TEHM')
+    assert first!=case('other_area',area=11)
+    assert first!=case('other_util',util='70')
+    assert first!=case('other_sdc',sdc=b'other')
+    with pytest.raises(ValueError):
+        case('missing_area',area=None)
+
+
+def test_no_eligible_pair_is_not_zero_gain_and_zero_loss(tmp_path,monkeypatch):
+    monkeypatch.setattr(cohort,'ROOT',tmp_path)
+    for d in ('controls','receipts'):(tmp_path/d).mkdir()
+    i=cohort.AREA_PAIR_IDS[0]
+    cohort.save(tmp_path/'controls'/(i+'.json'),{'controls':{}})
+    jobs=[]
+    for arm,area in [('NB',10),('TEHM',11)]:
+        name=i+'--'+arm
+        jobs.append(dict(id=i,label=arm,name=name))
+        cohort.save(tmp_path/'receipts'/(name+'.json'),dict(ended=True,status='NOT_ACCEPTED',pair_ready=True,
+            starting_signature={'error':'DPL-0036'},fresh_area=dict(core=area,die=12,stdcell=8)))
+    cohort.report(dict(jobs=jobs,cohort=cohort.AREA_PAIR,initial_core_utilization_pct=80),{},[],'ENDED')
+    r=cohort.read(tmp_path/'comparison.json')
+    assert r['matched_n']==0 and r['paired_gains'] is None and r['paired_regressions'] is None
+
+
+def test_historical_cohort_separates_measured_residual_and_technical_stop(tmp_path,monkeypatch):
+    monkeypatch.setattr(cohort,'ROOT',tmp_path)
+    for d in ('controls','receipts'):(tmp_path/d).mkdir()
+    jobs=[]
+    for i,(status,value) in enumerate([('NOT_ACCEPTED',None),('TECHNICAL_STOP',.4),('ACCEPTED',0)]):
+        key=str(i)
+        jobs.append(dict(id=key,label='TEHM',name=key))
+        cohort.save(tmp_path/'controls'/(key+'.json'),{'controls':{'NB':{'residual':.2},'TM0':{'residual':.1}}})
+        cohort.save(tmp_path/'receipts'/(key+'.json'),dict(ended=True,status=status,pair_ready=True,
+                    repair_residual={'status':'MEASURED','fraction':value}))
+    cohort.report(dict(jobs=jobs,cohort=cohort.VERSION),{},[],'ENDED')
+    r=cohort.read(tmp_path/'comparison.json')
+    assert r['measured']==2 and r['residual_measured']==1 and r['mean_residual']==0
+    assert r['arm_totals']['TEHM']['technical_stops']==1 and r['rows'][1]['residual'] is None
+
+
+def test_scope_rejects_cross_dispatch_and_wrong_labels():
+    jobs=[dict(id=i,name=i+'--'+a,label=a) for i in cohort.AREA_PAIR_IDS for a in ('NB','TEHM')]
+    cohort.cohort_scope(dict(cohort=cohort.AREA_PAIR,jobs=jobs))
+    for scope,changed in [(cohort.VERSION,jobs),(cohort.AREA_PAIR,jobs[:-1]),
+                          (cohort.AREA_PAIR,[*jobs[:-1],jobs[0]]),
+                          (cohort.VERSION,[dict(id=f'C{i:05d}',label='NB',name=f'C{i:05d}--NB') for i in range(35)])]:
+        with pytest.raises(ValueError):
+            cohort.cohort_scope(dict(cohort=scope,jobs=changed))
+
+
+def test_new_pair_requires_both_execution_identities():
+    area=dict(core=10,die=11,stdcell=9)
+    a=dict(starting_signature={'error':'GRT-0116'},fresh_area=area,
+           starting_inputs=dict(fresh_area=area,inputs_sha256='a'*64))
+    policy={'pairing_policy':'effective-inputs-and-floorplan-v1'}
+    assert cohort._same_start(policy,a,dict(a))
+    for wrong in [None,{},dict(a['starting_inputs'],inputs_sha256='b'*64)]:
+        assert not cohort._same_start(policy,a,dict(a,starting_inputs=wrong))
+    assert not cohort._same_start(policy,a,dict(a,starting_signature=None))
+    assert not cohort._same_start(policy,a,dict(a,fresh_area=None))
+    missing=dict(a,starting_inputs=None)
+    assert not cohort._same_start(policy,missing,missing)

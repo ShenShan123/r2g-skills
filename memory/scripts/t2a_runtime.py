@@ -334,7 +334,25 @@ def request_token_totals(events):
     Read the arm's request ledger once: phase mirrors, holds and cache subcategories
     are not extra costs. Missing usage stays UNKNOWN with known subtotals/coverage.
     """
-    requests=[e for e in events if e.get('type')=='llm_request']
+    # A provider call may have settled just before the worker died. Preserve
+    # its count, but only the actual provider record can make the usage known.
+    requests = []
+    recorded = set()
+    charged = set()
+    for event in events:
+        hid = event.get('hold_id')
+        identified = isinstance(hid, str) and bool(hid)
+        if event.get('type') == 'llm_request':
+            if identified:
+                if hid in recorded:
+                    continue  # accounting_check rejects duplicates separately
+                recorded.add(hid)
+            requests.append(event)
+        elif event.get('type') == 'budget_settle' and identified:
+            actual = event.get('actual')
+            if isinstance(actual, dict) and actual.get('llm_requests') == 1:
+                charged.add(hid)
+    requests.extend({} for _ in charged - recorded)
     known_in=known_out=complete=0
     inputs=[];outputs=[]
     for request in requests:
@@ -343,8 +361,7 @@ def request_token_totals(events):
         values=[]
         for key in ('prompt_tokens','completion_tokens'):
             value=usage.get(key)
-            valid=(isinstance(value,(int,float)) and not isinstance(value,bool)
-                   and math.isfinite(value) and value>=0)
+            valid=_resource_count(value)
             values.append(value if valid else None)
         inputs.append(values[0]);outputs.append(values[1])
         if values[0] is not None:known_in+=values[0]
@@ -750,27 +767,113 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
     return records,last
 
 
+def _resource_count(value):
+    return (type(value) is int and value >= 0 or
+            type(value) is float and value >= 0 and value.is_integer())
+
+
+def _request_audit(events, errors):
+    """Reconcile the local ledger only. A phase mirror is not a second request."""
+    policy = online_policy()
+    ceiling = policy['input_bytes_ceiling']
+    holds, settlements, requests = {}, {}, {}
+    turns = sent = detailed = 0
+    valid = True
+    stamp = None
+    for event in events:
+        kind = event.get('type')
+        if kind == 'request_policy':
+            stamp = event
+            continue
+        if kind not in ('budget_hold', 'budget_settle', 'llm_request'):
+            continue
+        hid = event.get('hold_id')
+        identified = isinstance(hid, str) and bool(hid)
+        if not identified:
+            valid = False
+            hid = None
+        if kind == 'budget_hold':
+            if hid in holds:
+                valid = False
+            holds[hid] = event.get('needs')
+        elif kind == 'budget_settle':
+            actual = event.get('actual')
+            if hid not in holds or hid in settlements or not isinstance(actual, dict):
+                valid = False
+            actual = actual if isinstance(actual, dict) else {}
+            settlements[hid] = actual
+            repairs = actual.get('repair_attempts', 0)
+            if _resource_count(repairs):
+                turns += int(repairs)
+            else:
+                valid = False
+            count = actual.get('llm_requests', 0)
+            if _resource_count(count) and count in (0, 1):
+                sent += int(count)
+            else:
+                valid = False
+        else:
+            detailed += 1
+            if hid in requests or hid not in holds:
+                valid = False
+            usage = event.get('usage_reported')
+            size = event.get('request_bytes')
+            # The registered agent policy must be present for this request.
+            # A ledger entry alone cannot lift an O1 client's byte limit.
+            covered = (ceiling is not None or
+                       stamp is not None and all(k in stamp and stamp[k] == v for k, v in policy.items()))
+            stamp = None
+            if (event.get('model_mismatch') or event.get('model_reported') not in
+                    ('deepseek-flash', 'deepseek-v4.1-flash') or not _resource_count(size)
+                    or not covered or (ceiling is not None and size > ceiling)
+                    or not isinstance(usage, dict) or
+                    not all(_resource_count(usage.get(k)) for k in ('prompt_tokens','completion_tokens'))):
+                errors.append('provider identity/input/usage violation')
+            requests[hid] = usage if isinstance(usage, dict) else {}
+    if set(holds) != set(settlements):
+        valid = False
+    for hid, actual in settlements.items():
+        needs = holds.get(hid)
+        if not isinstance(needs, dict):
+            valid = False
+            continue
+        if 'llm_requests' not in needs:
+            if hid in requests or any(k in actual for k in ('llm_requests','tokens_in','tokens_out')):
+                valid = False
+            continue
+        if (not _resource_count(needs['llm_requests']) or needs['llm_requests'] != 1 or
+                'llm_requests' not in actual):
+            valid = False
+        if actual.get('llm_requests') == 0:
+            # A deadline may cancel a reservation before dispatch.
+            if hid in requests or any(not _resource_count(actual.get(k)) or actual[k] != 0
+                                      for k in ('tokens_in','tokens_out')):
+                valid = False
+            continue
+        usage = requests.get(hid)
+        if usage is None or not all(_resource_count(actual.get(k)) and actual[k] == usage.get(field)
+                                     for k, field in [('tokens_in','prompt_tokens'),('tokens_out','completion_tokens')]):
+            valid = False
+    if not valid or sent != detailed:
+        errors.append('open holds or request/settlement mismatch')
+    if turns > policy['repair_generations']:
+        errors.append('repair opportunities exceeded')
+    if ceiling is None and max(sent, detailed) > policy['total_online_requests']:
+        errors.append('online opportunities exceeded')
+    return turns, max(sent, detailed), valid and sent == detailed
+
+
 def accounting_check(events, run_dirs):
-    """Fail-closed formal-run gate; all records/holds, not just successful episodes."""
-    flows=[e for e in events if e.get('type')=='flow_run']
-    charges=[e for e in events if e.get('type')=='budget_charge' and e.get('resource')=='flows']
-    requests=[e for e in events if e.get('type')=='llm_request']
-    settled={e['hold_id'] for e in events if e.get('type')=='budget_settle'}
-    holds={e['hold_id'] for e in events if e.get('type')=='budget_hold'}
-    errors=[]
-    if (len(flows)!=len(charges) or len(flows)!=len(run_dirs) or len({e['run_dir'] for e in flows})!=len(flows)
-        or {e['run_dir'] for e in flows} != {str(p) for p in run_dirs}):
+    """Require complete evidence for each admitted flow and each paid request."""
+    flows = [e.get('run_dir') for e in events if e.get('type') == 'flow_run']
+    charges = [e for e in events if e.get('type')=='budget_charge' and e.get('resource')=='flows']
+    errors = []
+    if (len(flows) != len(charges) or len(flows) != len(run_dirs)
+            or any(not isinstance(path, str) or not path for path in flows)
+            or len(set(flows)) != len(flows) or set(flows) != {str(p) for p in run_dirs}
+            or any(not _resource_count(e.get('amount')) or e['amount'] != 1 for e in charges)):
         errors.append('flow/run/charge correspondence')
-    if holds-settled:errors.append('open holds')
-    turns=sum(e.get('actual',{}).get('repair_attempts',0) for e in events if e.get('type')=='budget_settle')
-    if turns>3:errors.append('repair opportunities exceeded')
-    for r in requests:
-        usage=r.get('usage_reported')
-        if (r.get('model_mismatch') or r.get('model_reported') not in ('deepseek-flash','deepseek-v4.1-flash')
-            or r.get('request_bytes',float('inf'))>ONLINE_INPUT_BYTES or not isinstance(usage,dict)
-            or not all(isinstance(usage.get(k),(int,float)) and not isinstance(usage.get(k),bool)
-                       and math.isfinite(usage[k]) and usage[k]>=0 for k in ('prompt_tokens','completion_tokens'))):
-            errors.append('provider identity/input/usage violation')
-    return {'passed':not errors,'errors':errors,'flows':len(flows),'llm_requests':len(requests),
-            'repair_attempts':turns,'zero_repair_success_possible':turns==0,
-            'zero_online_requests':len(requests)==0}
+    turns, count, reconciled = _request_audit(events, errors)
+    return {'passed':not errors, 'errors':errors, 'flows':len(flows), 'llm_requests':count,
+            'repair_attempts':turns, 'zero_repair_success_possible':reconciled and turns==0,
+            'zero_online_requests':reconciled and count==0}
