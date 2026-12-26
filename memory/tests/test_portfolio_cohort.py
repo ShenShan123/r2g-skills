@@ -200,7 +200,7 @@ def test_copied_or_altered_receipt_cannot_create_a_gain(tmp_path,monkeypatch):
                  ended=True,pair_ready=True,status='NOT_ACCEPTED')
         cohort.save(tmp_path/'receipts'/(name+'.json'),row)
     receipt=tmp_path/'receipts'/(jobs[-1]['name']+'.json')
-    for edits in ({},{'label':'NB'},{'ledger_sha256':'0'*64},
+    for edits in ({},{'label':'NB'},{'ledger_sha256':'0'*64},{'costs':dict(row['costs'],tool_calls=999)},
                   {'costs':dict(row['costs'],known_tokens=999)},{'accounting':{'passed':False}}):
         cohort.save(receipt,{**row,'status':'ACCEPTED',**edits})
         cohort.report(reg,{},[],'ended')
@@ -210,6 +210,54 @@ def test_copied_or_altered_receipt_cannot_create_a_gain(tmp_path,monkeypatch):
             assert result['rows'][1]['status']=='TECHNICAL_RECEIPT_ERROR'
             assert result['arm_totals']['TEHM']['technical_stops']==1
             assert result['rows'][1]['known_tokens']!=999
+    # Both arms claiming the same wrong digest must also fail comparison.
+    expected='a'*64
+    for a,b,n in [(expected,expected,1),(expected,None,0),('b'*64,'b'*64,0)]:
+        for j,h in zip(jobs,(a,b)):
+            name=j['name']
+            ledger=tmp_path/'ledgers'/(name+'.jsonl')
+            case=dict(row,**j,project=str(tmp_path/'episodes'/name),ledger=str(ledger),
+                      ledger_sha256=cohort.digest(ledger),toolchain_before=h,toolchain_after=h)
+            cohort.save(tmp_path/'receipts'/(name+'.json'),case)
+        cohort.report(dict(reg,shared_toolchain_sha256=expected),{},[],'ended')
+        result=cohort.read(tmp_path/'comparison.json')
+        assert result['matched_n']==result['shared_tool_pairs']==n
+        assert result['arm_totals']['TEHM']['ended']==1
+        assert result['toolchain_unverified']==([] if n else [i])
+        assert result['tehm_minus_r2g']['flows']==(0 if n else None)
+
+
+def test_tool_counts_use_strict_log_only_for_unmetered_calls(tmp_path):
+    log=tmp_path/'eval_arm.log'
+    log.write_text('[strict-signoff] drc\n[strict-signoff] lvs\n')
+    events=[dict(type='checker_run',source='strict_signoff'),dict(type='checker_run',source='other'),
+            dict(type='tool_call')]
+    counts=cohort.tool_counts(events,log)
+    assert counts['tool_calls']==4 and counts['legacy_strict_checker_calls_reconstructed']==1
+
+
+def test_rollback_alone_and_unverified_results_are_not_observed_regressions():
+    def attempt(n,*reasons):
+        return dict(sequence=n,flow_launched=True,rolled_back=True,
+                    comparison=dict(regressions=list(reasons),unknowns=[]))
+    events=[dict(type='repair_candidate',**attempt(1)),
+            dict(type='engineering_local_candidate',execution=attempt(2,'area','wns')),
+            dict(type='memory_candidate',execution=dict(attempt(3),status='UNVERIFIED')),
+            dict(type='repair_candidate',flow_launched=False)]
+    report=cohort.attempt_evidence(events,{})
+    assert report['harmful_observed']==report['harm_unknown']==1
+    assert report['rolled_back']==report['launched']==3
+    assert cohort.attempt_evidence([], {})['harmful_observed'] is None
+    assert cohort.attempt_evidence(events[2:],{})['harmful_observed'] is None
+    assert cohort.attempt_evidence(events+[events[0]],{}) is None
+
+
+def test_native_regression_survives_unmeasured_downstream_checks():
+    event=dict(type='repair_candidate',sequence=2,flow_launched=True,status='FAILED_NATIVE',
+               comparison=dict(unknowns=['drc:unmeasured_post'],regressions=['orfs_regression:complete->fail']))
+    result=cohort.attempt_evidence([event],{})
+    assert result['harmful_observed']==result['incomplete_comparisons']==1
+    assert result['harm_unknown']==0
 
 
 def test_isolation_recheck_requires_bound_prior_and_both_arms():

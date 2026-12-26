@@ -26,6 +26,7 @@ from dynamic_card import VERSION as DYNAMIC
 from engineer_binding import bind_memory
 from engineer_delegation import LIMIT, POLICY
 import repair_residual
+import shared_toolchain
 from portfolio_card import VERSION as PORTFOLIO
 from skill_observation import observation_for, select
 from t2_agent_dispatch import episode_budget
@@ -179,6 +180,9 @@ def registration(index=None):
     for pins in [reg['pins']]+[j['pins'] for i,j in enumerate(reg['jobs']) if index is None or i==index]:
         for name, sha in pins.items():
             require(digest(Path(name))==sha,'Input drift: '+name)
+    if 'shared_toolchain_sha256' in reg:
+        require(shared_toolchain.identity(reg['pins'],ROOT,Path(reg['tools']),reg['platform'])
+                ==reg['shared_toolchain_sha256'],'Shared toolchain mismatch')
     return reg
 
 
@@ -327,6 +331,8 @@ def worker(index, *, qualifier=qualify, scope=dev_scope):
     dest=ROOT/'receipts'/(project.name+'.json')
     dest.touch(exist_ok=False)
     row=dict(job,status='RUNNING',project=str(project),started=time.time(),pid=os.getpid())
+    if 'shared_toolchain_sha256' in reg:
+        row['toolchain_before']=reg['shared_toolchain_sha256']
     save(dest,row)
     try:
         os.sched_setaffinity(0,job['cpus'])
@@ -374,6 +380,14 @@ def worker(index, *, qualifier=qualify, scope=dev_scope):
             settle(row,project)
         except Exception as exc:
             row.update(underlying_status=row['status'],status='ACCOUNTING_FAILURE',accounting_error=str(exc))
+        if 'shared_toolchain_sha256' in reg:
+            try:
+                row['toolchain_after']=shared_toolchain.identity(
+                    reg['pins'],ROOT,Path(reg['tools']),reg['platform'],recheck=True)
+            except (OSError,ValueError) as exc:
+                row.update(toolchain_error=str(exc),pair_ready=False)
+                if row['status'] in ('ACCEPTED','NOT_ACCEPTED'):
+                    row.update(underlying_status=row['status'],status='TECHNICAL_TOOLCHAIN_DRIFT')
         row['repair_residual']=repair_residual.measure(row,(row.get('final_observation') or {}).get('setup_wns'))
         row.update(ended=time.time(),wall_s=time.time()-row['started'])
         save(dest,row)

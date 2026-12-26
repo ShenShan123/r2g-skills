@@ -16,6 +16,7 @@ import time
 from engineer_component_dev import (CODE, ROOT, SKILL, capture, digest, harness, ledger_cost,
                                     read, require, runtime, save, validate_code)
 import asap7_platform as ap
+from shared_toolchain import identity
 from engineer_options import asap7_offline_reference, physical_reference
 from t2_agent_verdict import native_failure
 from t2_attempt_feedback import read_bound_failure
@@ -67,6 +68,7 @@ def hashes(tools, projects, *, source_files=None):
         files.extend(sorted((p/'rtl').iterdir()))
     env = environment(projects[0], tools, [0])
     files.extend(Path(env[key]) for key in ('YOSYS_EXE','OPENROAD_EXE','STA_EXE','KLAYOUT_CMD'))
+    files.append(tools/'tehm-toolchain/yosys/bin/yosys-abc')
     return {str(p):digest(p) for p in files}
 
 
@@ -122,6 +124,7 @@ def prepare(tools, names):
         jobs[name] = dict(clock_ns=ns,utilization=utilization,changes=edit,libraries=ap.verify_libraries(result['effective']))
     reg = dict(revision=revision,tools=str(tools),cpus=cpus,jobs=jobs,paper_data=False,
                online_requests=0,write_back=False,capability=ap.capability(FLOW),pins=hashes(tools,projects))
+    reg['shared_toolchain_sha256'] = identity(reg['pins'], ROOT, tools, 'asap7')
     save(ROOT/'registration.json',reg)
     (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
     print('Registered',', '.join(names),'for offline integration only')
@@ -198,6 +201,8 @@ def run():
     require(reg['revision']==validate_code() and not reg['paper_data'] and not reg['write_back']
             and reg['online_requests']==0 and len(projects)==len(reg['jobs'])>0,
             'Invalid smoke scope')
+    common = identity(reg['pins'], ROOT, tools, 'asap7')
+    require(common == reg['shared_toolchain_sha256'], 'Shared toolchain mismatch')
     os.sched_setaffinity(0, reg['cpus'])
     (ROOT/'started').touch(exist_ok=False)
     for project in projects:
@@ -205,12 +210,14 @@ def run():
         ledger = project/'reports/resource_ledger.jsonl'
         require(not ledger.exists() and not any((project/'backend').iterdir()),'Never repeat a started project')
         require(hashes(tools,projects)==reg['pins'],'Input drift before '+name)
-        row = dict(name=name,status='TECHNICAL_STOP',paper_data=False,started=time.time())
+        row = dict(name=name,status='TECHNICAL_STOP',paper_data=False,started=time.time(),
+                   toolchain_before=common)
         path = ROOT/'receipts'/(name+'.json')
         path.touch(exist_ok=False)
         try:
             execute(project,tools,reg['cpus'],reg['jobs'][name],row)
             require(hashes(tools,projects)==reg['pins'] and validate_code()==reg['revision'],'Input drift after '+name)
+            row['toolchain_after'] = common
             events=[json.loads(x) for x in ledger.read_text().splitlines()]
             row['accounting']=runtime.accounting_check(events,list((project/'backend').glob('RUN_*')))
             require(row['accounting']['passed'] and row['accounting']['flows']==1

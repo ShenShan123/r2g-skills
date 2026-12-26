@@ -12,6 +12,7 @@ import time
 from engineer_component_dev import (CODE, ROOT, SKILL, capture, digest, harness, ledger_cost,
                                     read, require, resolve_area_reference, runtime, save, validate_code)
 from asap7_smoke import FLOW, bind, hashes
+from shared_toolchain import identity
 import asap7_platform as ap
 from t2_agent_verdict import native_failure
 from t2_attempt_feedback import read_bound_failure
@@ -118,7 +119,10 @@ def prepare(tools):
         libs = ap.verify_libraries(result['effective'])
         jobs[name] = dict(inputs=ident,cpus=group,libraries=libs,source_files=list(map(str,source)),
                           pins=hashes(tools,[project],source_files=source))
+    common = {identity(job['pins'], ROOT, tools, 'asap7') for job in jobs.values()}
+    require(len(common)==1, 'Toolchain differs between qualification tasks')
     reg = dict(revision=revision,scope='ASAP7_U80_QUALIFICATION_ONLY',paper_data=False,
+               shared_toolchain_sha256=common.pop(),
                write_back=False,tools=str(tools),jobs=jobs,online_requests=0,
                formal_launch_allowed=False,capability=ap.capability(FLOW),budget=BUDGET)
     save(ROOT/'registration.json',reg)
@@ -139,7 +143,9 @@ def verify(name):
     p = ROOT/'episodes'/name
     require(hashes(tools,[p],source_files=list(map(Path,job['source_files'])))==job['pins'],
             'Registration input drift')
-    return p,tools,job
+    common = identity(job['pins'], ROOT, tools, 'asap7')
+    require(common==reg['shared_toolchain_sha256'], 'Shared toolchain mismatch')
+    return p,tools,job,common
 
 
 def record_terminal(p,job,env,row):
@@ -184,7 +190,7 @@ def record_terminal(p,job,env,row):
 
 
 def run(name):
-    p,tools,job=verify(name)
+    p,tools,job,common=verify(name)
     os.sched_setaffinity(0,job['cpus'])
     os.chdir(p/'.orfs-work')
     env=bind(p,tools,job['cpus'])
@@ -193,12 +199,13 @@ def run(name):
     path=ROOT/'receipts'/(name+'.json')
     (ROOT/'receipts'/(name+'.started')).touch(exist_ok=False)
     row=dict(name=name,paper_data=False,write_back=False,formal_launch_allowed=False,
-             status='TECHNICAL_STOP',started=time.time())
+             status='TECHNICAL_STOP',started=time.time(),toolchain_before=common)
     save(path,{**row,'status':'RUNNING'})
     try:
         runtime.event(harness,p,'attempt_start',dict(arm='QUALIFICATION',id=name,online_request_cap=0))
         status=record_terminal(p,job,env,row)
-        verify(name)
+        _,_,_,row['toolchain_after']=verify(name)
+        require(row['toolchain_after']==common,'Toolchain changed during qualification')
         events=[json.loads(s) for s in ledger.read_text().splitlines()]
         check=runtime.accounting_check(events,list((p/'backend').glob('RUN_*')))
         row['accounting']=check

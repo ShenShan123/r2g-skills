@@ -17,6 +17,8 @@ import sys
 import time
 
 import engineer_portfolio_dev as dev
+import shared_toolchain
+from t2_nb_followup import tool_counts
 from engineer_component_dev import CODE, ROOT, cfg_text, digest, read, require, save
 from experiment_paths import relocated, relocated_pins, verify_migrated_inputs
 from t2a_envelope import effective_config
@@ -324,6 +326,8 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
         for file in (platform/'fastroute.tcl',platform/'config.mk'):
             reg['pins'][str(file)] = digest(file)
         reg['pairing_policy'] = 'effective-inputs-and-floorplan-v1'
+        reg['tools'] = str(tools)
+        reg['shared_toolchain_sha256'] = shared_toolchain.identity(reg['pins'],ROOT,tools,reg['platform'])
         reg['area_protocol']={'stdcell_max_rel_increase':None,'stdcell_soft_rel_increase':.55,
                              'core_max_rel_increase':1.,'die_max_rel_increase':1.,
                              'reference':'initial_2_1_floorplan','write_back':False}
@@ -363,6 +367,8 @@ def _arm_totals(rows, registered):
 
 
 def _same_start(reg,a,b):
+    if 'shared_toolchain_sha256' in reg and not shared_toolchain.matched(reg['shared_toolchain_sha256'],a,b):
+        return False
     strict=reg.get('pairing_policy')=='effective-inputs-and-floorplan-v1'
     if strict or reg.get('initial_core_utilization_pct') is not None:
         if not a['starting_signature'] or a['starting_signature']!=b['starting_signature']:
@@ -376,6 +382,38 @@ def _same_start(reg,a,b):
                 or inputs.get('fresh_area')!=a['fresh_area'] or inputs!=b['starting_inputs']):
             return False
     return True
+
+
+def attempt_evidence(events, row):
+    """Count observed effects per launched candidate. Never infer avoided harm."""
+    from experience_audit import summarize
+    seen=set()
+    harmful=rolled_back=incomplete=unknown=0
+    for event in events:
+        if event.get('type') not in ('repair_candidate','memory_candidate','engineering_local_candidate'):
+            continue
+        x=event if event['type']=='repair_candidate' else event.get('execution') or {}
+        if x.get('flow_launched') is False:
+            continue
+        seq=x.get('sequence')
+        if x.get('flow_launched') is not True or type(seq) is not int or seq in seen:
+            return None
+        seen.add(seq)
+        rolled_back+=x.get('rolled_back') is True
+        comp=x.get('comparison') or {}
+        partial=(x.get('status')=='UNVERIFIED' or comp.get('unknowns')!=[]
+                 or not isinstance(comp.get('regressions'),list))
+        incomplete+=partial
+        # A verified complete -> native abort is harmful even when downstream
+        # checks could not run. Preserve both facts, as in the main table.
+        if isinstance(comp.get('regressions'),list) and comp['regressions']:
+            harmful+=1
+        elif partial:
+            unknown+=1
+    summary=summarize(events,row)
+    return dict(launched=len(seen),rolled_back=rolled_back,harmful_observed=harmful if len(seen)>unknown else None,
+                incomplete_comparisons=incomplete,harm_unknown=unknown,experience_counts=(summary or {}).get('counts'),
+                experience_complete=(summary or {}).get('complete'))
 
 
 def checked_receipt(job,row):
@@ -398,11 +436,12 @@ def checked_receipt(job,row):
         usage=dev.runtime.request_token_totals(events)
         known=dict(known_tokens=usage['known_input_tokens']+usage['known_output_tokens'],
                    unknown_requests=usage['unknown_usage_requests'],requests=usage['llm_requests'],
+                   tool_calls=tool_counts(events,project/'eval_arm.log')['tool_calls'],
                    flows=sum(e.get('type')=='budget_charge' and e.get('resource')=='flows' for e in events))
         require((row.get('accounting') or {}).get('passed') is True and usage['measurement_complete']
                 and all(type(row['costs'][k]) is int and row['costs'][k]==v for k,v in known.items()),
                 'Episode ledger and costs disagree')
-        return row
+        return dict(row,attempt_evidence=attempt_evidence(events,row))
     except (OSError,ValueError,KeyError,TypeError,AttributeError) as exc:
         return dict(status='TECHNICAL_RECEIPT_ERROR',reason=str(exc),pair_ready=False,costs=known)
 
@@ -439,6 +478,8 @@ def report(reg, active, pending, phase):
         output.append(dict(id=job['id'],arm=job['label'],status=r['status'],reason=r.get('reason'),pair_ready=r.get('pair_ready'),
             initial_rc=r.get('initial_rc'),initial_native_failure=r.get('initial_native_failure'),
             fresh_area=r.get('fresh_area'),starting_inputs=r.get('starting_inputs'),
+            toolchain_before=r.get('toolchain_before'),toolchain_after=r.get('toolchain_after'),
+            attempt_evidence=r.get('attempt_evidence') if measured else None,
             starting_signature=r.get('starting_signature'),initial_accepted=(r.get('initial') or {}).get('accepted'),
             remaining=m.get('remaining'),new=m.get('new'),residual=m.get('fraction'),setup_residual=m.get('setup_deficit_fraction'),
             initial_wns=m.get('initial_wns_ns'),final_wns=m.get('final_wns_ns'),
@@ -458,15 +499,28 @@ def report(reg, active, pending, phase):
         # A native failure is a measured outcome without a signoff residual.
         # The old 20% hard-area control is never a paired result for this pilot.
         pairs=[]
+        expected=reg.get('shared_toolchain_sha256')
+        comparison['shared_toolchain_sha256']=expected
+        comparison['toolchain_unverified']=[]
         for i in paired_ids(reg):
             group=[x for x in eligible if x['id']==i]
             arms={x['arm']:x for x in group}
             if len(group)!=2 or set(arms)!={'NB','TEHM'}:
                 continue
+            if not shared_toolchain.matched(expected,*group):
+                comparison['toolchain_unverified'].append(i)
             if not _same_start(reg,arms['NB'],arms['TEHM']):
                 continue
             pairs.append({'id':i,**arms})
         comparison['matched_pairs']=pairs
+        # Legacy reports retain their original pairs, without new causal attribution.
+        verified=[p for p in pairs if shared_toolchain.matched(expected,p['NB'],p['TEHM'])]
+        comparison['shared_tool_pairs']=len(verified)
+        comparison['tehm_minus_r2g']={
+            k:sum(p['TEHM'][k]-p['NB'][k] for p in verified)
+            if verified and all(type(p[a][k]) is int and p[a][k]>=0 and p[a]['unknown_requests']==0
+                                for p in verified for a in ('TEHM','NB')) else None
+            for k in ('requests','known_tokens','flows','tool_calls')}
         comparison.update(matched_n=len(pairs),
             paired_gains=sum(p['TEHM']['status']=='ACCEPTED' and p['NB']['status']=='NOT_ACCEPTED' for p in pairs) if pairs else None,
             paired_regressions=sum(p['NB']['status']=='ACCEPTED' and p['TEHM']['status']=='NOT_ACCEPTED' for p in pairs) if pairs else None)
