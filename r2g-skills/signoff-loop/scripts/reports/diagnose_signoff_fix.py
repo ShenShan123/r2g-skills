@@ -303,7 +303,9 @@ def _route_layer_strategies(cfg: dict, exclude: set) -> list:
              "rationale": ("Global routing stays congested where more area cannot help: lower the "
                            "routing-layer capacity adjustment to 0.10 so global routing can use more "
                            "of each layer; detailed routing and DRC still decide."),
-             "config_edits": edits, "rerun_from": "route", "recheck": "route", "auto_apply": True}]
+             "config_edits": edits,
+             "rerun_from": ("floorplan" if os.getenv("R2G_ROUTE_POLICY")=="explicit-hook-v1" else "route"),
+             "recheck": "route", "auto_apply": True}]
 
 
 def _route_strategies(cfg: dict, exclude: set, *, to_floor: bool = False,

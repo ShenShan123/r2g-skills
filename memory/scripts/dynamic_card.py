@@ -96,7 +96,7 @@ class DynamicCard(ShortCard):
             return 'unverified_index_or_independence'
         action = decision['candidate']
         edits = action['config_edits']
-        move = key(action['rerun_from'],edits)
+        move = key(action['rerun_from'],edits,manifest=vars(self).get('manifest'))
         budget = self.engineering_delegation
         if budget.scope(move) in budget.excluded or budget.scope(move) in budget.tried:
             return 'already_tried_or_declined'

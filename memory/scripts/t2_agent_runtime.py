@@ -598,7 +598,9 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
         if paired_prompt or (arm=='TM0' and getattr(memory,'portfolio_policy',None) in (
                 'portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12')):
             from compact_engineer_request import messages as compact_messages
-            messages=compact_messages(H.CFG['platform'],observation,transcript,context)
+            messages=compact_messages(H.CFG['platform'],observation,transcript,context,
+                bound_routing=bool(paired_prompt and manifest.get('routing_policy')=='explicit-hook-v1'
+                                   and env.get('R2G_ROUTE_POLICY')=='explicit-hook-v1'))
         else:
             messages=[{'role':'system','content':instructions(H,H.CFG['platform'],manifest)},*transcript,
                       {'role':'user','content':'Current evidence:\n'+json.dumps(observation,sort_keys=True,separators=(',',':'))+

@@ -2,7 +2,7 @@
 import json
 from hashlib import sha256
 from engineering_pack import args,area_view,bound_trials,forecast,family,number
-from engineer_options import key,priority
+from engineer_options import key,priority,reference_stage
 from dynamic_card import DynamicCard
 from engineer_delegation import Delegation
 from engineer_memory import EngineerMemory
@@ -336,7 +336,6 @@ class PortfolioCard(DynamicCard):
         return hits[0] if len(hits)==1 else None
 
     def present_menu(self,observation):
-        from engineer_executor import restart
         cards=[]
         self.offers={}
         from experience_audit import current
@@ -344,7 +343,7 @@ class PortfolioCard(DynamicCard):
             offer=self._offer(o,token)
             a=args(o)
             card=dict(id=o['id'],tool_id=offer['tool_id'],source='engineer_experience',
-                       authority='optional_reference',set=a['set'],unset=[],rerun_from=restart(a['rerun_from'],a),
+                       authority='optional_reference',set=a['set'],unset=[],rerun_from=a['rerun_from'],
                        why=o.get('difference',o['current_match']),risk=o['risk'],
                        area=forecast(o, self.adder_evidence,
                                      (getattr(self.base, 'repair_context', None) or {}).get('deficit_ns')))
@@ -422,7 +421,8 @@ class PortfolioCard(DynamicCard):
             matches = [v for v in self.offers.values() if all(
                 k in edit and str(edit[k]) == str(value)
                 for k, value in args(v['card'])['set'].items())]
-            same_stage = [v for v in matches if args(v['card'])['rerun_from'] == a.get('rerun_from')]
+            stage = reference_stage(a.get('rerun_from'), edit, vars(self).get('manifest'))
+            same_stage = [v for v in matches if args(v['card'])['rerun_from'] == stage]
             hits = same_stage or matches
             # Focus only identifies the reference. The verifier checks the actual edit.
             if len(hits) == 1:

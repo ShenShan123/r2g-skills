@@ -290,3 +290,10 @@ def test_memory_is_suspended_after_two_failed_steps(tmp_path):
 def test_catalogue_only_session_is_unchanged(tmp_path):
     r, state = _containment_project(tmp_path, ["cat_fix"])
     assert r.returncode == 0 and "memory" not in r.stdout
+
+
+def test_paired_layer_adjustment_starts_where_hook_runs(monkeypatch):
+    monkeypatch.setenv('R2G_ROUTE_POLICY','explicit-hook-v1')
+    strategy, = dsf._route_layer_strategies({}, set())
+    assert strategy['rerun_from']=='floorplan'
+    assert strategy['recheck']=='route'

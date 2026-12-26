@@ -73,7 +73,23 @@ def physical_reference(current, manifest, transition=None):
     density_adjusted = bool(current.get('last_density_adjustment'))
     if density_adjusted:
         guidance += ' A density request below the measured lower bound is clamped.'
-    if current.get('routing_hook_sourced'):
+    # Only a verified, rolled-back CTS trial can supply routing evidence
+    # while the current design is still blocked in CTS.
+    trial = signature.startswith('cts:') and bool(followup)
+    routed = transition['attempt_result_before_rollback'] if trial else current
+    knob = 'ROUTING_LAYER_ADJUSTMENT'
+    fraction = routed.get('routing_capacity_reduction')
+    limits = allow.get(knob) or {}
+    low,high = limits.get('min'),limits.get('max')
+    if (manifest.get('routing_policy') == 'explicit-hook-v1' and manifest.get('platform') == 'sky130hd'
+            and routed.get('stage')=='route' and knob not in immutable
+            and all(type(x) in (int,float) and math.isfinite(x) for x in (fraction,low,high))
+            and 0 <= low < fraction <= high < 1):
+        options.append(dict(key=knob,direction='decrease',rerun_from='floorplan'))
+        where = 'Rolled-back trial' if trial else 'Active route'
+        guidance += (f' {where} reserved {fraction:.1%} of capacity. A smaller reserve may ease overflow'
+                     ' but risks detailed routing and DRC. Recheck both.')
+    elif current.get('routing_hook_sourced') and fraction is None:
         guidance += ' Check the sourced FastRoute hook before proposing a capacity edit.'
     for option in entry['action']['options']:
         knob = option['key']
@@ -89,12 +105,33 @@ def physical_reference(current, manifest, transition=None):
             continue
         if knob == 'GPL_ROUTABILITY_DRIVEN' and current.get('routability_driven') is not False:
             continue
-        options.append({k:option[k] for k in ('key','direction','rerun_from')})
+        options.append(dict(key=knob,direction=option['direction'],
+                            rerun_from=reference_stage(option['rerun_from'],{knob:None},manifest)))
     return dict(id=skill, authority='optional_reference', guidance=guidance,
                 options=options, verify=entry['verify'][0], source_ids=entry['source_ids'])
 
 
-def key(stage, edits):
+def reference_stage(stage, edits, manifest):
+    """Use the executor's actual restart only for its registered task."""
+    from engineer_executor import VERSION, restart
+    if (not isinstance(manifest, dict) or manifest.get('engineer_executor') != VERSION
+            or stage not in ('synth', 'floorplan', 'place', 'cts', 'route', 'finish') or not edits):
+        return stage
+    return restart(stage, {'set': edits})
+
+
+def reference_option(option, manifest):
+    """Bind the displayed restart before ranking, filtering and hashing the card."""
+    operation = option.get('proposed_operation') or {}
+    args = operation.get('arguments') or {}
+    stage = reference_stage(args.get('rerun_from'), args.get('set'), manifest)
+    if stage == args.get('rerun_from') or args.get('unset'):
+        return option
+    return dict(option, proposed_operation=dict(operation, arguments=dict(args, rerun_from=stage)))
+
+
+def key(stage, edits, *, manifest=None):
+    stage = reference_stage(stage, edits, manifest)
     return digest([stage, {k: str(v) for k, v in edits.items()}])
 
 
@@ -120,10 +157,13 @@ def history_signal(history, limit, deficit):
     return passed/donors, min(1.,gains[0]/deficit), risk
 
 
-def active_area_script(run,synth,values):
+def active_area_script(run,values,proof):
     from engineer_executor import audit
     try:
         cfg={k:v['value'] for k,v in values.items()}
+        if (run/'resume_meta.json').is_file():
+            prior = proof.get('inherited_synth')
+            return bool(prior and prior['receipt']['abc_script'] == 'abc_area.script')
         return audit('synth',cfg,run/'logs',run/'objects')['abc_script']=='abc_area.script'
     except (OSError, KeyError, ValueError):
         return False
@@ -195,7 +235,7 @@ def candidates(project, manifest, verdict, *, snapshot=None, history=None):
             if (abc.get('origin') not in ('command line','file') or abc.get('value') != '1'
                     or not (scripts/'abc_speed.script').is_file()
                     or 'Using ABC area script.' not in synth
-                    or (not active_area_script(run,synth,current['values']) if manifest.get('engineer_executor')
+                    or (not active_area_script(run,current['values'],proof) if manifest.get('engineer_executor')
                         else f"abc -script {scripts}/abc_area.script " not in synth)
                     or path['logic_delay_ns'] < ctx['deficit_ns']):
                 continue

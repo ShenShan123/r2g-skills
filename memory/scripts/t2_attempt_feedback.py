@@ -62,6 +62,23 @@ def cts_legalization_metrics(log):
     return out
 
 
+def route_fraction(log, effective, manifest):
+    """Use the bound tool receipt, never the generic make default as capacity."""
+    if (manifest.get('routing_policy')!='explicit-hook-v1' or manifest.get('platform')!='sky130hd'):
+        return None
+    from engineer_executor import route_receipt
+    from engineer_orfs.prepare_overlay import STOCK_CAPACITY_REDUCTION
+    try:
+        value=effective['ROUTING_LAYER_ADJUSTMENT']
+        if value.get('origin') not in ('file','command line'):
+            return None
+        observed=route_receipt(log,value)
+        fraction=float(STOCK_CAPACITY_REDUCTION if observed is None else observed)
+        return fraction if 0 <= fraction < 1 else None
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return None
+
+
 def read_bound_failure(project,proof):
     """Read an already bound proof, live or archived; never infer a run by time."""
     project=Path(project)
@@ -71,11 +88,12 @@ def read_bound_failure(project,proof):
         if not run.name.startswith('RUN_') or run.resolve() != (project/'backend').resolve()/run.name:
             return unknown('invalid_run_directory')
         flow=(run/'flow.log').read_bytes();stages=(run/'stage_log.jsonl').read_bytes()
+        manifest=(project/'manifest.json').read_bytes()
         effective=(run/'effective-config.json').read_bytes();cfg=json.loads(effective)
         if (sha(flow)!=proof['flow_log_sha256'] or sha(stages)!=proof['stage_log_sha256']
                 or ('effective_config_sha256' in proof and sha(effective)!=proof['effective_config_sha256'])
                 or ('sdc_sha256' in proof and sha((project/'constraints/constraint.sdc').read_bytes())!=proof['sdc_sha256'])
-                or sha((project/'manifest.json').read_bytes())!=proof['manifest_sha256']
+                or sha(manifest)!=proof['manifest_sha256']
                 or cfg.get('status')!='PASS' or cfg.get('errors')
                 or cfg.get('project_config_sha256')!=proof['config_sha256']
                 or cfg.get('manifest_sha256')!=proof['manifest_sha256']
@@ -109,6 +127,10 @@ def read_bound_failure(project,proof):
                 hooks=re.findall(r'^source\s+(\S*fastroute[^\s]*\.tcl)\s*$',log,re.M)
                 if hooks:
                     out['routing_hook_sourced']=Path(hooks[-1]).name
+                    if 'floorplan' in names:
+                        fraction=route_fraction(log,eff,json.loads(manifest))
+                        if fraction is not None:
+                            out['routing_capacity_reduction']=fraction
         if proof['error_code']=='PDN-0185':
             matches=set(re.findall(r'\[ERROR PDN-0185\] Insufficient width \(([0-9.eE+-]+) um\).*?total strap width ([0-9.eE+-]+) um and offset ([0-9.eE+-]+) um',log))
             if len(matches)==1:

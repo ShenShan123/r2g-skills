@@ -100,8 +100,21 @@ def _redundant_areas(observation):
         return False
 
 
-def messages(platform, observation, transcript, context):
+def messages(platform, observation, transcript, context, *, bound_routing=False):
     public = dict(observation)
+    system = instructions(platform)
+    if bound_routing:
+        knobs = public.get('config_knobs')
+        if isinstance(knobs,dict) and 'VERILOG_INCLUDE_DIRS' not in (public.get('task_contract') or {}).get('allowlist',{}):
+            public['config_knobs'] = {k:v for k,v in knobs.items() if k!='VERILOG_INCLUDE_DIRS'}
+        state = public.get('current_physical_failure')
+        if state and state.get('status')=='MEASURED_NATIVE_FAILURE':
+            prior = public.get('last_execution_transition') or {}
+            if prior.get('rolled_back') is True and prior.get('current_state_after_recovery')==state:
+                public['last_execution_transition']=dict(prior,current_state_after_recovery='see current_physical_failure')
+            system += (' Density floor depends on geometry. PLACE_DENSITY_LB_ADDON overrides PLACE_DENSITY.'
+                       ' ROUTING_LAYER_ADJUSTMENT reduces global capacity (fraction, stock 0.2, restart floorplan).')
+
     if _redundant_areas(public):
         public['task_quality_feedback'] = {key: value for key, value in
                                            public['task_quality_feedback'].items() if key != 'area'}
@@ -110,4 +123,4 @@ def messages(platform, observation, transcript, context):
     content = 'Current evidence:\n'+json.dumps(public, sort_keys=True, separators=(',', ':'))
     if context:
         content += '\nSelected historical memory:\n'+context
-    return [{'role':'system', 'content':instructions(platform)}, *history, {'role':'user', 'content':content}]
+    return [{'role':'system', 'content':system}, *history, {'role':'user', 'content':content}]

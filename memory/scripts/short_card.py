@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from engineer_memory import EngineerMemory, apply_bound_edit
-from engineer_options import candidates, key, select_next
+from engineer_options import candidates, key, reference_option, reference_stage, select_next
 from t2_agent_dispatch import IntegrityStop
 from t2_agent_tools import valid_overrides
 from t2_tehm_agent_memory import digest
@@ -57,7 +57,7 @@ class ShortCard(EngineerMemory):
         if audit:audit.native_plan(plan)
         remaining = []
         for candidate in plan.get('strategies') or []:
-            move = key(candidate.get('rerun_from'),candidate.get('config_edits') or {})
+            move = key(candidate.get('rerun_from'),candidate.get('config_edits') or {}, manifest=self.manifest)
             if move in self.reference_attempted:
                 if audit and str(candidate.get('source','')).startswith('tehm'):
                     audit.add('native',candidate['id'])['filter']='already_tried'
@@ -148,6 +148,7 @@ class ShortCard(EngineerMemory):
         if link:
             for opt in trial_options:
                 opt['_binding']={**opt['_binding'],'recovery':link}
+        options = [reference_option(o, self.manifest) for o in options]
         offered=list(self.presentations(options))
         if hasattr(self,'coupled_trial') and not combos:
             eligible=[o for o in offered if o['id']=='sky130hd_adder_mapping' and
@@ -157,6 +158,7 @@ class ShortCard(EngineerMemory):
             extra=self.coupled_trial(eligible)
             if extra:
                 trial_options.append(extra)
+        trial_options = [reference_option(o, self.manifest) for o in trial_options]
         if audit:audit.inventory(options,trial_options,self.reference_attempted,self.advice_shown)
         untried=[o for o in trial_options if key(o['proposed_operation']['arguments']['rerun_from'],
               o['proposed_operation']['arguments']['set']) not in self.reference_attempted]
@@ -341,7 +343,7 @@ class ShortCard(EngineerMemory):
                 doc = json.loads(context)
                 blocks = doc.get('selected_evidence') or []
                 unavailable = getattr(self, 'unavailable_reference', self.reference_attempted.__contains__)
-                repeats = any(unavailable(key(example['rerun_from'],example['after']))
+                repeats = any(unavailable(key(example['rerun_from'],example['after'],manifest=self.manifest))
                               for b in blocks for example in b.get('examples',[]))
                 if (len(blocks)==1 and not repeats and len(context.encode())<=1600 and
                         (blocks[0].get('examples') or not self.reference_attempted)):
@@ -395,14 +397,16 @@ class ShortCard(EngineerMemory):
             return False
         args = decision['arguments']
         return (not args.get('unset') and
-                key(args['rerun_from'], args.get('set', {})) == self.offer['identity'])
+                key(args.get('rerun_from'), args.get('set', {}),
+                    manifest=vars(self).get('manifest')) == self.offer['identity'])
 
     def uses_offer(self, decision):
         if not self.offer or decision.get('operation')!='repair':
             return False
         args=decision['arguments']
         expected=self.offer['card']['proposed_operation']['arguments']
-        return (args.get('rerun_from')==expected['rerun_from'] and all(
+        stage = reference_stage(args.get('rerun_from'), args.get('set'), vars(self).get('manifest'))
+        return (stage==expected['rerun_from'] and all(
             k in args.get('set',{}) and str(args['set'][k])==str(v)
             for k,v in expected['set'].items()))
 

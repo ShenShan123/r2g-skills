@@ -10,6 +10,29 @@ import os
 import shutil
 
 
+# Like the ORFS AutoTuner, change only the layer adjustment in an isolated
+# hook. The make default (0.5) must never override a platform default.
+STOCK_CAPACITY_REDUCTION = "0.2"
+ROUTING_RULE = """
+ifeq ($(origin ROUTING_LAYER_ADJUSTMENT),command line)
+override export FASTROUTE_TCL := $(SCRIPTS_DIR)/r2g_fastroute.tcl
+endif
+"""
+
+
+def parameterized_route(text):
+    """Only adapt the reviewed single-range clock+signal platform contract."""
+    lines = [x.strip() for x in text.splitlines() if x.strip() and not x.strip().startswith('#')]
+    prefix = 'set_global_routing_layer_adjustment $::env(MIN_ROUTING_LAYER)-$::env(MAX_ROUTING_LAYER) '
+    if lines != [prefix+STOCK_CAPACITY_REDUCTION,
+                 'set_routing_layers -clock $::env(MIN_CLK_ROUTING_LAYER)-$::env(MAX_ROUTING_LAYER)',
+                 'set_routing_layers -signal $::env(MIN_ROUTING_LAYER)-$::env(MAX_ROUTING_LAYER)']:
+        raise ValueError('Incompatible SKY130HD FastRoute contract')
+    lines[0] = prefix+'$::env(ROUTING_LAYER_ADJUSTMENT)'
+    lines.append('puts "R2G_ROUTE_ADJUSTMENT $::env(ROUTING_LAYER_ADJUSTMENT)"')
+    return '\n'.join(lines)+'\n'
+
+
 def patch(rel,*edits):
     text=(src/rel).read_text()
     for a,b in edits:
@@ -24,6 +47,7 @@ if __name__ == '__main__':
     parser.add_argument('flow',type=Path)
     parser.add_argument('output',type=Path)
     parser.add_argument('yosys_abc',type=Path)
+    parser.add_argument('--bind-routing-adjustment',action='store_true')
     args=parser.parse_args()
     src=args.flow.resolve(strict=True)
     root=args.output.resolve()
@@ -47,7 +71,13 @@ if __name__ == '__main__':
     source $::env(SCRIPTS_DIR)/bind_abc.tcl
     set abc_args [lreplace $abc_args 0 1 -script [target_script $abc_script $clock_period]]
     lappend abc_args -D $clock_period'''))
-    patch('Makefile',('$(eval $(call do-copy,3_place,3_5_place_dp.odb,))','''ifeq ($(ENABLE_PLACE_REPAIR_TIMING),1)
+    if args.bind_routing_adjustment:
+        stock = (src/'platforms/sky130hd/fastroute.tcl').read_text()
+        (dest/'scripts/r2g_fastroute.tcl').write_text(parameterized_route(stock))
+    variables = 'include $(FLOW_HOME)/scripts/variables.mk'
+    routing_edits = [(variables, variables + ROUTING_RULE)] if args.bind_routing_adjustment else []
+    patch('Makefile',*routing_edits,
+          ('$(eval $(call do-copy,3_place,3_5_place_dp.odb,))','''ifeq ($(ENABLE_PLACE_REPAIR_TIMING),1)
 $(eval $(call do-copy,3_place,3_6_place_repair_timing.odb,))
 else
 $(eval $(call do-copy,3_place,3_5_place_dp.odb,))

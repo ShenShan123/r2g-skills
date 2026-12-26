@@ -1,5 +1,6 @@
 """Contract and tool receipts for the isolated SKY130HD, 5 ns DEV executor."""
 import hashlib
+import os
 import json
 from decimal import Decimal
 from pathlib import Path
@@ -74,6 +75,54 @@ def require(ok, msg):
         raise ValueError(msg)
 
 
+def _stock_command_path(cfg, logs, path):
+    """Archive verification reads frozen bytes but compares the original command path."""
+    run = logs.parent
+    if run.parent.name != 'backend' or not run.name.startswith('RUN_'):
+        return path  # live stage audit, before archiving
+    project = run.parent.parent
+    require(logs == run/'logs' and path == run/'objects/abc_area.script'
+            and path.resolve() == path and run.resolve() == run, 'Invalid ABC archive path')
+    rows = [json.loads(line) for line in (run/'stage_artifact_manifest.jsonl').read_text().splitlines()]
+    stage, = [row for row in rows if row['stage'] == 'synth']
+    parts = (cfg['PLATFORM'], cfg['DESIGN_NAME'], project.name)
+    require(all(x not in ('', '.', '..') and Path(x).name == x for x in parts)
+            and (stage['platform'], stage['design'], stage['flow_variant']) == parts
+            and stage['run_tag'] == run.name and stage['status'] == 0
+            and stage['artifact'] == '1_synth.odb', 'Mismatched ABC stage')
+    work = project/'.orfs-work'
+    odb = run/'results/1_synth.odb'
+    require(stage['artifact_path'] == str(work.resolve().joinpath('results', *parts, odb.name))
+            and odb.resolve() == odb, 'Mismatched ABC artifact path')
+    with odb.open('rb') as f:
+        digest = hashlib.sha256()
+        for block in iter(lambda:f.read(1<<20), b''):
+            digest.update(block)
+    require(digest.hexdigest() == stage['sha256'], 'Unverified ABC output')
+    return work.joinpath('objects', *parts, path.name)
+
+
+def route_receipt(text, effective, *, flow_home=None):
+    """A make value alone does not show the FastRoute hook consumed the edit."""
+    hooks = re.findall(r'^source (\S*fastroute\S*\.tcl)\s*$',text,re.M)
+    require(len(hooks)==1, 'Missing or ambiguous routing hook')
+    if flow_home is not None:
+        rel = ('scripts/r2g_fastroute.tcl' if effective['origin']=='command line'
+               else 'platforms/sky130hd/fastroute.tcl')
+        require(Path(hooks[0]).resolve(strict=True)==(flow_home/rel).resolve(strict=True),
+                'Routing hook does not belong to the frozen flow')
+    marker = 'R2G_ROUTE_ADJUSTMENT '
+    if effective['origin']!='command line':
+        require(Path(hooks[0]).name=='fastroute.tcl' and marker not in text,
+                'Unexpected override of platform routing default')
+        return None
+    value=effective['value']
+    require(Path(hooks[0]).name=='r2g_fastroute.tcl' and text.count(marker)==1
+            and marker+value in text.splitlines()
+            and text.index(hooks[0]) < text.index(marker), 'Routing adjustment was not applied')
+    return value
+
+
 def audit(stage, cfg, logs, objects):
     def log(name):
         return (logs/name).read_text(errors='replace')
@@ -92,7 +141,8 @@ def audit(stage, cfg, logs, objects):
                     and text.splitlines().count('R2G_STOCK_AREA '+sha)==1,
                     'Unverified Table 2 stock script')
             call, = re.findall(r'^abc(?:_new)? -script .*$',text,re.M)
-            require(call.startswith('abc -script '+str(path)+' ') and ' -D 5 ' in call+' ',
+            invoked = _stock_command_path(cfg, logs, path)
+            require(call.startswith('abc -script '+str(invoked)+' ') and ' -D 5 ' in call+' ',
                     'Wrong Table 2 ABC invocation')
             return dict(stage='synth',abc_script=script,ps=None,sha256=sha,stock_driver_arg=5)
         require(ps in ('4000','4500','5000'), 'Unregistered delay target')
@@ -196,4 +246,9 @@ if __name__=='__main__':
     require(rec['status']=='PASS','Unverified config')
     cfg = {k:v['value'] for k,v in rec['effective'].items()}
     with (Path(run)/'executor.jsonl').open('a') as file:
-        print(json.dumps(audit(stage,cfg,Path(logs),Path(objects)),sort_keys=True),file=file)
+        result=audit(stage,cfg,Path(logs),Path(objects))
+        if stage=='floorplan' and os.getenv('R2G_ROUTE_POLICY')=='explicit-hook-v1':
+            result['routing_layer_adjustment_override']=route_receipt(
+                (Path(logs)/'2_1_floorplan.log').read_text(errors='replace'),
+                rec['effective']['ROUTING_LAYER_ADJUSTMENT'],flow_home=Path(os.environ['ORFS_ROOT'])/'flow')
+        print(json.dumps(result,sort_keys=True),file=file)

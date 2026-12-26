@@ -218,7 +218,8 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
             'History origin mismatch')
     subprocess.run([sys.executable,'-B',CODE/'memory/scripts/engineer_orfs/prepare_overlay.py',
                     tools/'OpenROAD-flow-scripts-clean/flow',ROOT/'orfs',
-                    tools/'tehm-toolchain/yosys/bin/yosys-abc'],check=True)
+                    tools/'tehm-toolchain/yosys/bin/yosys-abc',
+                    *(['--bind-routing-adjustment'] if area_pair else [])],check=True)
     jobs=[]
     for n,(i,base) in enumerate(cohort.items()):
         t=tasks[i]
@@ -248,6 +249,8 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
         save(control,dict(observation=expected,controls=base,repository=t['source_repository']))
         manifest['allowlist']['ADDER_MAP_FILE']=dict(type='enum',values=[''])
         dev.executor.configure(manifest)
+        if area_pair:
+            manifest['routing_policy']='explicit-hook-v1'
         manifest['initial_mapping']='table2-stock-area-v1'
         manifest['allowlist']['R2G_PIN_AVOID']=dict(type='enum',values=['1'])
         if initial_utilization is not None:
@@ -287,6 +290,10 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
     if area_pair:
         from compact_engineer_request import PAIRED_PROMPT
         reg['paired_prompt'] = PAIRED_PROMPT
+        reg['routing_policy'] = 'explicit-hook-v1'
+        platform = tools/'OpenROAD-flow-scripts-clean/flow/platforms/sky130hd'
+        for file in (platform/'fastroute.tcl',platform/'config.mk'):
+            reg['pins'][str(file)] = digest(file)
         reg['pairing_policy'] = 'effective-inputs-and-floorplan-v1'
         reg['area_protocol']={'stdcell_max_rel_increase':None,'stdcell_soft_rel_increase':.55,
                              'core_max_rel_increase':1.,'die_max_rel_increase':1.,
