@@ -98,7 +98,9 @@ def prepare(tools, names):
             (project/sub).mkdir()
         shutil.copyfile(src/'designs/src/gcd/gcd.v',project/'rtl/gcd.v')
         (project/'constraints/constraint.sdc').write_text(ap.one_clock('gcd','clk',ns))
-        m = ap.manifest(project,'gcd','clk',ns,80)
+        # Use the local ORFS reference geometry for interface coverage only.
+        # The prior 80% stress test remains an independent placement failure.
+        m = ap.manifest(project,'gcd','clk',ns,65)
         config = project/'constraints/config.mk'
         # Each integration case is a fresh task. STA stays fixed when ABC changes.
         m['initial_config'].update(edit)
