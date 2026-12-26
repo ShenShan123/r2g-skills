@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import fcntl
 import hashlib
+import json
 import subprocess
 import time
 from pathlib import Path
@@ -46,9 +47,9 @@ def test_checker_refuses_a_workspace_another_run_holds(tmp_path: Path) -> None:
     assert r2.returncode == 0, r2.stderr
 
 
-def test_stuck_drc_does_not_kill_other_sessions_klayout(tmp_path: Path) -> None:
+def test_error_at_rule_does_not_kill_other_sessions_klayout(tmp_path: Path) -> None:
     skill, orfs, proj, bindir, _deck = _setup(tmp_path)
-    # A stuck checker: names a deck rule, writes no report database.
+    # A rule location by itself does not establish a deadlock.
     _make_exec(bindir / "klayout",
                '#!/usr/bin/env bash\n'
                'if [[ "${1:-}" == "-v" ]]; then echo "KLayout 0.0.stub"; exit 0; fi\n'
@@ -62,8 +63,14 @@ def test_stuck_drc_does_not_kill_other_sessions_klayout(tmp_path: Path) -> None:
         time.sleep(0.3)
         r = _run_drc(tmp_path, skill, orfs, proj, bindir,
                      extra_env={"R2G_LOCK_DIR": str(tmp_path)})
-        assert r.returncode != 0                    # stuck is a failed check ...
-        assert '"status": "stuck"' in (proj / "drc" / "drc_result.json").read_text()
+        assert r.returncode == 1
+        result = json.loads((proj / "drc" / "drc_result.json").read_text())
+        assert result["status"] == "failed"
+        assert result["reason"] == "checker_error_at_rule"
+        assert result["exit_code"] == 1
+        assert result["last_logged_rule"] == "FreePDK45.lydrc:123"
+        assert "stuck_at_rule" not in result
+        assert "violations" not in result
         assert decoy.poll() is None, "run_drc.sh killed another session's KLayout"
     finally:
         decoy.kill()

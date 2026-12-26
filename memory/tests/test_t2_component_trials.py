@@ -1,6 +1,7 @@
 """GRT component-trial contract validation and per-trial classification (offline only)."""
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'memory' / 'scripts'))
 import t2_component_trials as CT  # noqa: E402
 
-CONTRACT = ROOT / 'memory' / 'evaluation' / 't2_grt_component_trials_contract_DRAFT.json'
+EVALUATION = Path(os.environ.get('TEHM_TEST_EVALUATION_DIR', ROOT / 'memory/evaluation'))
+CONTRACT = EVALUATION / 't2_grt_component_trials_contract_DRAFT.json'
 
 
 def c():

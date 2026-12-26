@@ -1,6 +1,7 @@
 """GRT component-trial executor helpers (no EDA): authorisation by hash, config edits applied
 exactly once from the same state, reproduction rule, and the chain-v1 trial row."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,7 +11,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'memory' / 'scripts'))
 import t2_component_trials_run as R  # noqa: E402
 
-CONTRACT = ROOT / 'memory' / 'evaluation' / 't2_grt_component_trials_contract_DRAFT.json'
+EVALUATION = Path(os.environ.get('TEHM_TEST_EVALUATION_DIR', ROOT / 'memory/evaluation'))
+CONTRACT = EVALUATION / 't2_grt_component_trials_contract_DRAFT.json'
 
 
 def auth(tmp_path, **over):

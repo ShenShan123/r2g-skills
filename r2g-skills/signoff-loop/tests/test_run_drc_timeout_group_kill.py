@@ -74,6 +74,7 @@ def _run_drc(tmp_path, skill, orfs, proj, bindir, extra_env=None):
         R2G_JOURNAL_DB=str(tmp_path / "journal.sqlite"),
     )
     env.pop("R2G_ENV_FILE", None)
+    env.pop("R2G_DRC_CHECKER_PIN_FILE", None)  # Keep the synthetic process tree.
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
@@ -113,10 +114,10 @@ while :; do sleep 5; done
 """
 
 
-def test_term_ignoring_tree_fully_reaped_and_stuck_recorded(tmp_path):
+def test_term_ignoring_tree_fully_reaped_and_timeout_recorded(tmp_path):
     """Acceptance 1–3: the whole TERM-ignoring tree is removed after the grace
     period, run_drc.sh RETURNS (the old tee pipe hung forever), and the verdict
-    is status=stuck / exit_code=124 with run + GDS provenance."""
+    is status=timeout / exit_code=124 with run + GDS provenance."""
     skill, orfs, proj, bindir = _setup(
         tmp_path, STUCK_STUB.replace("{TMP}", str(tmp_path)))
     t0 = time.monotonic()
@@ -139,11 +140,14 @@ def test_term_ignoring_tree_fully_reaped_and_stuck_recorded(tmp_path):
             time.sleep(0.5)
         assert not _alive(pid), f"{name}={pid} survived run_drc.sh (RMD2-P0-01)"
 
-    # Acceptance 3: stuck verdict with correct provenance.
+    # Acceptance 3: a deadline is observable even when deadlock is unproven.
     result = json.loads((proj / "drc" / "drc_result.json").read_text())
-    assert result["status"] == "stuck", result
+    assert result["status"] == "timeout", result
+    assert result["reason"] == "drc_timeout"
     assert result["exit_code"] == 124
-    assert result["stuck_at_rule"].endswith("lydrc:131")
+    assert result["last_logged_rule"] == "FreePDK45.lydrc:131"
+    assert "stuck_at_rule" not in result
+    assert "violations" not in result
     assert result["run_tag"] == "RUN_A"
     import hashlib
     gds = (proj / "backend" / "RUN_A" / "results" / "6_final.gds").read_bytes()
@@ -172,3 +176,4 @@ def test_timeout_without_rule_ref_reports_timeout(tmp_path):
     assert result["reason"] == "drc_timeout"
     assert result["exit_code"] == 124
     assert "stuck_at_rule" not in result
+    assert "last_logged_rule" not in result

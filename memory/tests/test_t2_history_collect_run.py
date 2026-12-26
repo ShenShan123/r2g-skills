@@ -12,8 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'memory/scripts'))
 import t2_history_collect_run as run
 
-CONTRACT = ROOT / 'memory/evaluation/t2_history_collection_contract.json'
-AUTH = ROOT / 'memory/evaluation/r2g_T2_history_collection_authorization_20261018.json'
+EVALUATION = Path(os.environ.get('TEHM_TEST_EVALUATION_DIR', ROOT / 'memory/evaluation'))
+CONTRACT = EVALUATION / 't2_history_collection_contract.json'
+AUTH = EVALUATION / 'r2g_T2_history_collection_authorization_20261018.json'
 LEDGER = ROOT / 'r2g-skills/signoff-loop/scripts/flow/resource_ledger.py'
 
 
