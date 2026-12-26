@@ -11,13 +11,11 @@ import re
 from dataclasses import dataclass, field
 
 from tehm import PREDICATE_SCHEMA_VERSION
-from tehm.graph.feature_extractor import FeatureValue, extract_features
+from tehm.graph.feature_extractor import FeatureValue, check_is_clean, extract_features
 from tehm.graph.local_design_graph import LocalDesignGraph
 
 TRUTH_VALUES = ("TRUE", "FALSE", "UNKNOWN")
 TruthValue = str
-
-_CLEAN = frozenset({"clean", "clean_beol", "complete", "skipped"})
 
 # Predicate schema (mirror: tehm/schemas/predicate_v1.yaml).
 # Each spec says how to evaluate against the feature map ``F``.
@@ -41,7 +39,7 @@ PREDICATE_SCHEMA: dict[str, dict] = {
     "reset_semantics_preserved": {"kind": "unobserved"},
 }
 
-EXTRACTOR_VERSION = "predicates-v0.1"
+EXTRACTOR_VERSION = "predicates-v0.2"
 
 
 @dataclass(frozen=True)
@@ -135,9 +133,11 @@ def _evaluate(name: str, spec: dict, features: dict) -> PredicateObservation:
     refs: list[str] = []
 
     if kind == "any_check_failed":
-        n_failed = features.get("meta.num_failed_checks", 0)
+        n_failed = features.get("meta.num_failed_checks")
         n_checks = features.get("meta.num_checks", 0)
-        if isinstance(n_checks, int) and n_checks > 0:
+        n_unknown = features.get("meta.num_unknown_checks", 0)
+        if (isinstance(n_checks, int) and n_checks > 0 and isinstance(n_failed, int)
+                and (n_failed > 0 or (n_failed == 0 and n_unknown == 0))):
             refs = ["graph.checks"]
             value = "TRUE" if n_failed else "FALSE"
         else:
@@ -145,12 +145,12 @@ def _evaluate(name: str, spec: dict, features: dict) -> PredicateObservation:
 
     elif kind == "check_clean":
         check = spec["check"]
-        status = features.get(f"check.{check}.status")
-        if status is None:
+        clean = check_is_clean(features.get(f"check.{check}.status"))
+        if clean is None:
             value, refs = "UNKNOWN", []
         else:
             refs = [f"graph.check.{check}"]
-            value = "TRUE" if str(status) in _CLEAN else "FALSE"
+            value = "TRUE" if clean else "FALSE"
 
     elif kind == "violation_class_prefix":
         prefix = spec["prefix"]

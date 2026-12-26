@@ -12,7 +12,45 @@ from tehm.graph.local_design_graph import LocalDesignGraph
 
 FeatureValue = bool | int | float | str | None
 
-_CLEAN = frozenset({"clean", "clean_beol", "complete", "skipped"})
+_CLEAN = frozenset({"clean", "clean_beol", "complete", "pass", "match"})
+_FAILURE = frozenset({"violations", "mismatch", "fail", "residual"})
+
+
+def check_is_clean(status: FeatureValue) -> bool | None:
+    """Only a measured verdict establishes success or failure.
+
+    In particular the DRC/LVS runners emit 'failed' for missing tools and
+    invalidated layouts. Such a result says nothing about design correctness.
+    """
+    value = str(status).strip().lower()
+    if value in _CLEAN:
+        return True
+    if value in _FAILURE:
+        return False
+    return None
+
+
+def violation_count(count: FeatureValue) -> int | None:
+    """A nonzero integer count supports a reported violation category."""
+    if isinstance(count, str) and count.isdecimal():
+        count = int(count)
+    return count if type(count) is int and count > 0 else None
+
+
+def failure_evidence_nodes(graph: LocalDesignGraph) -> set[str]:
+    """Find stages and violation categories actually tied to a failing check."""
+    failed = {node["id"] for node in graph.nodes if node.get("kind") == "CHECK"
+              and check_is_clean((node.get("attrs") or {}).get("status")) is False}
+    positive = {node["id"] for node in graph.nodes if node.get("kind") == "VIOLATION_CLASS"
+                and violation_count((node.get("attrs") or {}).get("count")) is not None}
+    evidence = set()
+    for edge in graph.edges:
+        if edge["kind"] == "FAILED_AT" and edge["src"] in failed:
+            evidence.add(edge["dst"])
+        if (edge["kind"] == "HAS_VIOLATION" and edge["dst"] in failed
+                and edge["src"] in positive):
+            evidence.add(edge["src"])
+    return evidence
 
 
 def extract_features(graph: LocalDesignGraph) -> dict[str, FeatureValue]:
@@ -28,6 +66,7 @@ def extract_features(graph: LocalDesignGraph) -> dict[str, FeatureValue]:
     violation_counts: dict[str, int] = {}
     knob_values: dict[str, Any] = {}
     stages: set[str] = set()
+    evidence = failure_evidence_nodes(graph)
 
     for node in graph.nodes:
         kind = node.get("kind")
@@ -39,12 +78,11 @@ def extract_features(graph: LocalDesignGraph) -> dict[str, FeatureValue]:
             features["meta.platform"] = label
         elif kind == "CHECK":
             check_nodes[label] = dict(attrs)
-        elif kind == "VIOLATION_CLASS":
-            count = attrs.get("count")
-            violation_counts[label] = int(count) if isinstance(count, int) else count
+        elif kind == "VIOLATION_CLASS" and node["id"] in evidence:
+            violation_counts[label] = int(attrs["count"])
         elif kind == "CONFIG_KNOB":
             knob_values[label] = attrs.get("value")
-        elif kind == "STAGE":
+        elif kind == "STAGE" and node["id"] in evidence:
             stages.add(label)
         elif kind == "MODULE":
             features.setdefault("meta.modules", [])
@@ -71,13 +109,10 @@ def extract_features(graph: LocalDesignGraph) -> dict[str, FeatureValue]:
     # Graph-level aggregates.
     features["meta.num_nodes"] = graph.node_count()
     features["meta.num_edges"] = graph.edge_count()
-    num_checks = len(check_nodes)
-    num_failed_checks = sum(
-        1 for attrs in check_nodes.values()
-        if str(attrs.get("status", "")) not in _CLEAN
-    )
-    features["meta.num_checks"] = num_checks
-    features["meta.num_failed_checks"] = num_failed_checks
+    outcomes = [check_is_clean(attrs.get("status")) for attrs in check_nodes.values()]
+    features["meta.num_checks"] = len(outcomes)
+    features["meta.num_failed_checks"] = outcomes.count(False)
+    features["meta.num_unknown_checks"] = outcomes.count(None)
     features["meta.num_violation_classes"] = len(violation_counts)
     features["meta.num_knobs"] = len(knob_values)
     return features

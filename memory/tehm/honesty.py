@@ -8,10 +8,13 @@ an explicit ``not_applicable`` detail rather than silently disappearing.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 import sqlite3
 from pathlib import Path
 
-from tehm.graph.local_design_graph import load_graph_from_artifact
+from tehm.graph.local_design_graph import LocalDesignGraph, load_graph_from_artifact
 from tehm.graph.predicates import TRUTH_VALUES, extract_predicates
 from tehm import db as tehm_db
 
@@ -99,27 +102,82 @@ def h2_view_provenance(conn: sqlite3.Connection) -> tuple[bool, str]:
     return True, f"{total} views provenance-clean"
 
 
-def h3_unknown_not_false(conn: sqlite3.Connection) -> tuple[bool, str]:
+def _semantic_graph(view: sqlite3.Row, store) -> LocalDesignGraph:
+    """Resolve an embedded graph or the exact graph attested by its state.
+
+    The semantic reference names the canonical graph (ctx_...). Each manifest
+    entry names the bytes of one artifact (sha256:...). Check both identities.
+    """
+    payload = json.loads(view["payload_json"])
+    if not isinstance(payload, dict) or ("graph" in payload) == ("graph_ref" in payload):
+        raise ValueError("expected exactly one graph or graph_ref")
+    expected = payload.get("context_graph_digest")
+    if not expected or payload.get("graph_digest", expected) != expected:
+        raise ValueError("inconsistent graph digests")
+    if view["owner_type"] == "state" and view["state_digest"] != expected:
+        raise ValueError("state graph digest mismatch")
+
+    def candidates():
+        if "graph" in payload:
+            yield payload["graph"]
+            return
+        if (view["owner_type"] != "state" or store is None
+                or payload["graph_ref"] != f"artifact:{expected}"):
+            raise ValueError("unresolved-graph-ref")
+        manifest = tehm_db.read_json(view["artifact_manifest_json"])
+        for key in ("before_graph", "after_graph", "graph"):
+            ref = manifest.get(key)
+            if not isinstance(ref, dict) or ref.get("kind", "graph") != "graph":
+                continue
+            if not re.fullmatch(r"sha256:[0-9a-f]{64}", ref.get("digest", "")):
+                raise ValueError("invalid graph artifact digest")
+            raw = store.resolve(ref)
+            if raw is None or ref["digest"] != "sha256:" + hashlib.sha256(raw).hexdigest():
+                raise ValueError("graph artifact digest mismatch")
+            yield json.loads(raw)
+
+    for data in candidates():
+        if not isinstance(data, dict) or not all(
+                isinstance(data.get(key), list) for key in ("nodes", "edges")):
+            raise ValueError("malformed graph")
+        graph = load_graph_from_artifact(data)
+        if graph.digest() != expected:
+            continue
+        if (graph.node_count() != payload.get("node_count")
+                or graph.edge_count() != payload.get("edge_count")):
+            raise ValueError("graph counts mismatch")
+        return graph
+    raise ValueError("unresolved-graph-ref or mismatched graph")
+
+
+def h3_unknown_not_false(conn: sqlite3.Connection, store=None) -> tuple[bool, str]:
     """Re-extract predicates from every stored semantic view and verify the
     extractor contract: values are tri-valued and no ``FALSE`` is produced from
     an insufficient observation (UNKNOWN != FALSE, design doc H3)."""
     views = conn.execute(
-        """SELECT owner_id, payload_json FROM tehm_views
-           WHERE view_type = 'semantic'""").fetchall()
-    if not views:
-        return True, "no semantic views (vacuously tri-valued)"
+        """SELECT v.owner_type, v.owner_id, v.payload_json,
+                  s.context_graph_digest AS state_digest, s.artifact_manifest_json
+           FROM tehm_views v LEFT JOIN tehm_states s
+             ON v.owner_type='state' AND s.state_id=v.owner_id
+           WHERE v.view_type='semantic'""")
     bad: list[str] = []
+    checked = 0
     for view in views:
-        payload = tehm_db.read_json(view["payload_json"])
-        graph = load_graph_from_artifact(payload.get("graph") or {})
-        snapshot = extract_predicates(graph)
+        checked += 1
+        try:
+            snapshot = extract_predicates(_semantic_graph(view, store))
+        except (ValueError, KeyError, TypeError, AttributeError, OSError, RuntimeError) as exc:
+            bad.append(f"{view['owner_id']}:{exc}")
+            continue
         for name, obs in snapshot.observations.items():
             if obs.value not in TRUTH_VALUES:
                 bad.append(f"{view['owner_id']}:{name}:bad-value:{obs.value}")
-            if obs.value == "FALSE" and obs.coverage_scope == "insufficient_observation":
-                bad.append(f"{view['owner_id']}:{name}:fabricated-FALSE")
+            if obs.value != "UNKNOWN" and obs.coverage_scope == "insufficient_observation":
+                bad.append(f"{view['owner_id']}:{name}:fabricated-{obs.value}")
     if bad:
         return False, f"{len(bad)} tri-value violations: {bad[:5]}"
+    if not checked:
+        return True, "no semantic views (vacuously tri-valued)"
     return True, "all stored semantic views re-extract tri-valid predicates"
 
 
@@ -416,7 +474,7 @@ def run_all(conn: sqlite3.Connection, store, db_path, *, firewall: dict | None =
                 ok, detail = fn(conn, firewall)
             elif name == "H11":
                 ok, detail = fn(bundle_path)
-            elif name == "A1":
+            elif name in ("H3", "A1"):
                 ok, detail = fn(conn, store)
             elif name in ("H12",):
                 ok, detail = fn(conn, db_path)

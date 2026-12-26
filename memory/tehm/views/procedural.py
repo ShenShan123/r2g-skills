@@ -12,7 +12,8 @@ import sqlite3
 from tehm import SCHEMA_VERSION
 from tehm.views.base import ViewRecord, upsert_view
 
-PROCEDURAL_EXTRACTOR_VERSION = "procedural-instance-v0.1"
+# v0.2 derives check roles only from measured verdicts. Keep v0.1 views immutable.
+PROCEDURAL_EXTRACTOR_VERSION = "procedural-instance-v0.2"
 
 
 def _derive_obligations(transition) -> list[str]:

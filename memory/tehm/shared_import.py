@@ -107,6 +107,11 @@ def apply_shared_label(record, unit):
     record.verification = {**record.verification, "verdict": verdict, "oracle_complete": bool(measured),
         "extractor_version": "shared-ann-v2-import-v1", "input_binding": {"shared_history": evidence},
         "evidence_refs": ["shared-unit:" + unit["unit_id"], "authority-sha256:" + proof["authority_sha256"]]}
+    # A legacy zero can precede a new failure or a rollback. A typed step
+    # label may invalidate a terminal success, but cannot create one.
+    if record.episode.get("terminal_status") == "VERIFIED_REPAIR" and (
+            not lab["admitted"] or unit.get("episode_status") != "ACCEPTED"):
+        record.episode = {**record.episode, "terminal_status": "PARTIAL"}
     # Identity must bind the semantics too, not only optional verifier provenance.
     record.action["payload"]["shared_history_label_sha256"] = digest(lab)
     record.provenance = {**(record.provenance or {}), "shared_history": evidence}

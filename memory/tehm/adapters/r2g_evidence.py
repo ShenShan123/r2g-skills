@@ -26,14 +26,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from pathlib import Path
 
 from tehm.canonical.capture import CaptureReceipt, ExecutionRecord, capture
+from tehm.graph.feature_extractor import check_is_clean
 
 SIGNOFF_CHECKS = ("drc", "lvs", "rcx", "timing_check", "route")
 CLEAN_VERDICTS = frozenset({"cleared", "win"})
-CLEAN_STATUSES = frozenset({"clean", "clean_beol", "complete", "skipped"})
+_IMPROVEMENT_VERDICTS = CLEAN_VERDICTS | {"applied", "improved", "pass"}
 
 # check name -> oracle type (design doc 12 tiers; signoff checks = regression scope)
 _ORACLE_TYPE = {
@@ -271,7 +273,7 @@ def _iter_record(*, project, config, reports, row, prev_cumulative, design_name,
                    or "unknown")
     before_count = row.get("before")
     after_count = row.get("after")
-    verdict = str(row.get("verdict") or "unknown")
+    verdict = str(row.get("verdict") or "unknown").strip().lower()
     after_status = str(row.get("after_status") or "") or _status_from_count(after_count)
     config_delta = _parse_json_field(row.get("config_delta")) or {}
     cumulative = _parse_json_field(row.get("cumulative_config")) or {}
@@ -282,14 +284,23 @@ def _iter_record(*, project, config, reports, row, prev_cumulative, design_name,
     before_config = dict(prev_cumulative) if prev_cumulative else dict(config)
 
     before_categories = _rule_categories(row.get("before_categories"))
-    before_reports = _state_reports(
-        reports, check, _status_from_count(before_count), before_count,
-        before_categories)
-    after_reports = _state_reports(reports, check, after_status, after_count, {})
-
+    if row.get("before_status") is not None and _check_result(check, row["before_status"]) is None:
+        before_reports = _state_reports(reports, check, "unknown", None, {})
+    else:
+        before_reports = _state_reports(
+            reports, check, _status_from_count(before_count), before_count, before_categories)
     measured = measured_outcome(row)
-    original_failure = (measured["original_failure"] if measured
-                        else _original_failure(verdict, after_count))
+    # A rejected edit can leave the active (restored) report clean. The raw
+    # values remain in provenance and first_divergence for audit. Do not turn
+    # them into verified target state when the trial was not graded.
+    if not measured or measured.get("flow_failed"):
+        after_status, after_count_for_report = "unknown", None
+    elif rerun_failure_attribution(row):
+        after_status, after_count_for_report = "fail", measured["after"]
+    else:
+        after_count_for_report = after_count
+    after_reports = _state_reports(reports, check, after_status, after_count_for_report, {})
+    original_failure = measured["original_failure"] if measured else "UNKNOWN"
     if measured and measured["target_regression"]:
         global_regressions = list(global_regressions) + [
             f"{check}_target_regression:{measured['before']:g}->{measured['after']:g}"]
@@ -302,13 +313,14 @@ def _iter_record(*, project, config, reports, row, prev_cumulative, design_name,
         "failing_tests": {
             # numeric, not truthiness (fix_signoff logs counts as strings, "0");
             # the measured outcome supplies the stage-completion counts.
-            "before": 1 if ((measured or {}).get("before", _num(before_count)) or 0) > 0 else 0,
-            "after": 1 if ((measured or {}).get("after", _num(after_count)) or 0) > 0 else 0,
-        },
+            "before": int(measured["before"] > 0),
+            "after": int(measured["after"] > 0),
+        } if measured else None,
         "created_regressions": list(global_regressions),
         "newly_observed_failures": [],
-        "experiment_kind": ("REPAIR" if original_failure in {"REMOVED", "PRESENT"}
-                            else "OBSERVATION"),
+        # A measured regression remains negative evidence even when its local
+        # target reached zero and its effective post-rollback status is unknown.
+        "experiment_kind": "REPAIR" if measured else "OBSERVATION",
         "utility_verdict": "UNKNOWN",
         "rolled_back": rolled_back,
         "rollback_reason": rollback_reason,
@@ -316,8 +328,8 @@ def _iter_record(*, project, config, reports, row, prev_cumulative, design_name,
 
     oracle_type = _ORACLE_TYPE.get(check, "UNKNOWN")
     verification = {
-        "verdict": (measured["verdict"] if measured
-                    else _verifier_verdict(verdict, after_status, row)),
+        "verdict": (measured["verdict"] if measured else
+                    "FAIL" if verdict == "regression" and not no_evidence_row(row) else "UNKNOWN"),
         # B1 (R2G memory redesign 2026-10-01): only a MEASURED recheck — numeric
         # before/after counts of an applied fix — is a complete oracle. Unmeasured
         # rows (stop/apply/rerun failures, missing counts) stay non-crystallisable.
@@ -366,7 +378,8 @@ def _iter_record(*, project, config, reports, row, prev_cumulative, design_name,
         },
     }
 
-    terminal_status = _terminal_status(is_terminal, all_verdicts, original_failure)
+    terminal_status = _terminal_status(is_terminal, all_verdicts,
+                                       repaired=original_failure == "REMOVED" and rolled_back == "false")
     before_content = {
         "repository_ref": None,
         "config": before_config,
@@ -426,7 +439,8 @@ _UNMEASURED_PREFIXES = ("stop_", "apply_failed", "rerun_failed")
 # P1b / D2 (protocol v1 section 8.2): verdicts that are NOT a measured property of the action --
 # a budget refusal or accounting error (the step was refused or could not be graded) or an
 # inconclusive record. They are UNKNOWN evidence: never positive, never negative.
-_NO_EVIDENCE_PREFIXES = ("budget_exhausted", "accounting_error", "inconclusive")
+_NO_EVIDENCE_PREFIXES = ("budget_exhausted", "accounting_error", "inconclusive", "unknown",
+                         "skipped", "unverified", "technical_stop", "timeout", "recheck_unparsed", "no_target")
 _RERUN_RC = re.compile(r"rerun_failed_rc(\d+)$")
 # P1b (user review 2026-10-09): a failed rerun counts against the ACTION only with diagnostic evidence
 # that the edited configuration is infeasible -- a deterministic ORFS infeasibility error of the run the
@@ -444,7 +458,76 @@ ACTION_INFEASIBILITY_CODES = {
     "PDN-0185": "insufficient width for the PDN straps",
     "PDN-0179": "unable to repair all PDN channels",
     "GRT-0116": "global routing finished with congestion",
+    "GRT-0232": "incremental global routing finished with congestion",
 }
+
+ROUTE_CONGESTION_CODES = frozenset({"GRT-0116", "GRT-0232"})
+_NATIVE_STAGES = {
+    "DPL-0036": ("place", "cts", "route"),
+    "DPL-0038": ("place", "cts", "route"),
+    "GRT-0116": ("route",),
+    "GRT-0232": ("route",),
+}
+_ORFS_STAGES = ("synth", "floorplan", "place", "cts", "route", "finish")
+
+
+def _stage_matches(stage, code):
+    return isinstance(code, str) and code in ACTION_INFEASIBILITY_CODES and (
+        stage in _NATIVE_STAGES.get(code, _ORFS_STAGES))
+
+
+def native_congestion(log: str, code: str) -> dict | None:
+    """Read the last GRT-0096 report for this failed invocation.
+
+    OpenROAD GlobalRouter::reportCongestion sums five integer columns across
+    layers. GRT-0232 can follow an earlier clean route in the very same log.
+    Never take totals from a previous global_route command.
+    """
+    if code not in ROUTE_CONGESTION_CODES:
+        return None
+    before, error, _ = log.rpartition("[ERROR " + code + "]")
+    prefix, marker, table = before.rpartition("[INFO GRT-0096] Final congestion report:")
+    if not error or not marker or re.search(r"^global_route(?: |$)", table, re.M):
+        return None
+    commands = re.findall(r"^global_route(?: .*)?$", prefix, re.M)
+    if commands and (("-end_incremental" in commands[-1].split()) != (code == "GRT-0232")):
+        return None
+    rows = {}
+    for line in table.splitlines():
+        line = line.strip()
+        if not line or not line.strip("-") or (not rows and line.startswith("Layer ")):
+            continue
+        m = re.fullmatch(r"(\S+)\s+(\d+)\s+(\d+)\s+\d+(?:\.\d+)?%\s+"
+                         r"(\d+)\s*/\s*(\d+)\s*/\s*(\d+)", line)
+        if not m or m[1] in rows:
+            return None
+        rows[m[1]] = tuple(map(int, m.groups()[1:]))
+        if m[1] == "Total":
+            break
+    total = rows.pop("Total", None)
+    if (not total or not rows or total[0] <= 0 or total[4] <= 0
+            or any(sum(row[k] for row in rows.values()) != total[k] for k in range(5))):
+        return None
+    hottest = sorted(rows, key=lambda k: (-rows[k][4], k))[:3]
+    return dict(capacity=total[0], demand=total[1], total_overflow=total[4],
+                largest_layer_overflow={k:rows[k][4] for k in hottest if rows[k][4]})
+
+
+def native_failure_matches(stage: str, code: str, log: str) -> bool:
+    """A stage-bound physical stop may permit continuation only with consistent evidence."""
+    if not _stage_matches(stage, code):
+        return False
+    if re.findall(r"\[ERROR ([A-Z]+-\d+)\]", log) != [code]:
+        return False
+    if not re.search(r"^\s*\[ERROR " + re.escape(code) + r"\]", log, re.M):
+        return False
+    exits = re.findall(r"^ERROR: Stage '([^']+)' failed \(exit code (-?\d+)\)", log, re.M)
+    if exits and exits != [(stage, "2")]:
+        return False
+    if re.search(r"(?im)^(?:.*\bsegmentation fault\b|(?:\S+: )?(?:killed|terminated)\b"
+                 r"|ERROR: Stage .*\b(?:timed out|timeout)\b)", log):
+        return False
+    return code not in ROUTE_CONGESTION_CODES or native_congestion(log, code) is not None
 
 
 def rerun_failure_attribution(row: dict) -> dict | None:
@@ -469,8 +552,17 @@ def rerun_failure_attribution(row: dict) -> dict | None:
         out["reason"] = "no_run_created"
     elif not code:
         out["reason"] = "no_error_code"
-    elif code not in ACTION_INFEASIBILITY_CODES:
+    elif not isinstance(code, str) or code not in ACTION_INFEASIBILITY_CODES:
         out["reason"] = "unrecognised_error_code"
+    elif (rc != "2" or str(diag.get("rc")) != rc or diag.get("timeout")
+          or diag.get("budget_stop") or diag.get("diag_error") or diag.get("stale_run")):
+        out["reason"] = "inconsistent_rerun_diagnosis"
+    elif not _stage_matches(diag.get("stage"), code):
+        out["reason"] = "inconsistent_rerun_stage"
+    elif code == "GRT-0232":
+        # Legacy _rerun_diag records the first code in the last 500 lines.
+        # It cannot attest to the incremental pass or its final overflow.
+        out["reason"] = "no_bound_incremental_report"
     else:
         out.update(attribution="action", reason="infeasible:" + code)
     return out
@@ -478,7 +570,7 @@ def rerun_failure_attribution(row: dict) -> dict | None:
 
 def no_evidence_verdict(verdict: str) -> bool:
     """Verdict-only part of ``no_evidence_row`` (refusals, accounting errors, inconclusive records)."""
-    return verdict.startswith(_NO_EVIDENCE_PREFIXES)
+    return verdict.strip().lower().startswith(_NO_EVIDENCE_PREFIXES)
 
 
 def no_evidence_row(row: dict) -> bool:
@@ -500,6 +592,29 @@ def row_rollback(row: dict) -> tuple[str, str | None]:
     return "UNKNOWN", None
 
 
+def _check_result(check, status):
+    if (check in ("timing", "timing_check")
+            and str(status).strip().lower() in ("minor", "moderate", "severe")):
+        return False
+    return check_is_clean(status)
+
+
+def _ungraded_recheck(row: dict, after: float) -> bool:
+    """Counts cannot override an explicit skipped, unavailable or mismatched check."""
+    step = row.get("step_check")
+    if step is None:
+        step = {}
+    if (not isinstance(step, dict) or ("graded_post_run" in step and step["graded_post_run"] is not True)
+            or step.get("binding_error") or row.get("post_run_ambiguous")
+            or ("count" in step and _num(step["count"]) != after)):
+        return True
+    for status in (row.get("before_status"), row.get("after_status"), step.get("status")):
+        # Older writers stored counts without a separate status field.
+        if status is not None and _check_result(row.get("check"), status) is None:
+            return True
+    return False
+
+
 def measured_outcome(row: dict) -> dict | None:
     """The verified outcome of an APPLIED fix with a measured recheck, else None.
 
@@ -509,44 +624,59 @@ def measured_outcome(row: dict) -> dict | None:
     only when the target itself rose. A stage abort counts 1/0, so a route or
     place recovery is measured by stage completion.
     """
-    verdict = str(row.get("verdict") or "")
-    if not verdict or str(row.get("strategy") or "none") == "none" or no_evidence_row(row):
+    verdict = str(row.get("verdict") or "").strip().lower()
+    if (not verdict or str(row.get("strategy") or "none").strip().lower() in ("", "none")
+            or no_evidence_row(row)):
         return None
     before, after = _num(row.get("before")), _num(row.get("after"))
-    crash = _RERUN_RC.search(verdict)
-    if crash and row.get("check") not in _STAGE_CHECKS and before is not None:
-        # the edited flow failed with a diagnosed infeasibility (no_evidence_row passed) on a
-        # drc/lvs/timing fix: a verified failure of the action, recorded as a regression of the flow.
-        code = rerun_failure_attribution(row)["error_code"]
-        return {"verdict": "FAIL", "original_failure": "PRESENT", "before": before, "after": before,
-                "target_regression": False, "flow_failed": "rc%s:%s" % (crash.group(1), code)}
-    if row.get("check") in _STAGE_CHECKS:
-        # Stage-completion oracle (card B1): the fix ran BECAUSE the stage aborted
-        # (fix_signoff logs a route abort with before=null), and a re-run that
-        # aborts again is a measured failure. A clear is logged as after "0".
-        if before is None:
-            before = 1.0
-        if after is None and verdict.startswith("rerun_failed"):
-            after = 1.0
-    elif verdict.startswith(_UNMEASURED_PREFIXES):
+    stage = row.get("check") in _STAGE_CHECKS
+    if stage and row.get("before") is None:
+        # The legacy stage oracle logged null before an observed abort.
+        before = 1.0
+    if before is None or before < 0:
         return None
-    if before is None or after is None or verdict.startswith(("stop_", "apply_failed")):
+    diagnosis = rerun_failure_attribution(row)
+    if diagnosis:
+        # A diagnosed physical abort did not perform a new check. Ignore
+        # stale zero counts and any restored clean report on the raw row.
+        if stage:
+            return {"verdict": "FAIL", "original_failure": "PRESENT", "before": 1.0, "after": 1.0,
+                    "target_regression": False}
+        return {"verdict": "FAIL", "original_failure": "PRESENT", "before": before, "after": before,
+                "target_regression": False,
+                "flow_failed": "rc%s:%s" % (diagnosis["rc"], diagnosis["error_code"])}
+    if (after is None or after < 0 or verdict.startswith(_UNMEASURED_PREFIXES)
+            or _ungraded_recheck(row, after)):
         return None
     globals_ = _parse_json_field(row.get("global_regressions")) or []
-    if after == 0 and before > 0 and not globals_ and verdict != "regression":
-        out = ("PASS", "REMOVED")
-    elif after < before and not globals_ and verdict != "regression":
-        out = ("PASS", "PRESENT")
-    else:
+    if before == after == 0 and not globals_ and verdict != "regression":
+        return None
+    if globals_ or verdict == "regression" or after >= before:
         out = ("FAIL", "PRESENT" if after > 0 else "UNKNOWN")
+    else:
+        # A decrease is usable only when this attempt's result is consistent.
+        # Explicit rollbacks are recorded without inferring harm. Missing
+        # markers retain the separate rollback_unknown class for legacy units.
+        marker = row.get("rolled_back")
+        if (verdict not in _IMPROVEMENT_VERDICTS or (marker is not None and marker is not False)
+                or row.get("rollback_reason") or row.get("flow_rc") not in (None, 0, "0")
+                or _check_result(row.get("check"), row.get("before_status")) is True
+                or any(_check_result(row.get("check"), st) != (after == 0) for st in
+                       (row.get("after_status"), (row.get("step_check") or {}).get("status"))
+                       if st is not None)):
+            return None
+        out = ("PASS", "REMOVED" if after == 0 else "PRESENT")
     return {"verdict": out[0], "original_failure": out[1], "before": before,
             "after": after, "target_regression": after > before}
 
 
 def _num(value) -> float | None:
+    if isinstance(value, bool):
+        return None
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        n = float(value)
+        return n if math.isfinite(n) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
@@ -603,33 +733,6 @@ def _status_from_count(count) -> str:
     return "clean" if n == 0 else "violations"
 
 
-def _original_failure(verdict: str, after_count) -> str:
-    if verdict in CLEAN_VERDICTS:
-        return "REMOVED"
-    if (_num(after_count) or 0) > 0:
-        return "PRESENT"
-    return "UNKNOWN"
-
-
-def _verifier_verdict(verdict: str, after_status: str, row: dict | None = None) -> str:
-    """Map a fix-log verdict to the transition verifier verdict.
-
-    Only true clears / true failures / regressions claim PASS/FAIL; a partial
-    improvement (``applied`` / ``no_improvement`` with residual violations) is
-    honestly UNKNOWN — it is neither a pass nor a failure (H3).
-    """
-    if no_evidence_verdict(verdict) or (row is not None and no_evidence_row(row)):
-        return "UNKNOWN"
-    if verdict in CLEAN_VERDICTS or after_status in CLEAN_STATUSES:
-        return "PASS"
-    if verdict == "regression":
-        return "FAIL"
-    if verdict in ("apply_failed", "rerun_failed") or after_status in (
-            "stuck", "timeout", "crash", "failed"):
-        return "FAIL"
-    return "UNKNOWN"
-
-
 def _action_domain(config_delta: dict, rerun_from) -> str:
     if config_delta and rerun_from:
         return "signoff.REPAIR_ACTION"
@@ -652,13 +755,11 @@ def _obligation_coverage(after_reports: dict) -> float | None:
     return len(present) / len(SIGNOFF_CHECKS)
 
 
-def _terminal_status(is_terminal: bool, all_verdicts: list,
-                     original_failure: str = "UNKNOWN") -> str:
+def _terminal_status(is_terminal: bool, all_verdicts: list, *, repaired: bool) -> str:
     if not is_terminal:
         return "OPEN"
-    if any(v in CLEAN_VERDICTS for v in all_verdicts):
-        return ("VERIFIED_REPAIR" if original_failure in {"REMOVED", "PRESENT"}
-                else "VERIFIED_OBSERVATION")
+    if repaired:
+        return "VERIFIED_REPAIR"
     if any(v == "no_improvement" for v in all_verdicts):
         return "ABANDONED"
     return "PARTIAL"

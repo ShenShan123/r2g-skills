@@ -10,9 +10,10 @@ from __future__ import annotations
 import sqlite3
 
 from tehm import SCHEMA_VERSION
+from tehm.graph.feature_extractor import check_is_clean, violation_count
 from tehm.views.base import ViewRecord, upsert_view
 
-DIAGNOSTIC_EXTRACTOR_VERSION = "diagnostic-v0.1"
+DIAGNOSTIC_EXTRACTOR_VERSION = "diagnostic-v0.2"
 
 
 def extract_diagnostic_signature(state_content: dict) -> dict:
@@ -28,21 +29,23 @@ def extract_diagnostic_signature(state_content: dict) -> dict:
     symptom_parts: dict = {"check": None, "class": None, "count": None}
     for key in ("drc", "lvs", "timing", "route"):
         report = reports.get(key) or {}
-        status = str(report.get("status", ""))
-        total = report.get("total_violations")
-        if status not in ("", "clean", "clean_beol", "complete", "skipped"):
-            symptom_parts["check"] = key
-            categories = report.get("categories") or {}
-            if isinstance(categories, dict) and categories:
-                dominant = max(categories, key=lambda c: (categories[c].get("count") or 0))
-                symptom_parts["class"] = dominant
-                symptom_parts["count"] = categories[dominant].get("count")
-            elif total is not None:
-                symptom_parts["count"] = total
-            break
+        if check_is_clean(report.get("status")) is not False:
+            continue
+        symptom_parts["check"] = key
+        symptom_parts["count"] = violation_count(report.get("total_violations"))
+        categories = report.get("categories") or {}
+        if isinstance(categories, dict):
+            counts = {name: count for name, cat in categories.items()
+                      if isinstance(cat, dict) and (count := violation_count(cat.get("count")))}
+            if counts:
+                dominant = max(sorted(counts), key=counts.get)
+                symptom_parts.update({"class": dominant, "count": counts[dominant]})
+        break
 
-    first_divergence = failure_sig.get("first_divergence") or \
-        (reports.get("timing") or {}).get("first_divergence")
+    first_divergence = failure_sig.get("first_divergence")
+    timing = reports.get("timing") or {}
+    if first_divergence is None and check_is_clean(timing.get("status")) is False:
+        first_divergence = timing.get("first_divergence")
 
     return {
         "trigger": failure_sig.get("trigger"),

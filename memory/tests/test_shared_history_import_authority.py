@@ -83,6 +83,7 @@ def test_nonpositive_labels_do_not_turn_into_legacy_positives(tmp_path, outcome,
     u = fixture(tmp_path, outcome, after=0)
     rec = NX.unit_record(u)
     assert cls(rec) == expected
+    assert rec.episode["terminal_status"] != "VERIFIED_REPAIR"
     assert rec.verification["input_binding"]["shared_history"]["outcome_class"] == outcome
 
 
