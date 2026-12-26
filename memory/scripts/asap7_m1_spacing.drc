@@ -1,0 +1,9 @@
+# ASAP7 r1p7 DRM, printed p. 47. Input m1 = input(19, 0).
+# Replace only M1.S.2 and M1.S.3. Manhattan, integer DBU, projections only.
+# Split full merged edges before measuring the facing overlap.
+m1_all_edges = m1.merged.edges
+m1_le36 = m1_all_edges.with_length(0..(36.nm + 1.dbu))
+m1_gt36 = m1_all_edges - m1_le36
+m1_24_36 = m1_le36.without_length(0..24.nm)
+m1_le36.separation(m1_gt36, 25.nm, projection).output("M1.S.2", "M1.S.2 : mixed edges <=36 and >36 nm, min gap 25 nm")
+m1_24_36.space(27.nm, projection).output("M1.S.3", "M1.S.3 : both edges in 24 to 36 nm inclusive, min gap 27 nm")
