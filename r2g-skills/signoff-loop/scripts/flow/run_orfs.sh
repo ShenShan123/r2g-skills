@@ -800,7 +800,11 @@ if [[ $MAKE_STATUS -ne 0 ]]; then
       echo "HINT: Routing congestion detected. Try re-running with:" | tee -a "$BACKEND_DIR/flow.log"
       echo "  1. route_relief (learnable): fix_signoff.sh $PROJECT_DIR $PLATFORM --check route" | tee -a "$BACKEND_DIR/flow.log"
       echo "     (lowers CORE_UTILIZATION to open routing channels; deck never relaxed)" | tee -a "$BACKEND_DIR/flow.log"
-      echo "  2. Or: add export ROUTING_LAYER_ADJUSTMENT = 0.10 and resume FROM_STAGE=route" | tee -a "$BACKEND_DIR/flow.log"
+      if [[ "${R2G_ROUTE_POLICY:-}" == explicit-hook-v1 ]]; then
+        echo "  2. Capacity edits require FROM_STAGE=floorplan. Check detailed routing and DRC after any reduction of ROUTING_LAYER_ADJUSTMENT." | tee -a "$BACKEND_DIR/flow.log"
+      else
+        echo "  2. Or: add export ROUTING_LAYER_ADJUSTMENT = 0.10 and resume FROM_STAGE=route" | tee -a "$BACKEND_DIR/flow.log"
+      fi
     fi
     # Auto-suggest ROUTE_FAST when failure is on a ChipTop/BOOM-scale design
     # (large 4_cts.odb is the cheapest signal; no need to walk the netlist).
@@ -907,9 +911,13 @@ if [[ ! -d "$RESULTS_DIR" ]]; then
   REPORTS_DIR="$WORK_HOME/reports/$PLATFORM/$DESIGN_NICKNAME"
 fi
 
-# Copy results to project backend directory
-if [[ -d "$RESULTS_DIR" ]]; then
-  cp -r "$RESULTS_DIR" "$BACKEND_DIR/results" 2>/dev/null || true
+# Preserve a private snapshot even after a failed stage, for diagnosis/resume.
+# final/ shares read-only files with this RUN's results/ only. Either name
+# survives unlinking the other. Edit a separate copy, never chmod a snapshot.
+# Nested block files stay under results/ to avoid flattening duplicate names.
+if [[ -d "$RESULTS_DIR" ]] && ! python3 "$FLOW_SCRIPTS_DIR/snapshot_orfs_results.py" "$RESULTS_DIR" "$BACKEND_DIR"; then
+  echo "ERROR: could not freeze ORFS results in $BACKEND_DIR" | tee -a "$BACKEND_DIR/flow.log"
+  if [[ $MAKE_STATUS -eq 0 ]]; then MAKE_STATUS=1; fi
 fi
 
 if [[ -d "$LOGS_DIR" ]]; then
@@ -929,29 +937,8 @@ if [[ -d "$OBJECTS_DIR" ]]; then
   cp -r "$OBJECTS_DIR" "$BACKEND_DIR/objects" 2>/dev/null || true
 fi
 
-# Copy key artifacts
-GDS_FILES=$(find "$RESULTS_DIR" -name "*.gds" 2>/dev/null || true)
-DEF_FILES=$(find "$RESULTS_DIR" -name "*.def" 2>/dev/null || true)
-ODB_FILES=$(find "$RESULTS_DIR" -name "*.odb" 2>/dev/null || true)
-
-mkdir -p "$BACKEND_DIR/final"
-
-for f in $GDS_FILES; do
-  cp "$f" "$BACKEND_DIR/final/" 2>/dev/null || true
-done
-for f in $DEF_FILES; do
-  cp "$f" "$BACKEND_DIR/final/" 2>/dev/null || true
-done
-for f in $ODB_FILES; do
-  cp "$f" "$BACKEND_DIR/final/" 2>/dev/null || true
-done
-
-# HONESTY GUARD (2026-07-04 audit M7): the copies above swallow failures
-# (`|| true` keeps a partial resume usable), but a SUCCESSFUL flow whose GDS
-# never reached backend/final/ (disk full, permissions) must not report
-# success — signoff would later find no GDS and misdiagnose the design.
-# Downgrade to failure with an explicit reason; run-meta records the new status.
-if [[ $MAKE_STATUS -eq 0 ]] && ! ls "$BACKEND_DIR"/final/*.gds >/dev/null 2>&1; then
+# A nested or intermediate GDS cannot establish a successful final layout.
+if [[ $MAKE_STATUS -eq 0 && ! -s "$BACKEND_DIR/final/6_final.gds" ]]; then
   echo "ERROR: flow succeeded but expected ORFS GDS was absent or did not reach $BACKEND_DIR/final (workspace=$DESIGN_NICKNAME/$FLOW_VARIANT)" | tee -a "$BACKEND_DIR/flow.log"
   MAKE_STATUS=1
 fi

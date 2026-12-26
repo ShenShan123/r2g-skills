@@ -37,11 +37,16 @@ def _case(tmp_path: Path, *, finish_status: int = 0):
 
 def test_recovers_nickname_workspace_with_provenance(tmp_path):
     project, flow, run = _case(tmp_path)
+    results = flow / "results" / "sky130hd" / "aes" / project.name
+    (results / "6_final.spef").write_text("spef")
+    (run / "final").mkdir()  # legacy empty collection
     result = MOD.recover(project, flow)
     assert result["design_name"] == "aes_cipher_top"
     assert result["design_nickname"] == "aes"
     assert (run / "results" / "6_final.gds").read_bytes() == b"real-6_final.gds"
-    assert (run / "final" / "6_final.gds").is_file()
+    for name in (*MOD.FINAL_FILES, "6_final.spef"):
+        assert (run / "final" / name).samefile(run / "results" / name)
+        assert not (results / name).samefile(run / "results" / name)
     assert (run / "objects" / "objects.txt").is_file()
     meta = json.loads((run / "run-meta.json").read_text())
     assert meta["orfs_results"].endswith("/results/sky130hd/aes/aes_safe_u20")

@@ -14,9 +14,13 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from snapshot_orfs_results import snapshot_results
 
 
 REQUIRED_STAGES = ("synth", "floorplan", "place", "cts", "route", "finish")
@@ -97,14 +101,10 @@ def recover(project: Path, flow_dir: Path, run_dir: Path | None = None) -> dict:
         if not (roots["results"] / name).is_file():
             raise RuntimeError(f"refusing recovery: missing canonical source {roots['results'] / name}")
 
+    snapshot_results(roots["results"], run_dir, recovery=True)
     for label, source in roots.items():
-        if source.is_dir():
+        if label != "results" and source.is_dir():
             shutil.copytree(source, run_dir / label, dirs_exist_ok=True)
-    final_dir = run_dir / "final"
-    final_dir.mkdir(exist_ok=True)
-    for source in roots["results"].glob("6_final.*"):
-        if source.is_file():
-            shutil.copy2(source, final_dir / source.name)
 
     artifacts = {
         name: {"bytes": (run_dir / "results" / name).stat().st_size,
