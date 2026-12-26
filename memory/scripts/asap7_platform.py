@@ -39,9 +39,19 @@ def period_ps(ns):
     return str(int(ps))
 
 
-def one_clock(top, port, ns):
+def one_clock(top, port, ns, *, legacy_u80=False):
     if not all(re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', name) for name in (top, port)):
         raise ValueError('Single-clock template requires literal design and port names')
+    if legacy_u80:
+        # Only the old clock is converted. Its source SDC has no IO delay.
+        return f"""current_design {top}
+set clk_port_name {port}
+set clk_period {period_ps(ns)}
+set clk_port [get_ports $clk_port_name]
+if {{[llength $clk_port] != 1}} {{error "Expected exactly one task clock port"}}
+create_clock -name core_clk -period $clk_period $clk_port
+set_clock_uncertainty 0.0 [get_clocks *]
+"""
     # Match the ORFS gcd IO delay convention. Do not infer clocks from RTL.
     return f"""current_design {top}
 set clk_name core_clock
@@ -61,12 +71,14 @@ def config_text(config):
     return ''.join(f'export {k} = {v}\n' for k, v in sorted(config.items()))
 
 
-def manifest(project, top, port, ns, utilization):
+def manifest(project, top, port, ns, utilization, *, legacy_u80=False):
     """Build a new task from a declared input list. Never mutate an existing SDC."""
     if type(utilization) is not int or not 5 <= utilization <= 90:
         raise ValueError('CORE_UTILIZATION must be a supported percentage')
     sdc = project/'constraints/constraint.sdc'
-    if sdc.read_text() != one_clock(top, port, ns):
+    if legacy_u80 and (period_ps(ns)!='5000' or utilization!=80):
+        raise ValueError('Changed U80 clock or utilization')
+    if sdc.read_text() != one_clock(top, port, ns,legacy_u80=legacy_u80):
         raise ValueError('SDC does not match the registered single-clock template')
     files = sorted((project/'rtl').rglob('*'))
     if not files or any(f.is_symlink() or not f.is_file() or f.suffix not in ('.v','.sv')
@@ -79,6 +91,8 @@ def manifest(project, top, port, ns, utilization):
                DESIGN_NAME=top, VERILOG_FILES=' '.join(map(str, files)), SDC_FILE=str(sdc),
                CORE_UTILIZATION=str(utilization), CORE_ASPECT_RATIO='1', CORE_MARGIN='0.5',
                PLACE_DENSITY='0.90', ABC_AREA='0', ABC_CLOCK_PERIOD_IN_PS=period_ps(ns))
+    if legacy_u80:
+        cfg.update(ABC_AREA='1', SYNTH_MEMORY_MAX_BITS='131072')
     allowed = allowlist(cfg)
     # M4 is the lowest clock layer. Keep every editable interval ordered.
     allowed['MIN_ROUTING_LAYER'] = dict(type='enum', values=['M2','M3','M4'])

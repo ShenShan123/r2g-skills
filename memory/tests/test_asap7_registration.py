@@ -68,3 +68,23 @@ def test_legacy_ns_manifest_rejects_asap7_before_clock_inference(tmp_path):
                 sdc_sha256=old.Q.digest(tmp_path/'constraints/constraint.sdc'))
     with pytest.raises(ValueError, match='ASAP7'):
         old.task_manifest(tmp_path,task)
+
+
+def test_preserve_legacy_clock_without_inventing_io_delays(tmp_path):
+    sample(tmp_path)
+    sdc = ap.one_clock('main','aclk',5,legacy_u80=True)
+    assert 'set clk_period 5000' in sdc and 'set clk_port_name aclk' in sdc
+    assert 'core_clk' in sdc and 'set_clock_uncertainty 0.0' in sdc
+    assert 'set_input_delay' not in sdc and 'set_output_delay' not in sdc
+    assert 'virtual' not in sdc
+    (tmp_path/'constraints/constraint.sdc').write_text(sdc)
+    with pytest.raises(ValueError):
+        ap.manifest(tmp_path,'main','aclk',5,80)
+    m=ap.manifest(tmp_path,'main','aclk',5,80,legacy_u80=True)
+    assert m['initial_config']['ABC_AREA']=='1'
+    assert m['initial_config']['SYNTH_MEMORY_MAX_BITS']=='131072'
+    assert m['initial_config']['ABC_CLOCK_PERIOD_IN_PS']=='5000'
+    assert 'SYNTH_MEMORY_MAX_BITS' in m['immutable']['knobs']
+    assert m['clock_port']=='aclk'
+    with pytest.raises(ValueError):
+        ap.manifest(tmp_path,'main','aclk',5,65,legacy_u80=True)

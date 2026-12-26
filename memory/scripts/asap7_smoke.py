@@ -55,14 +55,16 @@ def environment(project, tools, cpus):
                R2G_LEDGER_PATH=str(project/'reports/resource_ledger.jsonl'))
 
 
-def hashes(tools, projects):
-    files = [ROOT/'snapshot.json', ROOT/'inputs/budget.json', FLOW/'Makefile',
-             tools/'OpenROAD-flow-scripts-clean/flow/designs/src/gcd/gcd.v']
+def hashes(tools, projects, *, source_files=None):
+    files = [ROOT/'snapshot.json', ROOT/'inputs/budget.json', FLOW/'Makefile']
+    files.extend(source_files if source_files is not None else
+                 [tools/'OpenROAD-flow-scripts-clean/flow/designs/src/gcd/gcd.v'])
     for folder in [FLOW/'scripts', FLOW/'platforms']:
         files.extend(p for p in folder.rglob('*') if p.is_file())
     for p in projects:
         files.extend([p/'manifest.json', p/'constraints/config.mk', p/'constraints/constraint.sdc',
-                      p/'rtl/gcd.v', ROOT/'preflight'/p.name/'effective-config.json'])
+                      ROOT/'preflight'/p.name/'effective-config.json'])
+        files.extend(sorted((p/'rtl').iterdir()))
     env = environment(projects[0], tools, [0])
     files.extend(Path(env[key]) for key in ('YOSYS_EXE','OPENROAD_EXE','STA_EXE','KLAYOUT_CMD'))
     return {str(p):digest(p) for p in files}
