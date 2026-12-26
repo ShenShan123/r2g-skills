@@ -390,6 +390,7 @@
       "id": "routing_overflow_guided",
       "title": "Use measured overflow and the active router setup",
       "signature": "route:GRT-0116",
+      "also_applies_to": ["route:GRT-0232"],
       "observations_required": [
         "Fresh measured routing overflow and overloaded layers from the failing invocation",
         "The source of routing layer capacity and the effective placement controls are known before editing"

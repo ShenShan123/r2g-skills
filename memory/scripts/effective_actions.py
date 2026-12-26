@@ -171,7 +171,7 @@ def retained_context(m):
     try:
         ctx=m.base.repair_context
         live=ctx['proof']['run']
-        if live!=m.last['judged_run'] or m.last['envelope']['status']!='PASS' or not ctx.get('setup'):return
+        if not live or live!=m.last.get('judged_run') or m.last['envelope']['status']!='PASS' or not ctx.get('setup'):return
         parent=live
         if parent not in m.kept_steps:
             if not m.kept_steps:return

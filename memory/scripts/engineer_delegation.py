@@ -114,13 +114,15 @@ class Delegation:
         if not self.left or last.get('accepted') or m.no_memory() or m.base.procedure_route_blocked():
             self.cancel('gate_or_cap');return
         obs,_=read_transition(project,last)
-        if (obs.get('status')!='MEASURED_SIGNOFF' or 'A6_setup' not in obs.get('failed_checks',[])
-                or not ctx or not ctx['proof'].get('run') or ctx!=capture(project,last)):
+        run=last.get('judged_run')
+        if (not run or last.get('continuation_only') or obs.get('status')!='MEASURED_SIGNOFF'
+                or obs.get('run')!=run or 'A6_setup' not in obs.get('failed_checks',[])
+                or not ctx or ctx['proof'].get('run')!=run or ctx!=capture(project,last)):
             self.cancel('no_bound_setup');return
         # Present one fresh parameterized action, never an instruction-only note.
         card=m.next_option(record=True)
         args=(card or {}).get('proposed_operation',{}).get('arguments')
-        if (not args or not args.get('set') or args.get('unset') or card.get('run_tag')!=last['judged_run']
+        if (not args or not args.get('set') or args.get('unset') or card.get('run_tag')!=run
                 or card.get('authority')!='optional_reference'):
             self.cancel('no_bound_edit');return
         move=key(args['rerun_from'],args['set'])

@@ -105,6 +105,16 @@ def test_tm0_context_without_registration_is_rejected(ep):
                       SimpleNamespace(arm="TM0"))
 
 
+@pytest.mark.parametrize('version,adapter', [('other','TM0'),(M.VERSION,'EXPEL'),(M.VERSION,None)])
+def test_registered_consumer_needs_both_version_and_adapter(ep, version, adapter):
+    project, calls, _ = ep
+    env={**manifest(project),'R2G_TEHM_AGENT_CONSUMER':version}
+    with pytest.raises(ValueError,match='Unbound TEHM'):
+        T.strict_turns(H,project,"TM0",env,"unused",None,
+                       SimpleNamespace(arm=adapter) if adapter else None)
+    assert not calls
+
+
 @pytest.mark.parametrize("level", ["L1_EXECUTED_INTERVENTION", "L2_CONTROLLED_INTERVENTION"])
 def test_renderer_checks_level_and_selects_only_routed_witness(monkeypatch, level):
     """Synthetic renderer fixture, NOT an authority/causal-validation receipt."""

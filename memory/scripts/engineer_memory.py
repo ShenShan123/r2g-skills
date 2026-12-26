@@ -62,11 +62,27 @@ class EngineerMemory(MenuMemory):
 
     def observe_current(self, last):
         self.last = last
+        self.offer = None
+        self.request_receipt = None
+
+    def signoff_tag(self):
+        """A partial recovery authorizes more decisions, never a signoff-bound edit."""
+        v = self.last
+        if (v.get('final_layout') is False or v.get('continuation_only') or v.get('partial_execution')
+                or v.get('native_failure_receipt') or v.get('execution_recovery')=='PARTIAL_VERIFIED'):
+            return None
+        return v.get('judged_run')
+
+    def require_signoff_tag(self):
+        tag = self.signoff_tag()
+        if not tag:
+            raise IntegrityStop('No judged signoff run for this engineering edit')
+        return tag
 
     def agent_context(self, observation, gateway):
         self.offer = None
         project = self.base.project
-        card = None if self.base.procedure_route_blocked() else match(
+        card = None if not self.signoff_tag() or self.base.procedure_route_blocked() else match(
             project,self.manifest,self.last,allow_other_known_failures=self.allow_other_known_failures)
         context = ''
         selected = None
@@ -74,7 +90,7 @@ class EngineerMemory(MenuMemory):
             edit = card.get('proposed_operation', {}).get('arguments')
             identity = digest([edit['rerun_from'], edit['set']]) if edit else None
             if edit and identity not in self.reference_attempted:
-                token = digest([self.last['judged_run'], (project/'constraints/config.mk').read_text(), card])
+                token = digest([self.require_signoff_tag(), (project/'constraints/config.mk').read_text(), card])
                 tool = 'engineer-reference@'+token[:16]
                 self.offer = {'tool_id':tool,'token':token,'card':card,'identity':identity}
                 selected = card['id']
@@ -111,7 +127,7 @@ class EngineerMemory(MenuMemory):
         if not self.has_reference_tool(tool_id):
             raise IntegrityStop('Reference tool was not offered for this turn')
         project, card = self.base.project,self.offer['card']
-        token = digest([self.last['judged_run'],(project/'constraints/config.mk').read_text(),card])
+        token = digest([self.require_signoff_tag(),(project/'constraints/config.mk').read_text(),card])
         if token!=self.offer['token'] or self.offer['identity'] in self.reference_attempted:
             raise IntegrityStop('Reference tool inputs changed or the action was already attempted')
         return apply_probe(self.base.H,project,self.base.env,self.manifest,self.last,card,

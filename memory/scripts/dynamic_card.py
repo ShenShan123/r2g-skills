@@ -149,6 +149,13 @@ class DynamicCard(ShortCard):
         return decision
 
     def native_action(self):
+        # The local gate below requires a measured setup failure. Incomplete
+        # runs can still use bound physical advice in agent_context.
+        if not self.signoff_tag():
+            from experience_audit import current
+            if current():
+                current().channels['native']='no_bound_signoff'
+            return None
         if not self.engineering_delegation.left:
             from experience_audit import current
             if current():current().notes.add('local_trials_spent')
@@ -253,7 +260,7 @@ class DynamicCard(ShortCard):
 
     def record_route(self, route, **details):
         d = self.base.last_native_decision or {}
-        self.event('dynamic_route',dict(policy=VERSION,route=route,run=self.last.get('judged_run'),
+        self.event('dynamic_route',dict(policy=VERSION,route=route,run=self.signoff_tag(),
             local_reason=d.get('reason'),deferred=d.get('dynamic_deferrals',[]),
             remaining=self.engineering_delegation.left,write_back=False,**details))
 
@@ -275,7 +282,7 @@ class DynamicCard(ShortCard):
             affected=sorted({v['prior_sequence'] for v in book.skipped.values()})
             observation['equivalent_attempts']={'prior_steps':affected,
               'reason':'Same input and GIA mapping. ABC_AREA alone has no effect. Choose a distinct effective change.'}
-            self.event('engineering_equivalent_filtered',dict(run=self.last['judged_run'],
+            self.event('engineering_equivalent_filtered',dict(run=self.require_signoff_tag(),
                        evidence=list(book.skipped.values()),automatic_execution=False))
         if self.offer:
             from effective_actions import decision_note
@@ -285,7 +292,9 @@ class DynamicCard(ShortCard):
                 observation['decision_support']=note
                 self.event('engineering_decision_support',dict(skill=self.offer['card']['id'],
                            support=note,write_back=False))
-        self.record_route('reference' if text or self.offer else 'independent',
+        physical_run=(self.request_receipt or {}).get('physical_run')
+        self.record_route('reference' if text or self.offer or physical_run else 'independent',
+                          physical_run=physical_run,
                           skill=(self.request_receipt or {}).get('selected_skill'),
                           allow_delegation=bool(self.offer))
         return text

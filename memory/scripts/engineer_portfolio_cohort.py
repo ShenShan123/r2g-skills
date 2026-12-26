@@ -218,6 +218,8 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
              recovery_policy='bound-pending-restoration-v2',residual_metric=dev.repair_residual.VERSION,
              pins={**pins,**{str(p):digest(p) for p in files}})
     if area_pair:
+        from compact_engineer_request import PAIRED_PROMPT
+        reg['paired_prompt'] = PAIRED_PROMPT
         reg['area_protocol']={'stdcell_max_rel_increase':None,'stdcell_soft_rel_increase':.55,
                              'core_max_rel_increase':1.,'die_max_rel_increase':1.,
                              'reference':'initial_2_1_floorplan','write_back':False}
@@ -228,8 +230,28 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
     print('FROZEN_READY',rev,reg['cohort'],digest(ROOT/'registration.json'),flush=True)
 
 
+def _arm_totals(rows, registered):
+    fields=('requests','flows','tool_calls','known_tokens','unknown_requests')
+    def valid(value):
+        return type(value) is int and value>=0
+    def total(key):
+        values=[x[key] for x in rows]
+        return sum(values) if values and all(map(valid,values)) else None
+    return dict(registered=registered, ended=len(rows),
+        accepted=sum(x['status']=='ACCEPTED' for x in rows),
+        measured=sum(x['pair_ready'] is True and x['status'] in ('ACCEPTED','NOT_ACCEPTED') for x in rows),
+        residual_measured=sum(x['residual'] is not None for x in rows),
+        qualification_blocked=sum(x['status']=='QUALIFICATION_BLOCKED' for x in rows),
+        technical_stops=sum(x['status'] not in ('ACCEPTED','NOT_ACCEPTED','QUALIFICATION_BLOCKED') for x in rows),
+        missing_cost_rows=sum(any(not valid(x[k]) for k in fields) for x in rows),
+        known_tokens=sum(x['known_tokens'] for x in rows if valid(x['known_tokens'])),
+        unknown_requests=total('unknown_requests'), requests=total('requests'),
+        flows=total('flows'), tool_calls=total('tool_calls'))
+
+
 def report(reg, active, pending, phase):
     output=[]
+    area_pair=reg['cohort']==AREA_PAIR
     for job in reg['jobs']:
         name=job['name']
         receipt=ROOT/'receipts'/(name+'.json')
@@ -248,42 +270,49 @@ def report(reg, active, pending, phase):
             ppa=read(ppa_file) if ppa_file.is_file() else {}
         except (OSError, ValueError):
             ppa={}
-        if ppa.get('run_tag')!=final.get('judged_run'):
+        if not final.get('final_layout') or not final.get('judged_run') or ppa.get('run_tag')!=final.get('judged_run'):
             ppa={}
         output.append(dict(id=job['id'],arm=job['label'],status=r['status'],reason=r.get('reason'),pair_ready=r.get('pair_ready'),
             initial_rc=r.get('initial_rc'),initial_native_failure=r.get('initial_native_failure'),
             starting_signature=r.get('starting_signature'),initial_accepted=(r.get('initial') or {}).get('accepted'),
             remaining=m.get('remaining'),new=m.get('new'),residual=m.get('fraction'),setup_residual=m.get('setup_deficit_fraction'),
             initial_wns=m.get('initial_wns_ns'),final_wns=m.get('final_wns_ns'),
-            R2G_residual=refs['NB']['residual'],old_TEHM_residual=refs['TM0']['residual'],
+            residual_reason=m.get('reason'),
+            R2G_residual=None if area_pair else refs['NB']['residual'],
+            old_TEHM_residual=None if area_pair else refs['TM0']['residual'],
             requests=c.get('requests'),known_tokens=c.get('known_tokens'),unknown_requests=c.get('unknown_requests'),
             flows=c.get('flows'),tool_calls=c.get('tool_calls'),engineer_trials=r.get('engineer_charges'),wall_s=r.get('wall_s'),
             final_area=metrics,power=ppa.get('summary',{}).get('power'),utilization=ppa.get('geometry',{}).get('utilization')))
     paired=[x for x in output if x['residual'] is not None]
     comparison=dict(rows=output,accepted=sum(x['status']=='ACCEPTED' for x in output),
          measured=len(paired),mean_residual=sum(x['residual'] for x in paired)/len(paired) if paired else None,
-         paired_R2G_residual=sum(float(x['R2G_residual']) for x in paired)/len(paired) if paired else None)
-    if reg['cohort']==AREA_PAIR:
+         paired_R2G_residual=sum(float(x['R2G_residual']) for x in paired)/len(paired) if paired and not area_pair else None)
+    if area_pair:
+        # A native failure is a measured outcome without a signoff residual.
+        # The old 20% hard-area control is never a paired result for this pilot.
         pairs=[]
+        eligible=[x for x in output if x['pair_ready'] is True and x['status'] in ('ACCEPTED','NOT_ACCEPTED')]
         for i in AREA_PAIR_IDS:
-            eligible=paired
+            group=[x for x in eligible if x['id']==i]
+            arms={x['arm']:x for x in group}
+            if len(group)!=2 or set(arms)!={'NB','TEHM'}:
+                continue
             if reg.get('initial_core_utilization_pct') is not None:
-                eligible=[x for x in output if x['pair_ready'] and x['status'] in ('ACCEPTED','NOT_ACCEPTED')]
-            arms={x['arm']:x for x in eligible if x['id']==i}
-            if (set(arms)=={'NB','TEHM'} and (reg.get('initial_core_utilization_pct') is None
-                    or arms['NB']['starting_signature']==arms['TEHM']['starting_signature'])):
-                pairs.append({'id':i,'NB':arms['NB'],'TEHM':arms['TEHM']})
+                sig=arms['NB']['starting_signature']
+                if not sig or sig!=arms['TEHM']['starting_signature']:
+                    continue
+            pairs.append({'id':i,**arms})
         comparison['matched_pairs']=pairs
-        comparison['arm_totals']={arm:dict(registered=len(AREA_PAIR_IDS),
-            ended=sum(x['arm']==arm for x in output),
-            accepted=sum(x['arm']==arm and x['status']=='ACCEPTED' for x in output),
-            measured=sum(x['arm']==arm for x in paired),
-            known_tokens=sum(x['known_tokens'] or 0 for x in output if x['arm']==arm),
-            missing_cost_rows=sum(x['requests'] is None or x['known_tokens'] is None for x in output if x['arm']==arm),
-            unknown_requests=sum(x['unknown_requests'] or 0 for x in output if x['arm']==arm),
-            requests=sum(x['requests'] or 0 for x in output if x['arm']==arm),
-            flows=sum(x['flows'] or 0 for x in output if x['arm']==arm),
-            tool_calls=sum(x['tool_calls'] or 0 for x in output if x['arm']==arm)) for arm in ('NB','TEHM')}
+        comparison.update(measured=len(eligible),residual_measured=len(paired),
+            paired_gains=sum(p['TEHM']['status']=='ACCEPTED' and p['NB']['status']=='NOT_ACCEPTED' for p in pairs),
+            paired_regressions=sum(p['NB']['status']=='ACCEPTED' and p['TEHM']['status']=='NOT_ACCEPTED' for p in pairs))
+        residual_pairs=[p for p in pairs if all(p[a]['residual'] is not None for a in ('NB','TEHM'))]
+        comparison['residual_pairs']=len(residual_pairs)
+        for arm,label in [('NB','R2G'),('TEHM','TEHM')]:
+            comparison['paired_'+label+'_residual']=(sum(p[arm]['residual'] for p in residual_pairs)
+                /len(residual_pairs) if residual_pairs else None)
+        comparison['arm_totals']={arm:_arm_totals([x for x in output if x['arm']==arm],
+            sum(j['label']==arm for j in reg['jobs'])) for arm in ('NB','TEHM')}
     save(ROOT/'comparison.json',comparison)
     save(ROOT/'state.json',dict(phase=phase,pid=os.getpid(),updated=time.time(),registered=len(reg['jobs']),
          active={name:p.pid for name,p in active.items()},queued=len(pending),finished=len(output)))

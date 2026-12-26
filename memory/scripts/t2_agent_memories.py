@@ -94,8 +94,9 @@ class Memory:
         else:text,ids=self.inner.context(query,sit,auxiliary=keywords,max_bytes=None)
         # Opt-in only in a newly registered, isolated runtime. The native
         # admission/execution policy above is untouched by this model view.
-        view=json.loads((self.root/'registration.json').read_text()).get('tehm_model_view')
-        if self.arm=='TM0' and view is not None:
+        view=(json.loads((self.root/'registration.json').read_text()).get('tehm_model_view')
+              if self.arm=='TM0' else None)
+        if view is not None:
             from t2_memory_short_view import ReferenceTokenizer, render, VERSION
             if view.get('version')!=VERSION:
                 raise IntegrityStop('Unregistered TEHM model view')

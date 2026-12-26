@@ -32,6 +32,39 @@ def test_wrong_size_is_not_a_cohort(tmp_path):
     with pytest.raises(ValueError):cohort.roster(tmp_path)
 
 
+def test_native_pairs_are_independent_of_residual_and_old_area_control(tmp_path, monkeypatch):
+    monkeypatch.setattr(cohort,'ROOT',tmp_path)
+    (tmp_path/'receipts').mkdir()
+    (tmp_path/'controls').mkdir()
+    jobs=[]
+    ids=cohort.AREA_PAIR_IDS
+    for i in ids:
+        cohort.save(tmp_path/'controls'/(i+'.json'),{'controls':{'NB':{'residual':'0.5'},'TM0':{'residual':'0.2'}}})
+        for label in ('NB','TEHM'):
+            job=dict(id=i,name=i+'--'+label,label=label)
+            jobs.append(job)
+            r=dict(ended=True, pair_ready=True, status='NOT_ACCEPTED',
+                   starting_signature={'error':'DPL-0036'} if i!=ids[1] else None,
+                   repair_residual={'status':'UNKNOWN','reason':'missing_or_invalid_evidence'},
+                   costs=dict(known_tokens=23,unknown_requests=0,requests=1,tool_calls=2,flows=3))
+            if i==ids[0] and label=='TEHM':
+                r.update(status='ACCEPTED')
+            if i==ids[2] and label=='TEHM':
+                r.update(status='TECHNICAL_STOP', costs={'known_tokens':42,'requests':2,'unknown_requests':1})
+            cohort.save(tmp_path/'receipts'/(job['name']+'.json'),r)
+    reg=dict(jobs=jobs,cohort=cohort.AREA_PAIR,initial_core_utilization_pct=80)
+    cohort.report(reg,{},[],'done')
+    result=cohort.read(tmp_path/'comparison.json')
+    assert [p['id'] for p in result['matched_pairs']]==[ids[0]]
+    assert result['paired_gains']==1 and result['paired_regressions']==0
+    assert result['paired_R2G_residual'] is None and result['paired_TEHM_residual'] is None
+    assert result['rows'][0]['R2G_residual'] is None
+    a=result['arm_totals']['TEHM']
+    assert a['measured']==2 and a['residual_measured']==0 and a['technical_stops']==1
+    assert a['known_tokens']==88 and a['unknown_requests']==1 and a['missing_cost_rows']==1
+    assert a['flows'] is None and a['tool_calls'] is None and a['requests']==4
+
+
 def test_stock_mapping_only_on_unchanged_synthesis():
     from t2a_effective_config import stock_mapping
     base={'ABC_AREA':'1'}

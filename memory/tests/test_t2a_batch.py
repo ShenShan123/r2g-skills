@@ -7,6 +7,14 @@ import t2a_batch as B
 import t2a_adapters as A
 
 
+def test_strict_runtime_is_separate_from_agent_selected_and_freepdk():
+    import t2_agent_dispatch as dispatch
+    import t2_freepdk45_main as freepdk
+    assert set(B.T.ARMS)=={'NB','RECIPE','TM0',*B.PROMPT_ARMS}
+    assert set(dispatch.ARMS)==set(B.T.ARMS)|{'REME','REASONINGBANK','ADAMEM'}
+    assert set(freepdk.ARMS)==set(dispatch.ARMS)-{'REME'}
+
+
 def test_seven_dev_slots_are_disjoint_and_all_available():
     import t2a_dev as D
     B.validate_cpu_slots(D.SEVEN_CPU_SLOTS,set(range(192)),split='DEV')

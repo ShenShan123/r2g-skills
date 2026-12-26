@@ -2,6 +2,27 @@
 import json
 import math
 
+PAIRED_PROMPT = 'compact-contract-v1'
+
+
+def _unique(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('Duplicate keys are not unambiguous evidence')
+    return fields
+
+
+def _measured_native_failure(result):
+    if (result.get('status') != 'FAILED_NATIVE' or result.get('rolled_back') is not True
+            or (result.get('rollback') or {}).get('flow_rc') != 2):
+        return False
+    trial = result.get('attempt_result_before_rollback') or {}
+    if trial.get('stage')=='cts' and trial.get('error')=='DPL-0036':
+        return trial.get('cts_legalization') in ('after_clock_tree','after_timing_repair')
+    overflow=trial.get('total_overflow')
+    return (trial.get('stage')=='route' and trial.get('error') in ('GRT-0116','GRT-0232')
+            and type(overflow) is int and overflow>0)
+
 
 def instructions(platform):
     # The public task contract is the single source for knob names, bounds and units.
@@ -33,20 +54,21 @@ def _duplicate_request(request, feedback):
     if request.get('role') != 'assistant' or feedback.get('role') != 'user':
         return False
     try:
-        decision = json.loads(request['content'])
-        result = json.loads(feedback['content'])['execution']
+        decision = json.loads(request['content'], object_pairs_hook=_unique)
+        result = json.loads(feedback['content'], object_pairs_hook=_unique)['execution']
         args = decision['arguments']
         return (decision['operation'] == 'repair'
                 and set(decision) == {'operation', 'arguments'}
                 and set(args) <= {'set', 'unset', 'rerun_from', 'rationale'}
                 and result['flow_launched'] is True and type(result['rolled_back']) is bool
-                and result['status'] in ('RETAINED', 'FAILED', 'REGRESSION')
+                and (result['status'] in ('RETAINED', 'FAILED', 'REGRESSION')
+                     or _measured_native_failure(result))
                 and bool(result['step_assessment'])
                 and (not result['rolled_back'] or bool(result['rollback']['reason']))
                 and args['rerun_from'] == result['rerun_from']
                 and args.get('set', {}) == result['edit']
                 and args.get('unset', []) == result['unset'])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, AttributeError):
         return False
 
 

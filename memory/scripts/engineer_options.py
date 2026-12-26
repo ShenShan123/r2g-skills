@@ -14,7 +14,29 @@ from t2_tehm_effective_state import load_registry, resolve
 CATALOG = Path(__file__).with_name('skill-catalog.json')
 
 
-def physical_reference(current, manifest):
+def _route_followup(current, transition):
+    """Recommend a next check, never promote an inactive edit to a baseline."""
+    if (not transition or transition.get('native_trial_verified') is not True
+            or transition.get('rolled_back') is not True
+            or transition.get('current_state_after_recovery') != current):
+        return None
+    trial = transition.get('attempt_result_before_rollback') or {}
+    overflow = (trial.get('routing_congestion') or {}).get('total_overflow')
+    if (trial.get('status') != 'MEASURED_NATIVE_FAILURE' or trial.get('stage')!='route'
+            or not trial.get('run') or trial['run']==current.get('run')
+            or type(overflow) is not int or overflow<=0
+            or trial.get('error') not in ('GRT-0116','GRT-0232')):
+        return None
+    if current.get('stage')=='cts':
+        return ('The rolled back trial reached routing. CTS still fails in the active state. Consider re-proposing its '
+                'useful edits with congestion relief. Recheck CTS and routing from the earliest changed stage.')
+    if current.get('error')=='GRT-0116' and trial['error']=='GRT-0232':
+        return ('The rolled back trial reached incremental routing. Check overflow again after '
+                'repair. If combining edits, reapply the needed changes and verify both passes.')
+    return None
+
+
+def physical_reference(current, manifest, transition=None):
     """Match a catalog reference to a measured native failure, without authorizing edits."""
     if current.get('status') != 'MEASURED_NATIVE_FAILURE':
         return None
@@ -24,14 +46,18 @@ def physical_reference(current, manifest):
             'after_clock_tree':'cts_clock_tree_legalization',
             'after_timing_repair':'cts_post_repair_legalization',
         }.get(current.get('cts_legalization'))
-    elif signature == 'route:GRT-0116' and current.get('routing_congestion'):
+    elif signature in ('route:GRT-0116','route:GRT-0232'):
+        overflow = (current.get('routing_congestion') or {}).get('total_overflow')
+        if type(overflow) is not int or overflow <= 0:
+            return None
         skill = 'routing_overflow_guided'
     else:
         return None
     catalog = json.loads(CATALOG.read_bytes())
     if not skill or manifest.get('platform') not in catalog['general_skill_platforms']:
         return None
-    entry = next((x for x in catalog['skills'] if x['id']==skill and x['signature']==signature
+    entry = next((x for x in catalog['skills'] if x['id']==skill and
+                  signature in (x['signature'], *x.get('also_applies_to', ()))
                   and x['status']=='reference_only'), None)
     if entry is None:
         return None
@@ -39,6 +65,11 @@ def physical_reference(current, manifest):
     allow = manifest.get('allowlist') or {}
     immutable = set((manifest.get('immutable') or {}).get('knobs') or [])
     guidance = entry['reference']
+    followup = _route_followup(current, transition)
+    if followup:
+        guidance = followup
+    if signature == 'route:GRT-0232':
+        guidance += ' Inspect incremental routing after repair even if the earlier global pass had zero overflow.'
     density_adjusted = bool(current.get('last_density_adjustment'))
     if density_adjusted:
         guidance += ' A density request below the measured lower bound is clamped.'

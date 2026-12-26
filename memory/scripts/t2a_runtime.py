@@ -17,7 +17,9 @@ import time
 import t2a_adapters as A
 import t2a_envelope as E
 
-ARMS = ('NB', 'RET', 'RECIPE', 'EXPEL', 'AWM', 'AMEM', 'TM0', 'REME', 'REASONINGBANK', 'ADAMEM')
+# This module owns the seven-arm strict package. Agent-selected experiments
+# have their own registered arm set in t2_agent_dispatch and their own loop.
+ARMS = ('NB', 'TM0', 'RET', 'RECIPE', 'EXPEL', 'AWM', 'AMEM')
 ONLINE_INPUT_BYTES = 96000  # O1, user-authorized common formal/DEV request body
 MEMORY_CONTEXT_BYTES = 80000  # leave nominal room for evidence, history and JSON
 REPORTS = ('drc.json', 'lvs.json', 'route.json', 'ppa.json', 'timing_check.json', 'rcx.json',
@@ -240,7 +242,7 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
                 return None
             run=runs[-1]
         run=Path(run)
-        if not run.resolve().is_relative_to((project/'backend').resolve()):
+        if not run.name.startswith('RUN_') or run.resolve() != (project/'backend').resolve()/run.name:
             return None
         if any((run/rel).exists() for rel in ('final/6_final.odb','final/6_final.gds',
                                              'results/6_final.odb','results/6_final.gds')):
@@ -248,7 +250,10 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
         config=E.effective_config((project/'constraints/config.mk').read_text())
         if not E.check_config(manifest,config,project=project,env=env)['ok']:
             return None
-        if not E.execution_binding(manifest,project,run,env):
+        effective=(run/'effective-config.json').read_bytes()
+        if (not E.execution_binding(manifest,project,run,env)
+                or (run/'effective-config.json').read_bytes()!=effective
+                or json.loads(effective).get('errors')):
             return None
         if full_clean:
             cleanup=json.loads((run/'cleanup.json').read_text())
@@ -260,6 +265,7 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
         names=[s['stage'] for s in stages]
         start=0 if full_clean else order.index(names[0])
         if (names!=order[start:start+len(names)] or not stages
+                or any(type(s['status']) is not int or s.get('timeout') or s.get('budget_stop') for s in stages)
                 or any(s['status']!=0 for s in stages[:-1]) or stages[-1]['status']!=2):
             return None
         log_bytes=(run/'flow.log').read_bytes()
@@ -269,12 +275,13 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
         memory=Path(__file__).resolve().parents[1]
         if str(memory) not in sys.path:
             sys.path.insert(0,str(memory))
-        from tehm.adapters.r2g_evidence import ACTION_INFEASIBILITY_CODES
-        if codes[-1] not in ACTION_INFEASIBILITY_CODES:
+        from tehm.adapters.r2g_evidence import native_failure_matches
+        if not native_failure_matches(names[-1],codes[-1],log_bytes.decode(errors='replace')):
             return None
         return {'status':'KNOWN_INCOMPLETE','run_dir':str(run),'error_code':codes[-1],
                 'failed_stage':names[-1],'stage_log_sha256':hashlib.sha256(stage_bytes).hexdigest(),
                 'flow_log_sha256':hashlib.sha256(log_bytes).hexdigest(),
+                'effective_config_sha256':hashlib.sha256(effective).hexdigest(),
                 'config_sha256':hashlib.sha256((project/'constraints/config.mk').read_bytes()).hexdigest(),
                 'sdc_sha256':hashlib.sha256((project/'constraints/constraint.sdc').read_bytes()).hexdigest(),
                 'manifest_sha256':hashlib.sha256(raw).hexdigest(),'full_clean':full_clean}
@@ -597,7 +604,12 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
     """At most three candidate-generating requests; auxiliary text is never executable."""
     if arm not in ARMS:
         raise ValueError('Unknown arm')
-    if (arm in ('RET','EXPEL','AWM','AMEM')) != (memory is not None):
+    tehm_agent = arm == 'TM0' and 'R2G_TEHM_AGENT_CONSUMER' in env
+    if tehm_agent:
+        from t2_tehm_agent_memory import VERSION
+        if env['R2G_TEHM_AGENT_CONSUMER'] != VERSION or getattr(memory,'arm',None) != 'TM0':
+            raise ValueError('Unbound TEHM Agent consumer')
+    if (arm in ('RET','EXPEL','AWM','AMEM') or tehm_agent) != (memory is not None):
         raise ValueError('Arm/representation mismatch')
     manifest_path = env.get('R2G_TASK_MANIFEST')
     if not manifest_path:
@@ -654,7 +666,17 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
             event(H,project,'memory_retrieval',{'arm':arm,'turn':turn,'unit_ids':ids,
                   'context_bytes':len(context.encode()),'wall_s':time.time()-t0,'cpu_s':time.process_time()-cpu})
             base_messages[-1]['content']+='\nFrozen historical memory (not current-task evidence):\n'+context
+        agent_receipt = None
+        if tehm_agent:
+            agent_receipt=memory.request_receipt(base_messages,turn)
+            event(H,project,'tehm_agent_request_planned',agent_receipt)
         content,usage=H.llm_call(key,base_messages,project/('repair-turn-%d'%turn),ledger=project,role='repair')
+        if agent_receipt is not None:
+            from t2_tehm_agent_memory import verify_request
+            consumed=verify_request(project,agent_receipt)
+            event(H,project,'tehm_agent_consumption',consumed)
+            if content is not None and not consumed['serialized_request_present']:
+                raise ValueError('Missing serialized TEHM request')
         charge_usage(budget,usage)
         if content is None:
             records.append({'turn':turn,'status':'REQUEST_STOP','usage':usage});break
@@ -663,6 +685,8 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
         stage,applied=H.apply_llm(project,content,turn=usage.get('repair_turn_id'),manifest=manifest)
         row={'turn':turn,'repair_turn_id':usage.get('repair_turn_id'),'usage':usage,
              'situation':sit,'proposal':content,'flow_launched':False,'rolled_back':False}
+        if agent_receipt is not None:
+            row['memory_consumption']=consumed
         if stage is None:
             row['status']='REJECTED_PROPOSAL';row['reason']=applied
             records.append(row);event(H,project,'repair_candidate',row)

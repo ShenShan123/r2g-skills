@@ -39,11 +39,11 @@ class ShortCard(EngineerMemory):
         self.cached = self.selection = self.forced = None
         self.native_reference = self.abstain = False
         family=((context or {}).get('path') or {}).get('family')
-        if not family or family==self.path_family:
+        if not family or family==self.path_family or not self.signoff_tag():
             return
         if self.path_family:
             self.event('engineering_path_reassessed',{'from':self.path_family,
-                       'to':family,'run':verdict['judged_run']})
+                       'to':family,'run':self.signoff_tag()})
             self.path_trials[self.path_family]=(self.reference_attempted,self.advice_shown,self.area_trials)
             self.reference_attempted,self.advice_shown,self.area_trials=self.path_trials.get(family,(set(),set(),[]))
         self.path_family=family
@@ -70,7 +70,7 @@ class ShortCard(EngineerMemory):
         # Local to this episode and measured state, independent of design names.
         proof=(getattr(self.base,'repair_context',None) or {}).get('proof')
         cfg=(self.base.project/'constraints/config.mk').read_text()
-        return digest([self.last['judged_run'],proof,cfg,move])
+        return digest([self.require_signoff_tag(),proof,cfg,move])
 
     def presentations(self, options):
         """Only control what is suggested. Never change native authority."""
@@ -101,6 +101,11 @@ class ShortCard(EngineerMemory):
         from experience_audit import current
         audit=current() if record else None
         if current():current().collecting=record
+        run = self.signoff_tag()
+        if not run:
+            if audit:
+                audit.channels['engineer']='no_bound_signoff'
+            return None
         if self.no_memory() or self.base.procedure_route_blocked():
             if audit:
                 audit.channels['engineer']='disabled_or_unbound' if self.no_memory() else 'router_veto_or_abstention'
@@ -162,9 +167,9 @@ class ShortCard(EngineerMemory):
             setup=(getattr(self.base,'repair_context',None) or {}).get('setup')
             self.abstain=bool(options or setup) and not any(r['evidence_backed'] for r in rows)
             if self.abstain and not untried:
-                self.event('engineering_skill_abstained',{'run':self.last['judged_run'],
+                self.event('engineering_skill_abstained',{'run':run,
                     'reason':'no_supported_gain' if rows else ('already_attempted_or_shown' if options else 'no_applicable_reference')})
-            self.event('engineering_skill_ranking', {'run':self.last['judged_run'], 'candidates':rows})
+            self.event('engineering_skill_ranking', {'run':run, 'candidates':rows})
         selected=select_next(offered,self.reference_attempted,self.advice_shown,log=log if record else None)
         from trial_selection import choose, describe, rank
         context = getattr(self.base, 'repair_context', None)
@@ -175,7 +180,7 @@ class ShortCard(EngineerMemory):
         else:
             choice, ranking = choose(untried, selected, context)
         if record and ranking:
-            self.event('engineering_trial_ranking',{'run':self.last['judged_run'],
+            self.event('engineering_trial_ranking',{'run':run,
                 'candidates':ranking,'selected':choice['id'] if choice else None,
                 'gain':'UNKNOWN','automatic_execution':False})
         if choice is None:
@@ -200,12 +205,12 @@ class ShortCard(EngineerMemory):
                     reason=('no_bound_goal_candidate' if getattr(getattr(self,'engineering_delegation',None),'goal',None)
                             else 'insufficient_area_compensation' if any(r.get('area') for r in resize)
                             else 'unknown_area_support' if resize else 'no_supported_gain')
-                    self.event('engineering_skill_abstained',{'run':self.last['judged_run'],
+                    self.event('engineering_skill_abstained',{'run':run,
                                'reason':reason,'route':'no_experience_online'})
             return None
         self.abstain=False
         if record and choice.get('test_only'):
-            self.event('engineering_trial_reference',{'run':self.last['judged_run'],
+            self.event('engineering_trial_reference',{'run':run,
                 'eligible':[o['id'] for o in untried],'selected':choice['id'],
                 'gain':'UNKNOWN','automatic_execution':False})
         return choice if hasattr(self,'compare') else describe(choice)
@@ -239,30 +244,64 @@ class ShortCard(EngineerMemory):
         """One fresh proof per menu operation. Never cache across a model or tool call."""
         if not options:
             return []
+        run = self.require_signoff_tag()
         from repair_context import capture
         project = self.base.project
         config = (project/'constraints/config.mk').read_text()
         proof = capture(project, self.last)['proof']
-        return [(o, digest([self.last['judged_run'], config, self.manifest, o, proof]))
+        if proof.get('run') != run or any(o.get('run_tag') != run for o in options):
+            raise IntegrityStop('Reference and live signoff run do not agree')
+        return [(o, digest([run, config, self.manifest, o, proof]))
                 for o in options]
 
     def binding(self, option):
         return self.option_bindings([option])[0][1]
+
+    def physical_advice(self, observation):
+        """One reference for the measured failure. It never creates a tool or delegation."""
+        from engineer_options import physical_reference
+        from experience_audit import current
+        failure = observation.get('current_physical_failure')
+        if not failure or self.signoff_tag() or not getattr(self,'portfolio_policy',None):
+            return None
+        proof = self.last.get('partial_execution') or (self.last.get('native_failure_receipt') or {}).get('proof')
+        if (not proof or not failure.get('run') or Path(proof['run_dir']).name != failure['run']
+                or self.no_memory() or self.base.procedure_route_blocked()):
+            return None
+        note = physical_reference(failure, self.manifest, observation.get('last_execution_transition'))
+        if not note:
+            return None
+        observation['engineering_physical_reference'] = {k:v for k,v in note.items() if k!='source_ids'}
+        audit = current()
+        if audit:
+            audit.channels['engineer']='physical_advice_only'
+            audit.channels['reference']='checked'
+            audit.reference_ids.add(note['id'])
+            audit.reference_rendered=True
+            audit.engineer(note)['advisory_only']=True
+        self.event('engineering_physical_prepared',dict(skill=note['id'],run=failure['run'],
+                   source_ids=note['source_ids'],automatic_execution=False,write_back=False))
+        return note
 
     def agent_context(self, observation, gateway):
         self.offer = None
         self.advisory = None
         self.advice_identity = None
         self.native_reference = False
-        if self.base.route_state is None and not self.no_memory():
+        observation.pop('engineering_physical_reference',None)
+        delegation = getattr(self,'engineering_delegation',None)
+        if self.base.route_state is None and not self.no_memory() and (not delegation or delegation.left):
             self.base.route_knowledge(json.dumps(observation,sort_keys=True),self.base.current_situation())
         self.abstain=False
-        delegation = getattr(self,'engineering_delegation',None)
         option = self.next_option(record=True) if not delegation or delegation.left else None
+        physical = self.physical_advice(observation) if not option and (not delegation or delegation.left) else None
         if delegation and not delegation.left:self.abstain=True
         context = ''
         rendered = b''
-        if option:
+        if physical:
+            rendered=json.dumps(observation['engineering_physical_reference'],sort_keys=True,separators=(',',':')).encode()
+            self.advisory = physical['id']
+        elif option:
             args = option.get('proposed_operation', {}).get('arguments')
             card = {k: v for k, v in option.items() if k not in ('proposed_operation', 'run_tag','advisory_move','_rank','_binding','_preflight_count','_effective_rank','_residual_headroom')}
             if args and hasattr(self,'present_menu'):
@@ -316,13 +355,16 @@ class ShortCard(EngineerMemory):
                 if current():current().notes.add('reference_repeat' if repeats else 'single_card_budget')
                 self.event('native_reference_not_rendered',{'reason':'already_tried_or_declined' if repeats else 'single_card_budget'})
         self.request_receipt = {
-            'selected_skill': option['id'] if option else None,
+            'selected_skill': (option or physical or {}).get('id'),
             'offered_identity': self.offer['identity'] if self.offer else None,
             'tool_id': self.offer['tool_id'] if self.offer else None,
-            'route': 'experience_assisted_online' if option else 'no_experience_online',
-            'judged_run': self.last.get('judged_run'),
+            'route': 'experience_assisted_online' if option or physical else 'no_experience_online',
+            'judged_run': self.signoff_tag(),
             'context_sha256': sha256(rendered).hexdigest(), 'context_bytes': len(rendered),
             'automatic_execution': False, 'write_back': False}
+        if physical:
+            self.request_receipt.update(physical_run=observation['current_physical_failure']['run'],
+                                        advisory_only=True, causal_use='UNKNOWN')
         if getattr(self,'offers',None):
             self.request_receipt['offered_skills']={k:v['card']['id'] for k,v in self.offers.items()}
             self.request_receipt['selected_skill']=None
@@ -337,9 +379,13 @@ class ShortCard(EngineerMemory):
         observation, _, advice = messages[-1]['content'].partition('\nSelected historical memory:\n')
         data = json.loads(observation.removeprefix('Current evidence:\n'))
         offered = [c for c in data['available_repair_actions'] if c.get('source') == 'engineer_experience']
-        if len(offered) > 1 or (offered and advice):
+        physical=data.get('engineering_physical_reference')
+        if (len(offered) > 1 or sum(map(bool,(offered,advice,physical)))>1
+                or bool(physical)!=bool(self.request_receipt.get('physical_run'))
+                or (physical and self.request_receipt['physical_run']!=data['current_physical_failure']['run'])):
             raise IntegrityStop('More than one engineering option in a request')
-        rendered = json.dumps(offered[0], sort_keys=True, separators=(',',':')) if offered else advice
+        card = offered[0] if offered else physical
+        rendered = json.dumps(card, sort_keys=True, separators=(',',':')) if card else advice
         if sha256(rendered.encode()).hexdigest() != self.request_receipt['context_sha256']:
             raise IntegrityStop('Engineering option changed during rendering')
         super().consume(messages, prefix)

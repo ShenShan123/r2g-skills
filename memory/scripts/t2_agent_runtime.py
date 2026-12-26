@@ -342,6 +342,13 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
     return row
 
 
+def _check_native_state(project, env, proof):
+    """Rebind the latest live run, including inputs, before a request or an edit."""
+    live = T.partial_execution_proof(project,env=env,full_clean=proof.get('full_clean',False))
+    if not live or live != proof:
+        raise D.IntegrityStop('Active physical failure evidence changed')
+
+
 def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_refused_tool=None):
     args=(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refused_tool)
     if arm!='TM0' or not getattr(memory,'portfolio_policy',None):
@@ -363,6 +370,11 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
     if logic_policy is not None and logic_policy!=LOW_OVERHEAD_VERSION:
         raise D.IntegrityStop('Unregistered low-overhead prompt policy')
     cold_parity=logic_policy==LOW_OVERHEAD_VERSION
+    paired_prompt=env.get('R2G_PAIRED_PROMPT')
+    if paired_prompt is not None:
+        from compact_engineer_request import PAIRED_PROMPT
+        if paired_prompt!=PAIRED_PROMPT or arm not in ('NB','TM0'):
+            raise D.IntegrityStop('Unregistered paired prompt')
     project=Path(project)
     manifest=json.loads(Path(env['R2G_TASK_MANIFEST']).read_text())
     gateway=D.OnlineGateway(H,project,key)
@@ -493,18 +505,15 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
             observation['last_execution_transition']=transition
             T.event(H,project,'task_execution_transition',{'feedback':transition,'evidence':transition_audit})
         native_proof=last.get('partial_execution') or (last.get('native_failure_receipt') or {}).get('proof')
+        observation.pop('engineering_physical_reference',None)
+        observation.pop('current_physical_failure',None)
         if tracked and native_proof:
+            _check_native_state(project,env,native_proof)
             physical,evidence=F.read_bound_failure(project,native_proof)
-            if physical.get('status')=='MEASURED_NATIVE_FAILURE' and physical.get('error') in ('DPL-0036','GRT-0116'):
+            if physical.get('status')=='MEASURED_NATIVE_FAILURE' and physical.get('error') in ('DPL-0036','GRT-0116','GRT-0232'):
                 observation['current_physical_failure']=physical
-                note=None
-                if arm=='TM0' and getattr(memory,'portfolio_policy',None):
-                    from engineer_options import physical_reference
-                    note=physical_reference(physical,manifest)
-                    if note:
-                        observation['engineering_physical_reference']={k:v for k,v in note.items() if k!='source_ids'}
                 T.event(H,project,'physical_failure_feedback',{'observation':physical,'evidence':evidence,
-                        'advisory_reference_shown':bool(note),'advisory_reference':note,'automatic_execution':False})
+                        'automatic_execution':False})
         observation['task_contract']=T.public_task_contract(manifest)
         if tracked and (last.get('acceptance') or {}).get('failed') and 'A2_drc_full_deck' in last['acceptance']['failed']:
             observation['joint_repair']='Improve DRC or setup without worsening any DRC class, timing or limits. Recheck both.'
@@ -544,7 +553,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
             except D.OnlineAllowanceSpent:
                 if audit:audit.end(interruption='online_allowance_spent')
                 stop_reason='online_allowance_spent';break
-            exposed=bool(context or getattr(memory,'offer',None))
+            exposed=bool(context or getattr(memory,'offer',None) or observation.get('engineering_physical_reference'))
             if arm=='TM0' and (exposed or memory_exposed or not cold_parity):
                 observation['experience_mode']='experience_assisted' if exposed else 'no_experience'
                 if not exposed:
@@ -560,7 +569,8 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
-        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12'):
+        if paired_prompt or (arm=='TM0' and getattr(memory,'portfolio_policy',None) in (
+                'portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12')):
             from compact_engineer_request import messages as compact_messages
             messages=compact_messages(H.CFG['platform'],observation,transcript,context)
         else:
@@ -615,6 +625,8 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
             payload,goal=parse_goal(content)
         payload,consent=unpack(payload) if can_delegate else (content,0)
         decision,error=decode(payload,reference=reference)
+        if tracked and native_proof and not error and decision['operation']!='stop':
+            _check_native_state(project,env,native_proof)
         if not error and repair_state and repair_state['proof'].get('run') and decision['operation']!='stop':
             if capture(project,last)!=repair_state:
                 raise D.IntegrityStop('Active repair evidence changed during model request')

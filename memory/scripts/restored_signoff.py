@@ -13,7 +13,9 @@ def restored_failure(project, agent):
     if x.get('status') != 'SYNTH_EQUIVALENT':
         return None
     last = agent['last']
-    prior = last['judged_run']
+    prior = last.get('judged_run')
+    if not prior or not last.get('final_layout') or last.get('continuation_only'):
+        raise ValueError('No bound failed signoff for equivalent synthesis')
     backend = project / 'backend'
     pointer = json.loads((backend / '.r2g_signoff_run').read_bytes())
     if (last.get('accepted') is not False or terminal_status(last) != 'NOT_ACCEPTED'

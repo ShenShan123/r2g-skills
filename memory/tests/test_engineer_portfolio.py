@@ -165,7 +165,7 @@ def test_dual_menu_rebind_and_reject_tamper(tmp_path, monkeypatch):
     m.menu = []
     for name, key in [('a', 'ADDER_MAP_FILE'), ('b', 'ABC_CLOCK_PERIOD_IN_PS')]:
         args = dict(rerun_from='synth', set={key: '' if name == 'a' else '4500'}, unset=[])
-        m.menu.append(dict(id=name, current_match='setup', risk='area',
+        m.menu.append(dict(id=name, run_tag='run', current_match='setup', risk='area',
                            proposed_operation=dict(arguments=args)))
     obs = {'available_repair_actions': []}
     payload = m.present_menu(obs)
@@ -183,6 +183,10 @@ def test_dual_menu_rebind_and_reject_tamper(tmp_path, monkeypatch):
     config.write_text('initial')
     assert m.rebound_option()==m.offer['card']
     assert len(calls)==5
+    m.menu[0]['run_tag']='stale'
+    with pytest.raises(IntegrityStop,match='live signoff run'):
+        m.rebound_option()
+    m.menu[0]['run_tag']='run'
     m.request_receipt = {'context_sha256': sha256(payload).hexdigest()}
     selected = obs['available_repair_actions'][1]['tool_id']
     assert m.focus(dict(operation='tool', arguments=dict(tool_id=selected)))['card']['id'] == 'b'

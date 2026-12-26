@@ -180,6 +180,11 @@ def online_settings(project, job, reg):
         require(digest(path)==reg['component_evidence'],'Evidence drift')
         os.environ[EVIDENCE]=str(path)
     env = settings(project,job['cpus'],'base')
+    if 'paired_prompt' in reg:
+        from compact_engineer_request import PAIRED_PROMPT
+        require(reg['paired_prompt']==PAIRED_PROMPT and job['label'] in ('NB','TEHM'),
+                'Unregistered paired prompt')
+        env['R2G_PAIRED_PROMPT']=PAIRED_PROMPT
     env['R2G_VERIFY_RESTORED_LAYOUT']='1'
     os.environ['R2G_ACTION_ID']=env['R2G_ACTION_ID']=job['name']+':initial'
     return env

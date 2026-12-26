@@ -273,7 +273,10 @@ class PortfolioCard(DynamicCard):
         unique = {}
         for row in pool:
             move = identity(row[0])
-            if move not in unique or (unique[move][1] <= 0 < row[1]):
+            # Scores are comparable only within a lane. Preserve a positive
+            # history offer over a trial and keep the strongest duplicate.
+            if (move not in unique or (unique[move][1] <= 0 < row[1]) or
+                    (unique[move][2] == row[2] and row[1] > unique[move][1])):
                 unique[move] = row
         failures = getattr(self,'state_warnings',[])
         from stage_priority import discount
@@ -382,7 +385,8 @@ class PortfolioCard(DynamicCard):
         data=json.loads(observation.removeprefix('Current evidence:\n'))
         cards=[x for x in data['available_repair_actions'] if x.get('source')=='engineer_experience']
         rendered=json.dumps(cards,sort_keys=True,separators=(',',':')).encode()
-        if (sep or len(cards)>2 or list(self.offers)!=[x.get('tool_id') for x in cards]
+        if (sep or data.get('engineering_physical_reference') or len(cards)>2
+                or list(self.offers)!=[x.get('tool_id') for x in cards]
                 or sha256(rendered).hexdigest()!=self.request_receipt['context_sha256']):
             raise IntegrityStop('Changed engineering menu')
         return EngineerMemory.consume(self,messages,prefix)
