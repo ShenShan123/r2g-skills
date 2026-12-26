@@ -374,7 +374,7 @@ def prepare(root,nb):
     evaluation=N.EVAL/'t2-lc-v1-20261018c/code/memory/tehm/evaluation'
     shutil.copytree(evaluation,root/'code/memory/tehm/evaluation',
                     ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-    for name in ('t2_nb_followup.py','t2a_construct.py','t2a_adapters.py','t2_shared_history.py','t2_embedding_broker.py'):
+    for name in ('experiment_paths.py','t2_nb_followup.py','t2a_construct.py','t2a_adapters.py','t2_shared_history.py','t2_embedding_broker.py'):
         shutil.copy2(Path(__file__).parent/name,root/'code/memory/scripts'/name)
     upstream=frozen(evaluation)
     for name in UPSTREAM:

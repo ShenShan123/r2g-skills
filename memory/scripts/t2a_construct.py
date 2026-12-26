@@ -35,7 +35,7 @@ def prepare(root):
     traces = A.trajectories(units)
     schedule = A.expel_schedule(traces)
     root.mkdir(parents=True, exist_ok=False)
-    for name in ('t2a_construct.py', 't2a_adapters.py', 't2a_qualify.py', 'r2g_memory_eval.py'):
+    for name in ('experiment_paths.py', 't2a_construct.py', 't2a_adapters.py', 't2a_qualify.py', 'r2g_memory_eval.py'):
         dest = root / 'code/memory/scripts' / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(Path(__file__).parent / name, dest)
@@ -63,8 +63,8 @@ def prepare(root):
           'expel_success_calls': sum(s['kind']=='all_success' for s in schedule), 'amem_order': order,
           'amem_order_sha256': A.fingerprint(order), 'expel_order_sha256': A.fingerprint(schedule),
           'code': {str(p.relative_to(root)): Q.digest(p) for p in (root/'code').rglob('*') if p.is_file()},
-          'upstream_helpers_sha256': Q.digest(A.ROOT/'LeapLabTHU_ExpeL/agent/expel.py'),
-          'upstream_amem_sha256': Q.digest(A.ROOT/'WujiangXu_A-mem/memory_layer.py'),
+          'upstream_helpers_sha256': Q.digest(root/'code/upstream/LeapLabTHU_ExpeL/agent/expel.py'),
+          'upstream_amem_sha256': Q.digest(root/'code/upstream/WujiangXu_A-mem/memory_layer.py'),
           'note': '923 ExpeL calls correct the draft estimate of 360; 4789 ExpeL+A-MEM calls fit A3. DEV uses the same allocation.'})
     base = {'status': 'FROZEN', 'source_sha256': A.SOURCE_SHA}
     write(root/'RET.json', {**base, 'trajectories': traces, 'model': 'all-mpnet-base-v2'})
@@ -373,7 +373,8 @@ def construction_source(registration):
     """New NB folds use their hash-bound package; legacy registrations stay unchanged."""
     if 'shared_package' not in registration:
         return A.load_source(SOURCE), A.SOURCE_SHA
-    package = Path(registration['shared_package'])
+    from experiment_paths import relocated
+    package = relocated(registration['shared_package'])
     if Q.digest(package/'manifest.json') != registration['shared_manifest_sha256']:
         raise ValueError('construction shared manifest changed')
     units = A.load_shared(package)
