@@ -24,6 +24,7 @@ def auth(tmp_path, **over):
     return p
 
 
+@pytest.mark.usefixtures("historical_grt")
 def test_authorisation_is_bound_to_the_contract_hash_and_scope(tmp_path):
     assert R.authorized(CONTRACT, auth(tmp_path))['schema'] == 't2-grt-component-trials-v3'
     for over in ({'contract_sha256': '0' * 64}, {'user_approved': False}, {'llm_requests': 1},

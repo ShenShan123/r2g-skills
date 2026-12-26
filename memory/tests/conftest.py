@@ -60,3 +60,26 @@ def historical_construction(monkeypatch, historical_inputs):
 def historical_r6(historical_inputs):
     if historical_inputs is not None:
         return historical_inputs / "t2-nb-memory-followup-20261020-r6"
+
+
+@pytest.fixture
+def historical_grt(historical_inputs, monkeypatch):
+    """Redirect only the archived contract's input locations during offline tests.
+
+    CT.validate still reads real bytes and checks the original contract hashes.
+    The runner, the registered contract and its authorization never change.
+    """
+    if historical_inputs is None:
+        return
+    import t2_component_trials as CT
+    root = historical_inputs / "grt"
+    raw = (root / "inputs.json").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != "ee34b54bdf839bb6868826992b131a533b6a686bb8400cb86064c2870f22ca9f":
+        pytest.fail("Historical GRT location manifest changed")
+    files = {}
+    for name, entry in json.loads(raw).items():
+        path = root / entry["rel"]
+        if not path.resolve(strict=True).is_relative_to(root):
+            pytest.fail("GRT input outside its archive")
+        files[name] = path
+    monkeypatch.setattr(CT, "Path", lambda logical: files.get(str(logical), Path(logical)))

@@ -19,8 +19,13 @@ def c():
     return json.loads(CONTRACT.read_text())
 
 
+@pytest.mark.usefixtures("historical_grt")
 def test_the_draft_contract_is_valid_with_its_inputs_hash_checked():
     assert CT.validate(c()) == []
+    changed = c()
+    config = changed["states"][0]["immutable"]["base_config"]
+    config[next(iter(config))] = "0" * 64
+    assert any("base_config" in err and "hash" in err for err in CT.validate(changed))
 
 
 @pytest.mark.parametrize('mutate,needle', [
