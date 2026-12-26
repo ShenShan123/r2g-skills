@@ -210,3 +210,22 @@ def test_copied_or_altered_receipt_cannot_create_a_gain(tmp_path,monkeypatch):
             assert result['rows'][1]['status']=='TECHNICAL_RECEIPT_ERROR'
             assert result['arm_totals']['TEHM']['technical_stops']==1
             assert result['rows'][1]['known_tokens']!=999
+
+
+def test_isolation_recheck_requires_bound_prior_and_both_arms():
+    design=cohort.AREA_PAIR_IDS[0]
+    jobs=[dict(id=design,label=label,name=design+'--'+label) for label in ('NB','TEHM')]
+    reg=dict(jobs=jobs,cohort=cohort.AREA_PAIR,initial_core_utilization_pct=80)
+    with pytest.raises(ValueError):
+        cohort.cohort_scope(reg)
+    receipt=dict(design=design,reason='shared_design_config',source_registration_sha256='f'*64)
+    reg['isolation_recheck']=receipt
+    cohort.cohort_scope(reg)
+    assert cohort.paired_ids(reg)==(design,)
+    for bad in [dict(reg,jobs=jobs[:1]),dict(reg,jobs=jobs*2),dict(reg,initial_core_utilization_pct=70),
+                dict(reg,isolation_recheck=dict(receipt,design='unknown')),
+                dict(reg,isolation_recheck=dict(receipt,design=cohort.AREA_PAIR_IDS[-1])),
+                dict(reg,isolation_recheck=dict(receipt,source_registration_sha256='')),
+                dict(reg,isolation_recheck=dict(receipt,reason='selective_rerun'))]:
+        with pytest.raises(ValueError):
+            cohort.cohort_scope(bad)

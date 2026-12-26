@@ -167,7 +167,23 @@ def qualify_utilization(project, first, manifest, row, control):
     return True
 
 
-def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64, initial_utilization=None):
+def paired_ids(reg):
+    """A contamination recheck is a new pair, not a partial original registration."""
+    if 'isolation_recheck' not in reg:
+        return AREA_PAIR_IDS
+    r=reg['isolation_recheck']
+    require(isinstance(r,dict) and reg.get('cohort')==AREA_PAIR
+            and reg.get('initial_core_utilization_pct')==80
+            and r.get('reason')=='shared_design_config' and r.get('design') in AREA_PAIR_IDS,
+            'Invalid isolation recheck')
+    sha=r.get('source_registration_sha256')
+    require(isinstance(sha,str) and len(sha)==64 and all(c in '0123456789abcdef' for c in sha),
+            'Missing prior registration')
+    return (r['design'],)
+
+
+def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64, initial_utilization=None,
+            isolation_recheck=None):
     require(CODE.name=='code' and (ROOT/'snapshot.json').exists() and not (ROOT/'registration.json').exists(),
             'Use a fresh maintenance export')
     require(1<=width<=8 and set(range(first_cpu,first_cpu+8*width))<=os.sched_getaffinity(0),'CPU slots unavailable')
@@ -188,8 +204,21 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
             and ref['online']==online and ref['component_evidence'] is None, 'DEV policy drift')
     require(digest(audit/'repair_residual.py')==digest(Path(dev.repair_residual.__file__)), 'Metric drift')
     cohort = roster(audit)
+    selected=AREA_PAIR_IDS
+    if isolation_recheck:
+        parent,design=isolation_recheck
+        require(area_pair and initial_utilization==80 and design in AREA_PAIR_IDS,'Unexpected recheck')
+        parent=Path(parent).resolve(strict=True)
+        prior=read(parent/'registration.json')
+        source_sha=digest(parent/'registration.json')
+        require(parent.parent==ROOT.parent and source_sha==(parent/'registration.sha256').read_text().strip()
+                and prior.get('cohort')==AREA_PAIR and 'isolation_recheck' not in prior
+                and prior.get('initial_core_utilization_pct')==80 and prior.get('routing_policy')=='explicit-hook-v1',
+                'Invalid comparison source')
+        cohort_scope(prior)
+        selected=(design,)
     if area_pair:
-        cohort = {i:cohort[i] for i in AREA_PAIR_IDS}
+        cohort = {i:cohort[i] for i in selected}
     task_rows = read(sky/'registration.json')['tasks']
     tasks = {t['id']:t for t in task_rows}
     require(len(tasks)==len(task_rows), 'Duplicate task identity in source registration')
@@ -300,6 +329,15 @@ def prepare(previous, audit, sky, tools, width, *, area_pair=False, first_cpu=64
                              'reference':'initial_2_1_floorplan','write_back':False}
     if initial_utilization is not None:
         reg['initial_core_utilization_pct']=initial_utilization
+    if isolation_recheck:
+        for k in ('area_protocol','online','model','write_back','history','evidence','platform','clock_ns',
+                  'paired_prompt','routing_policy','max_requests_per_episode','max_engineer_trials',
+                  'history_isolation','recovery_policy','residual_metric','pairing_policy','portfolio_policy'):
+            require(reg[k]==prior[k],'Recheck drift: '+k)
+        reg['isolation_recheck']=dict(design=design,reason='shared_design_config',
+                                       source_registration_sha256=source_sha)
+        reg['pins'][str(parent/'registration.json')]=source_sha
+        cohort_scope(reg)
     save(ROOT/'registration.json',reg)
     (ROOT/'registration.sha256').write_text(digest(ROOT/'registration.json')+'\n')
     print('FROZEN_READY',rev,reg['cohort'],digest(ROOT/'registration.json'),flush=True)
@@ -420,7 +458,7 @@ def report(reg, active, pending, phase):
         # A native failure is a measured outcome without a signoff residual.
         # The old 20% hard-area control is never a paired result for this pilot.
         pairs=[]
-        for i in AREA_PAIR_IDS:
+        for i in paired_ids(reg):
             group=[x for x in eligible if x['id']==i]
             arms={x['arm']:x for x in group}
             if len(group)!=2 or set(arms)!={'NB','TEHM'}:
@@ -449,8 +487,9 @@ def cohort_scope(reg):
     require(all(j['name']==j['id']+'--'+j['label'] and Path(j['name']).name==j['name'] for j in jobs),
             'Invalid cohort worker name')
     if reg.get('cohort')==AREA_PAIR:
-        require(len(jobs)==6 and {(j['id'],j['label']) for j in jobs}==
-                {(i,arm) for i in AREA_PAIR_IDS for arm in ('NB','TEHM')},'Wrong paired cohort scope')
+        selected=paired_ids(reg)
+        require(len(jobs)==2*len(selected) and {(j['id'],j['label']) for j in jobs}==
+                {(i,arm) for i in selected for arm in ('NB','TEHM')},'Wrong paired cohort scope')
     else:
         require(reg.get('cohort')==VERSION and len(jobs)==len({j['id'] for j in jobs})==35
                 and all(j['label']=='TEHM' for j in jobs),'Wrong historical cohort scope')
@@ -510,11 +549,12 @@ if __name__=='__main__':
     prep.add_argument('--first-cpu',type=int,default=64)
     prep.add_argument('--area-pair',action='store_true')
     prep.add_argument('--initial-utilization',type=int)
+    prep.add_argument('--isolation-recheck',nargs=2,metavar=('REGISTERED_RUN','DESIGN'))
     modes.add_parser('run')
     modes.add_parser('worker').add_argument('index',type=int,choices=range(35))
     cli=parser.parse_args()
     if cli.mode=='prepare':prepare(cli.previous.resolve(),cli.audit.resolve(),cli.sky.resolve(),cli.tools.resolve(),cli.width,
                                    area_pair=cli.area_pair,first_cpu=cli.first_cpu,
-                                   initial_utilization=cli.initial_utilization)
+                                   initial_utilization=cli.initial_utilization,isolation_recheck=cli.isolation_recheck)
     elif cli.mode=='run':run()
     else:dev.worker(cli.index,qualifier=qualify,scope=cohort_scope)

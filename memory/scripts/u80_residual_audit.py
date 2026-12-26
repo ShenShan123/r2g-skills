@@ -118,7 +118,7 @@ def episode(root, job):
 def compare(reg, rows):
     designs = {}
     paired = []
-    for design in cohort.AREA_PAIR_IDS:
+    for design in cohort.paired_ids(reg):
         arms = {a: rows[design+'--'+a] for a in ARMS}
         ready = all(x['status'] in ENDED for x in arms.values())
         match = ready and cohort._same_start(reg, arms['NB'], arms['TEHM'])
