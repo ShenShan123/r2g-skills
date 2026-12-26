@@ -20,18 +20,20 @@ import xml.etree.ElementTree as ET
 CODE=Path(__file__).resolve().parents[2]
 sys.path[:0]=[str(CODE/'memory/scripts'),str(CODE/'memory')]
 import t2_agent_request_resume as R
+from experiment_paths import relocated
 
 SCHEMA='agent9-json-mode-never-started-continuation-v1'
 sha,load,save,rows=R.sha,R.load,R.save,R.rows
 
 
 def pending_jobs(base):
+    base=relocated(base)
     jobs=load(base/'frozen-memory-plan.json')['jobs'];pending=[];kept=[];seen=set()
     for job in jobs:
         key=(job['task'],job['arm'])
         if key in seen:raise ValueError('Duplicate registered episode')
         seen.add(key)
-        root=Path(job['root'])
+        root=relocated(job['root'])
         if root.resolve().parent!=(base/'folds').resolve():raise ValueError('Foreign fold in plan')
         name=job['task'].replace('/','__')+'__'+job['arm']+'__r1'
         (kept if (root/'episodes'/name).exists() else pending).append(job)
@@ -97,8 +99,9 @@ def prepare(base,revision,tests):
     evidence=incident(base)
     protected,prefixes,_=R.preserved(base)
     revision.mkdir(parents=True);(revision/'folds').mkdir();(revision/'logs').mkdir()
-    source=Path(kept[0]['root'])/'code';shutil.copytree(source,revision/'code',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+    source=relocated(kept[0]['root'])/'code';shutil.copytree(source,revision/'code',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
     entry=revision/'code/memory/scripts'/Path(__file__).name;shutil.copy2(__file__,entry)
+    shutil.copy2(Path(__file__).with_name('experiment_paths.py'),entry.parent/'experiment_paths.py')
     request_code=revision/'code/memory/scripts/t2_agent_request_resume.py'
     shutil.copy2(Path(__file__).with_name('t2_agent_request_resume.py'),request_code)
     shutil.copy2(tests,revision/'offline-tests.xml')

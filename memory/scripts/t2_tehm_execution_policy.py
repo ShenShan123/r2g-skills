@@ -104,7 +104,7 @@ def load_evidence(root, env):
     for unit in exported:
         if {k: v for k, v in unit.items() if k != 'shared_evidence_proof'} != projected.get(unit['unit_id']):
             raise ValueError('Three-way import differs from shared history')
-        verified_label(unit)
+        verified_label(unit, resolve_input=relocated)
     policy_path = relocated(env['R2G_TEHM_V2_POLICY'])
     policy_bytes = policy_path.read_bytes()
     policy = json.loads(policy_bytes)

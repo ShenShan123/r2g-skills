@@ -6,6 +6,7 @@ import sys
 import pytest
 
 sys.path[:0]=[str(Path(__file__).parents[1]/'scripts'),str(Path(__file__).parents[1])]
+from experiment_paths import RUNS
 import t2_agent_online_resume as O
 import t2_agent_request_resume as R
 
@@ -36,7 +37,7 @@ def test_selector_rejects_duplicates_and_foreign_folds(tmp_path):
 
 
 def test_actual_queue_has_exactly_56_untouched_cells_and_keeps_all_eight_keccak_cells():
-    base=Path('/data2/zhangdy/tehm-experiments/t2-agent9-followup8-20261021-r5')
+    base=RUNS / 't2-agent9-followup8-20261021-r5'
     pending,kept=O.pending_jobs(base)
     assert len(pending)==56 and len(kept)==8
     assert all('keccak' in x['task'] for x in kept)
@@ -102,7 +103,7 @@ def test_unapproved_occupancy_does_not_touch_either_ledger(tmp_path):
 
 
 def test_real_approval_matches_both_original_bookings_without_claiming_actuals():
-    base=Path('/data2/zhangdy/tehm-experiments/t2-agent9-followup8-20261021-r5')
+    base=RUNS / 't2-agent9-followup8-20261021-r5'
     path=Path(__file__).parents[1]/'evaluation/r2g_Table2_JSON_UNKNOWN_authorization_20261022.json'
     if not path.is_file():
         pytest.skip('Local experiment authorization receipt is excluded from the scripts-only release')

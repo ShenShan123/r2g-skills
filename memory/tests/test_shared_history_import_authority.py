@@ -2,6 +2,7 @@
 import copy
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -116,6 +117,26 @@ def test_changed_evidence_file_is_refused(tmp_path):
     (tmp_path / "raw.json").write_text("changed")
     with pytest.raises(ValueError, match="changed|hash"):
         NX.unit_record(u)
+
+
+@pytest.mark.parametrize("file", ["authority.json", "verify.json", "raw.json"])
+def test_relocated_authority_keeps_original_evidence_pins(tmp_path, file):
+    from tehm.shared_import import verified_label
+    old, new = tmp_path / "legacy", tmp_path / "current"
+    old.mkdir()
+    unit = fixture(old)
+    original = copy.deepcopy(unit)
+    old.rename(new)
+
+    def resolve(path):
+        return new / Path(path).relative_to(old)
+
+    label, proof, bound = verified_label(unit, resolve_input=resolve)
+    assert bound and label["admitted"] and unit == original
+    assert proof["authority"] == str(old / "authority.json")
+    (new / file).write_text("changed")
+    with pytest.raises(ValueError, match="hash changed"):
+        verified_label(unit, resolve_input=resolve)
 
 
 def test_changed_verifier_receipt_is_refused(tmp_path):

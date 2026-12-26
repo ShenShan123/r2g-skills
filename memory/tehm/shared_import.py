@@ -34,22 +34,23 @@ def bound_json(path, expected):
     return json.loads(bound_bytes(path, expected))
 
 
-def verified_label(unit):
+def verified_label(unit, *, resolve_input=Path):
+    """Resolve storage locations only, preserving recorded names and all input pins."""
     proof = unit.get("shared_evidence_proof") or {}
     if not proof.get("authority") or not proof.get("authority_sha256"):
         raise ValueError("shared label requires verified import authority proof")
-    auth = bound_json(proof["authority"], proof["authority_sha256"])
+    auth = bound_json(resolve_input(proof["authority"]), proof["authority_sha256"])
     if auth.get("schema") != "tehm-shared-import-authority-v1":
         raise ValueError("unknown shared import authority")
     # Stat-keyed caching still notices changed evidence after an earlier import.
     for path, expected in auth.get("files", {}).items():
-        bound_bytes(path, expected)
+        bound_bytes(resolve_input(path), expected)
     if not auth.get("verifier_receipts"):
         raise ValueError("shared authority has no independent verification receipt")
     for path in auth["verifier_receipts"]:
         if path not in auth.get("files", {}):
             raise ValueError("unbound independent verification receipt")
-        report = bound_json(path, auth["files"][path])
+        report = bound_json(resolve_input(path), auth["files"][path])
         if report.get("gate") != "PASS" or report.get("critical") != 0:
             raise ValueError("shared independent verification did not pass")
     original = {k: v for k, v in unit.items() if k != "shared_evidence_proof"}

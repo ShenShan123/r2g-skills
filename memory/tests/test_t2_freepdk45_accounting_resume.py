@@ -1,11 +1,15 @@
 """Incident receipts do not turn unknown usage or blocked runs into repair data."""
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
 
 SOURCE = Path(__file__).parents[1] / 'scripts/t2_freepdk45_accounting_resume.py'
+sys.path.insert(0, str(SOURCE.parent))
+from experiment_paths import RUNS
+
 spec = importlib.util.spec_from_file_location('accounting_incident', SOURCE)
 A = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(A)
@@ -151,7 +155,7 @@ def test_no_blanket_future_authorization(tmp_path, change):
 
 
 def test_delta_changes_controller_not_worker_policy():
-    root = Path('/data1/zhangdy/tehm-experiments/t2-freepdk45-main50-adamem-20261022-r3')
+    root = RUNS / 't2-freepdk45-main50-adamem-20261022-r3'
     archived = root / 'accounting-resume-20261025-r17/original/code/memory/scripts/t2_freepdk45_main.py'
     runtime = archived if archived.exists() else root / 'code/memory/scripts/t2_freepdk45_main.py'
     text = runtime.read_text()

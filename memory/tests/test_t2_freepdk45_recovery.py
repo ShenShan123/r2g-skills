@@ -10,11 +10,12 @@ from types import SimpleNamespace
 import pytest
 
 sys.path.insert(0,str(Path(__file__).parents[1]/'scripts'))
+from experiment_paths import RUNS
 import t2_freepdk45_recovery as C
 
 
 def original_batch():
-    root=Path('/data1/zhangdy/tehm-experiments/t2-freepdk45-main50-adamem-20261022-r3')
+    root=RUNS / 't2-freepdk45-main50-adamem-20261022-r3'
     archived=root/'geometry-recovery-20261022/original/nb/code/memory/scripts/t2a_batch.py'
     return archived if archived.exists() else root/'nb/code/memory/scripts/t2a_batch.py'
 
