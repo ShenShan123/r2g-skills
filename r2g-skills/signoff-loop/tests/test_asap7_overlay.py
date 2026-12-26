@@ -134,3 +134,18 @@ def test_platform_snapshot_has_local_scripts_and_pinnable_large_files(tmp_path):
     assert not (target/'lib/CCS').exists()
     files = [item for item in target.rglob('*') if item.is_file()]
     assert any(item.is_symlink() and item.samefile(lib) for item in files)
+
+
+def test_shared_synthesis_map_is_required_and_private(tmp_path):
+    source=tmp_path/'src'
+    (source/'asap7').mkdir(parents=True)
+    target=tmp_path/'out'
+    with pytest.raises(ValueError, match='synthesis map'):
+        overlay.copy_platform_inputs(source,target)
+    common=source/'common/lcu_kogge_stone.v'
+    common.parent.mkdir()
+    common.write_text('shared map')
+    overlay.copy_platform_inputs(source,target)
+    common.write_text('changed')
+    assert (target/'common'/common.name).read_text()=='shared map'
+    assert not (target/'sky130hd').exists()

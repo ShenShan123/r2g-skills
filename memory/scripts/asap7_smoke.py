@@ -55,7 +55,7 @@ def environment(project, tools, cpus):
 def hashes(tools, projects):
     files = [ROOT/'snapshot.json', ROOT/'inputs/budget.json', FLOW/'Makefile',
              tools/'OpenROAD-flow-scripts-clean/flow/designs/src/gcd/gcd.v']
-    for folder in [FLOW/'scripts', FLOW/'platforms/asap7']:
+    for folder in [FLOW/'scripts', FLOW/'platforms']:
         files.extend(p for p in folder.rglob('*') if p.is_file())
     for p in projects:
         files.extend([p/'manifest.json', p/'constraints/config.mk', p/'constraints/constraint.sdc',

@@ -51,6 +51,17 @@ def copy_asap7(source, target):
     shutil.copytree(source, target, copy_function=copy_item, ignore=shutil.ignore_patterns('CCS'))
 
 
+def copy_platform_inputs(source, target):
+    # synth.tcl uses the shared Kogge-Stone map unless SYNTH_OPERATIONS_ARGS
+    # overrides the default. Freeze it alongside the selected platform.
+    common = source/'common/lcu_kogge_stone.v'
+    if not common.is_file() or common.resolve() != common:
+        raise ValueError('Missing or redirected ORFS shared synthesis map')
+    copy_asap7(source/'asap7', target/'asap7')
+    (target/'common').mkdir()
+    shutil.copyfile(common, target/'common'/common.name)
+
+
 def patch(rel,*edits):
     text=(src/rel).read_text()
     for a,b in edits:
@@ -84,7 +95,7 @@ if __name__ == '__main__':
     dest.mkdir(parents=True)
     for entry in src.iterdir():
         if args.platform == 'asap7' and entry.name == 'platforms':
-            copy_asap7(entry/'asap7', dest/'platforms/asap7')
+            copy_platform_inputs(entry, dest/'platforms')
         elif entry.name not in {'Makefile','scripts','results','objects','logs','reports','work'}:
             (dest/entry.name).symlink_to(entry)
     shutil.copytree(src/'scripts',dest/'scripts',ignore=shutil.ignore_patterns('__pycache__'))
