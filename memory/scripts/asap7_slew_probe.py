@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 import csv
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -15,7 +16,7 @@ from asap7_sta_audit import check, parse, read, save, sha, tcl
 
 
 def queries(nets):
-    targets = sorted({n[k] for n in nets for k in ('driver_pin','worst_pin')})
+    targets = sorted({p for n in nets for p in [n['driver_pin'],n['worst_pin'],*n['sink_pins']]})
     check(targets and all(re.fullmatch(r'[\w.$\[\]/-]+', name, re.ASCII) for name in targets),
           'Unsupported pin syntax')
     # Direct lookup, no glob matching or eval of bus subscripts.
@@ -29,9 +30,16 @@ puts PIN_PROBE_DONE
     return targets, program
 
 
-def parse_pins(log, targets, reference):
+def violations(log):
+    check(log.count('\nmax slew\n')==1, 'Expected a single slew table')
+    return sorted(line.split() for line in log.split('\nmax slew\n')[1].splitlines()
+                  if '(VIOLATED)' in line)
+
+
+def parse_pins(log, targets, reference, original):
     before, marker, body = log.partition('STA_AUDIT_DONE\n')
     check(marker and parse(before+marker, 'orfs20') == reference, 'Reference did not reproduce')
+    check(violations(before)==violations(original), 'Individual violations did not reproduce')
     lines = body.strip().splitlines()
     check(len(lines)==len(targets)+1 and lines[-1]=='PIN_PROBE_DONE', 'Incomplete pin observations')
     data = {}
@@ -47,6 +55,12 @@ def parse_pins(log, targets, reference):
 def prioritize(net, values, limit):
     """Compare an edge to the failing pin's limit, not the driver's own eligibility."""
     dst, src = values[net['worst_pin']], values[net['driver_pin']]
+    reported = net['reported_slew_ps']
+    check(all(abs(max(values[pin].values())-actual)<.0001 for pin,actual in reported.items()),
+          'Pin measurement contradicts slew table')
+    check(net['worst_pin'] in net['sink_pins'] and net['worst_pin'] in reported
+          and (net['driver_pin'] in reported)==(net['driver_status']=='VIOLATION')
+          and reported.get(net['driver_pin'])==net['driver_slew_ps'], 'Inconsistent pin roles')
     edges = [edge for edge, value in dst.items() if abs(value-net['worst_slew_ps']) < .01]
     check(edges and 0 < limit < net['worst_slew_ps'] and
           abs(net['worst_slew_ps'] + net['worst_slack_ps'] - limit) < .01,
@@ -61,6 +75,15 @@ def prioritize(net, values, limit):
     if abs(start-limit)<.01:
         return dict(record, priority='UNKNOWN', reason='within_report_precision')
     at_source = start>limit
+    controls = [values[pin][edge] for pin in net['sink_pins'] if pin not in reported]
+    listed = [values[pin][edge] for pin in net['sink_pins'] if pin in reported]
+    # Unlisted pins are measured controls, never assumed to meet their own constraints.
+    record['sink_comparison'] = dict(listed=len(listed), unlisted=len(controls),
+        listed_range_ps=[min(listed),max(listed)],
+        unlisted_range_ps=[min(controls),max(controls)] if controls else None,
+        unlisted_below_reference=sum(v < limit-.01 for v in controls))
+    if at_source and end-start >= start-limit:
+        record['inspect_both'] = 'Also inspect load distribution. The edge change exceeds the excess at the driver.'
     return dict(record, edge=edge, delta_ps=round(end-start,6),
                 priority='inspect_driver_and_load' if at_source else 'inspect_distributed_load_and_route',
                 next_check=('Check input transition, driver sizing and fanout load before route edits.'
@@ -115,7 +138,9 @@ def probe(screen, audit, destination, binary):
                 row['rc'] = subprocess.run(row['argv'], cwd=folder, stdout=out, stderr=subprocess.STDOUT,
                                            timeout=600).returncode
             check(row['rc']==0 and intact() and sha(script)==row['script_sha256'], 'Failed or changed probe')
-            values = parse_pins(log.read_text(), targets, reference['measurement'])
+            original = (screen/name/'orfs20-SS/sta.log').read_bytes()
+            check(hashlib.sha256(original).hexdigest()==reference['hashes']['sta.log'], 'Changed STA report')
+            values = parse_pins(log.read_text(), targets, reference['measurement'], original.decode())
             nets = [prioritize(n,values,limits[name,n['worst_pin']]) for n in item['nets']]
             row.update(nets=nets, counts=dict(Counter(n['priority'] for n in nets)),status='MEASURED')
         except ERRORS + (subprocess.SubprocessError,) as exc:

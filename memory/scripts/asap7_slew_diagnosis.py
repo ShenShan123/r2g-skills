@@ -77,6 +77,8 @@ def _localize(net, connections, affected, wire_pf):
                       'and sink transitions under the same conditions before attributing degradation '
                       'to distributed RC or considering routing changes or buffering.')
     return dict(net=net, driver_pin=driver, driver_master=connections[driver][1],
+                sink_pins=sorted(p for p in connections if p!=driver),
+                reported_slew_ps={p:row[1] for p,row in affected.items()},
                 driver_status='VIOLATION' if hit else 'UNKNOWN',
                 driver_slew_ps=affected[driver][1] if hit else None,
                 sink_count=len(connections)-1, violating_sinks=len(affected)-int(hit),
