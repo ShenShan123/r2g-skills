@@ -11,6 +11,7 @@ import subprocess
 import sys
 import time
 import traceback
+from dataclasses import replace
 
 import asap7_feedback_eda as eda
 import feedback_planner as planner
@@ -29,6 +30,7 @@ ARMS=['R2G','RECIPE','TEHM']
 MENU=[OPS['slew'],OPS['setup'],dict(op='slew',slew=10,cap=10),
       dict(op='slew',slew=20,cap=0),dict(op='slew',slew=40,cap=0),dict(op='setup',margin=200)]
 LIMIT=3
+PRIOR=E.base/'runs/asap7-feedback-20261227-r1'
 
 
 def group_profile():
@@ -108,7 +110,63 @@ def inputs():
 
 
 def scene(p):
-    return eda.prepare(p['id'],p['stress_sdc'],source_odb=p['source_odb'],floorplan_log=p['floorplan_log'])
+    ctx=eda.prepare(p['id'],p['stress_sdc'],source_odb=p['source_odb'],floorplan_log=p['floorplan_log'])
+    if not carrying():
+        return ctx
+    # Keep the existing physical binding only after checking both copies
+    # of every renderer against its original digest.
+    script_dir=Path(__file__).resolve().parent
+    pins={str(PRIOR/'code/memory/scripts'/Path(k).name) if Path(k).parent==script_dir else k:v
+          for k,v in ctx.pins}
+    check(all(sha(Path(k))==v for k,v in pins.items()),'different physical executor')
+    binding=digest([ctx.name,str(ctx.source_odb),str(ctx.sdc),ctx.external,pins])
+    return replace(ctx,pins=tuple(sorted(pins.items())),binding=binding)
+
+
+def carrying():
+    return (ROOT/'carry.json').exists()
+
+
+def carry():
+    old=read(PRIOR/'protocol.json')
+    check(sha(PRIOR/'protocol.json')==(PRIOR/'protocol.sha256').read_text().strip() and
+          old['snapshot']==sha(PRIOR/'snapshot.json') and
+          read(PRIOR/'snapshot.json')['revision'].startswith('51a19153') and
+          old['scope']==group_profile() and old['menu']==MENU and
+          old['inputs']['experience.json']==sha(PRIOR/'experience.json'),'prior drift')
+    cells={}
+    for n in old['tasks']:
+        for arm in ARMS:
+            d=PRIOR/'episodes'/f'{n}-{arm}'
+            row=read(d/'result.json')
+            replies=list((d/'reports').glob('*.response.json'))
+            events=row['events']
+            check(row['status']=='TECHNICAL' and row['exception']=='IntegrityStop'
+                  and row['registration']==sha(PRIOR/'protocol.json') and events[-1]['request']==1
+                  and len(replies)==int(arm=='R2G'),'not a covered interruption')
+            if replies:
+                e=read(replies[0])['error']
+                check(e['type']=='invalid_request_error' and "word 'json'" in e['message']
+                      and len(events)==1,'unknown incident')
+            else:
+                check(len(events)==2 and events[0]['decision']['route']=='local'
+                      and events[0]==read(d/'feedback-1.json') and events[0]['verified_retained']
+                      and not list((d/'reports').glob('*.request.json')),'missing local proof')
+            cells[d.name]=dict(attempt=sha(d/'result.json'),online=len(replies),
+                 prior_usage='UNKNOWN' if replies else 'NOT_SENT',
+                 ledger=sha(d/'reports/resource_ledger.jsonl'))
+    log=PRIOR/'phase/resource_ledger.jsonl'
+    rows=[json.loads(line) for line in log.read_text().splitlines()]
+    settles=[r for r in rows if r['type']=='budget_settle']
+    check(len(settles)==3 and all(r['actual']['tokens_in']==r['actual']['tokens_out']=='UNKNOWN'
+          and r['actual']['llm_requests']==1 for r in settles)
+          and sum(r['type']=='budget_refused' for r in rows)==6,'incident changed')
+    save(ROOT/'carry.json',dict(from_registration=sha(PRIOR/'protocol.json'),cells=cells,
+         incident_phase_log=sha(log),prior_usage='UNKNOWN',prior_ledger_modified=False,
+         rule='One earlier online opportunity set aside in EVERY cell. Two remaining requests per arm. '
+              'Only resume the interrupted decision after JSON protocol correction. Reuse measured edits.'))
+    check(inputs()==old['tasks'],'changed physical inputs')
+    prepare()
 
 
 def prepare():
@@ -122,9 +180,13 @@ def prepare():
     for key,obj in files.items():
         save(ROOT/key,obj)
         (ROOT/key).chmod(0o400)
+    if carrying():
+        check(sha(ROOT/'experience.json')==sha(PRIOR/'experience.json'),'experience drift')
+        files['carry.json']=None
     plan=dict(tasks=tasks,snapshot=snap,scope=group_profile(),arms=ARMS,
         source_snapshot=sha(SOURCE/'registration.json'),inventory=sha(INVENTORY),
         inputs={k:sha(ROOT/k) for k in files},menu=MENU,max_online=LIMIT,max_edits=LIMIT,
+        available_online=LIMIT-int(carrying()),carry_prior=carrying(),
         model='deepseek-flash',implicit_retries=0,
         permits='Only stage-local reversible experiments. No promotion and no signoff edits.',
         conditions='Use a shared measured GRT start per design. Re-measure both views per action. '
@@ -162,7 +224,7 @@ def start(n):
 
 
 def verify_start(n,ctx):
-    d=ROOT/'initial'/n
+    d=(PRIOR if carrying() else ROOT)/'initial'/n
     row=read(d/'result.json')
     check(row['out']==str(d) and row['action'] is None and row['odb_sha256']==sha(ctx.source_odb)
           and eda._parent(ctx,row)==d/'trial.odb','wrong start')
@@ -182,7 +244,7 @@ def messages(row,prior,route,remaining):
         'Minimize the remaining violation families, then setup deficit, TNS, endpoint count and area. '
         'All actions use the slow corner SS and recheck SS, FF. slew=repair_design percentages, '
         'cap=0 omits override. setup=repair_timing, margin in ps. Do not repeat a no-op or regressed '
-        'action at an unchanged state. Return only {"index":0} using a zero-based menu index, or '
+        'action at an unchanged state. Return only JSON {"index":0} using a zero-based menu index, or '
         '{"stop":true} if further work is unlikely to help.')),
         dict(role='user',content=json.dumps(obj,separators=(',',':'),allow_nan=False))]
 
@@ -226,7 +288,7 @@ def evaluate(folder,ctx,group,arm,reg,events):
                     and reg['formal_launch_allowed'] is False and reg['write_back'] is False)
         decision=planner.decide(state,MENU,book,local,group=group,scope=reg['scope'],arm=arm,
                     headroom=max(0.,(area0-.5)*(1+cap)/(state['area']+.5)-1),authorize=allowed,
-                    online_left=LIMIT-calls,local_left=LIMIT-len(local),compensation=compensation)
+                    online_left=reg['available_online']-calls,local_left=LIMIT-len(local),compensation=compensation)
         ev=dict(i=len(events)+1,decision=decision,from_odb=row['odb_sha256'],before=state)
         events.append(ev)
         if decision['route']=='stop':
@@ -237,8 +299,9 @@ def evaluate(folder,ctx,group,arm,reg,events):
         else:
             if g is None:
                 g=gateway(folder)
-            check(g.remaining()==LIMIT-calls and calls<LIMIT,'bad grant')
+            check(g.remaining()==LIMIT-calls and calls<reg['available_online'],'bad grant')
             prompt=messages(row,history,decision,LIMIT-len(local))
+            check('JSON' in prompt[0]['content'],'no JSON output instruction')
             calls+=1
             ev['request']=calls
             reply,usage=g.call(prompt,folder/'reports'/f'turn-{calls}',purpose='repair',
@@ -261,9 +324,19 @@ def evaluate(folder,ctx,group,arm,reg,events):
             history.append(dict(index=MENU.index(action),outcome=ev['outcome']))
             continue
         verify_head(ctx,row)
+        carried=reg['carry_prior'] and not local and arm!='R2G'
         d=folder/f'edit-{len(local)+1}'
-        trial=eda.step(ctx,d,action=action,parent=row)
-        ev.update(receipt=str(d.relative_to(ROOT)),cost=trial['cost'])
+        if carried:
+            prev=PRIOR/'episodes'/folder.name
+            cell=read(ROOT/'carry.json')['cells'][folder.name]
+            check(sha(prev/'result.json')==cell['attempt'] and
+                  read(prev/'result.json')['events'][0]['decision']==decision,'decision drift')
+            d=prev/'edit-1'
+            trial=read(d/'result.json')
+            check(trial['action']==action and trial['out']==str(d),'carried step differs')
+        else:
+            trial=eda.step(ctx,d,action=action,parent=row)
+        ev.update(receipt=str(d.relative_to(PRIOR if carried else ROOT)),carried=carried,cost=trial['cost'])
         check(trial['status']=='MEASURED','unverified execution')
         verify_head(ctx,trial)
         fact=planner.make_fact(group,reg['scope'],root,row,trial,sha(d/'result.json'))
@@ -344,6 +417,9 @@ if __name__=='__main__':
     if cmd=='prepare' and not args:
         prepare()
         sys.exit(run('initial'))
+    if cmd=='carry' and not args:
+        carry()
+        sys.exit(0)
     if cmd=='compare' and not args:
         sys.exit(run('episodes'))
     if cmd=='_one' and len(args) in (1,2) and args[0] in registration()['tasks']:
@@ -352,4 +428,4 @@ if __name__=='__main__':
             sys.exit(0)
         if args[1] in ARMS:
             sys.exit(cell(*args))
-    raise SystemExit('prepare | compare')
+    raise SystemExit('prepare | carry | compare')

@@ -43,3 +43,5 @@ def test_numeric_only_agent_input():
     body=json.dumps(dev.messages(item,[],dict(route='solve'),2))
     assert 'secret' not in body and '/private' not in body and 'design-should-not' not in body
     assert dev.decode('{"index":1}')==dev.MENU[1] and dev.decode('{"stop":true}') is None
+    for hint in ({},dict(hint={'action':A})):
+        assert 'JSON' in dev.messages(item,[],hint,2)[0]['content']
