@@ -218,6 +218,36 @@ def test_forecast_alone_does_not_inflate_score_of_unreachable_order():
     assert prefix['score'] == linked['score']
 
 
+def test_one_source_successor_cannot_supply_finish_credit():
+    pool=chain('a') + chain('b')[:1]
+    row=plan(pool)['ranking'][0]
+    assert row['sequence']['clear_share']==.5
+    assert row['reachable']['clear_share']==0
+    assert row['reachable']['observed_s']==3
+    assert row['reachable']['marginal']==0
+    assert row['reachable']['unsupported_suffixes']==1
+    full=plan(pool+chain('b')[1:])['ranking'][0]
+    assert full['reachable']['marginal']>0
+    assert full['reachable']['clear_share']==1
+    assert full['reachable']['unsupported_suffixes']==0
+
+
+def test_successor_votes_require_same_context_and_consistent_sources():
+    # A real action is not transferable to a state with a different open set.
+    a=chain('a')
+    b=chain('b')
+    bad=chain('b',area_ok=False)
+    assert plan(a+b+[bad[1]])['ranking'][0]['reachable']['marginal']==0
+    c=start('c')
+    mid,first=edit('c',c,c,A,setup=80,slew=1,count=4)
+    _,second=edit('c',c,mid,B,setup=0)
+    row=plan(a+[first,second])['ranking'][0]
+    assert row['action']==A and row['reachable']['marginal']==0 and row['forecast'] is None
+    assert plan(a+b,local_left=1)['ranking'][0]['reachable']['marginal']==0
+    assert plan(a+b,actions=[A])['ranking'][0]['reachable']['marginal']==0
+    assert plan(a+b+[bad[1]],authorize=lambda a,s: False)['route']!='local'
+
+
 @pytest.fixture
 def recovery():
     root = start()

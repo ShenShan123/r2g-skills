@@ -150,6 +150,52 @@ def _joint(state, obs, rows):
     return best
 
 
+def project(traces, unit, headroom):
+    """Price prefixes supportable by local memory, without authorizing a rollout.
+
+    Condition every future edge on the entire action and open-check prefix.
+    If a donor took a step that lacks independent support, its result is still
+    in the historical report. The projected path stops and prices the unresolved
+    tail. A later observed state must still pass the normal planner and host.
+    """
+    from feedback_planner import digest
+    votes=defaultdict(lambda:defaultdict(list))
+    def keys(seq):
+        return [digest([(r['signature'],r['action']) for r in seq[:j+1]])
+                for j in range(1,len(seq))]
+    for seq in traces:
+        for j,key in enumerate(keys(seq),1):
+            row=seq[j]
+            valid=(row['measurement']['keep'] and row['measurement']['benefit']>0
+                   and not estimate(seq[:j+1],unit,headroom)['over'])
+            votes[key][row['group']].append(valid)
+    supported={key for key,groups in votes.items() if sum(all(v) for v in groups.values())>=2}
+    prefixes={}
+    blocked=set()
+    for seq in traces:
+        end=len(seq)
+        for j,key in enumerate(keys(seq),1):
+            if key not in supported:
+                end=j
+                blocked.add(key)
+                break
+        prefix=seq[:end]
+        prefixes[tuple(r['proof'] for r in prefix)]=prefix
+    gains=defaultdict(list)
+    for prefix in prefixes.values():
+        initial=estimate(prefix[:1],unit,headroom)
+        final=estimate(prefix,unit,headroom)
+        # Discount the incremental benefit on the same scale as the first
+        # edit. A rejected follow-up still contributes its measured cost.
+        suffix=final['spent']-initial['spent']
+        delta=max(0.,final['gain']-initial['gain']) if not final['over'] else 0.
+        gains[prefix[0]['group']].append(delta/(1+suffix/unit))
+    result=_summary(list(prefixes.values()),unit,headroom)
+    result.update(marginal=round(mean(mean(v) for v in gains.values()),8),
+                  unsupported_suffixes=len(blocked))
+    return result
+
+
 def rerank(state, actions, facts, past, ranked, *, observation, remaining, headroom):
     from feedback_planner import digest
     if not remaining or not facts:
@@ -166,14 +212,17 @@ def rerank(state, actions, facts, past, ranked, *, observation, remaining, headr
         if not rows or not option['sufficient']:
             continue
         traces=[chain for r in rows for chain in sequences(r,by_parent,actions,remaining)]
-        summary=_summary(traces,unit,headroom)
+        projection=project(traces,unit,headroom)
         joint=_joint(state,observation,rows)
-        option.update(sequence=summary,joint=joint,prior_score=option['score'])
-        # Keep prior risk, include retained gains and expected full cost.
-        # Blend a measured rate with the state-specific diagnostic hypothesis.
-        benefit=option['score']*(1+summary['retained_gain']+summary['clear_share'])/2
-        extra=(joint['bonus'] if joint else 0.)/(1+option['related_failures'])
-        cost=1+summary['completion_estimate_s']/unit
-        option['score']=round((benefit+extra)/(cost*(1+summary['area_risk'])),9)
-    ranked.sort(key=lambda x:(x['same_state_failed'],-x['score'],len(x['failures']),
+        option.update(sequence=_summary(traces,unit,headroom),reachable=projection,
+                      joint=joint,prior_score=option['score'])
+        # A simultaneous repair and a later repair can address the same
+        # leftover check. Credit the larger opportunity, never sum them.
+        extra=max(joint['bonus'] if joint else 0.,projection['marginal'])
+        benefit=option['score']+extra/(1+option['related_failures'])
+        cost=1+projection['completion_estimate_s']/unit
+        option['score']=round(benefit/(cost*(1+projection['area_risk'])),9)
+    # Advice-only candidates retain their one-step scale. Never compare it
+    # directly to the completion-adjusted score of an executable candidate.
+    ranked.sort(key=lambda x:(x['same_state_failed'],not x['sufficient'],-x['score'],len(x['failures']),
                               -len(x['support']),digest(x['action'])))

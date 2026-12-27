@@ -232,7 +232,7 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
                         _,q=max(steps,key=lambda v:v[0])
                         # Historical successor for inspection only. Execution
                         # value is costed once over the reachable sequence.
-                        targets[digest(q['action'])].add(group)
+                        targets[digest(q['action']),tuple(q['signature'])].add(group)
                 prices_in_group.append(score/(1+r['wall_s']/common_price))
             values.append(mean(prices_in_group))
         failed=[e for e in past if not e['measurement']['keep']]
@@ -257,7 +257,7 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
                  failures=sorted(negative),same_state_failed=repeated,related_failures=similar,
                  prior_partial_without_repeat_evidence=repeated_partial,
                  score=round(score,8),sufficient=supported,tradeoffs=guards,
-                 forecast=(next(x['action'] for x in facts if digest(x['action'])==successor)
+                 forecast=(next(x['action'] for x in facts if digest(x['action'])==successor[0])
                            if successor and len(targets[successor])>=2 else None)))
     return sorted(ranking,key=lambda r:(r['same_state_failed'],-r['score'],len(r['failures']),
                                         -len(r['support']),digest(r['action'])))
