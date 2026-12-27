@@ -273,6 +273,9 @@ class ShortCard(EngineerMemory):
         note = physical_reference(failure, self.manifest, observation.get('last_execution_transition'))
         if not note:
             return None
+        if vars(self).get('_route_trials'):
+            from routing_feedback import update_reference
+            note = update_reference(note, self._route_trials, observation, self.manifest, proof, self.event)
         observation['engineering_physical_reference'] = {k:v for k,v in note.items() if k!='source_ids'}
         audit = current()
         if audit:

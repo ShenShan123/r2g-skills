@@ -10,8 +10,9 @@ from t2_agent_dispatch import IntegrityStop
 from trial_selection import describe
 
 import portfolio_evidence as evidence
+import native_regression
 
-VERSION = 'portfolio-v12'
+VERSION = 'portfolio-v13'
 CROSS_GOAL='setup_then_area'
 ADAPTIVE='setup_then_compensate'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
@@ -178,6 +179,7 @@ class GoalDelegation(Delegation):
 
 class PortfolioCard(DynamicCard):
     portfolio_policy=VERSION
+    route_history_enabled=True
     def __init__(self,base,evidence):
         super().__init__(base,evidence)
         self.engineering_delegation=GoalDelegation(self)
@@ -186,6 +188,8 @@ class PortfolioCard(DynamicCard):
         self.failed_mappings={}
         self.rejections=[]
         self.state_warnings=[]
+        self.recent_trials=[]
+        self.route_review=None
 
     def coupled_trial(self, parents):
         return evidence.coupled_trial(self, parents)
@@ -221,6 +225,8 @@ class PortfolioCard(DynamicCard):
         super().observe_decision(row)
         import residual_trials as rt
         x=row.get('execution') or {}
+        if x.get('flow_launched') is True:
+            self.recent_trials=[*vars(self).get('recent_trials',[])[-1:],x]
         if rt.goal_for(x):
             try:
                 record=rt.diagnose(self.base.project,x,self.manifest)
@@ -239,6 +245,7 @@ class PortfolioCard(DynamicCard):
 
     def next_option(self,*,record=False):
         self.menu=[]
+        self.route_review=None
         return super().next_option(record=record)
 
     def record_route(self,route,**details):
@@ -261,14 +268,26 @@ class PortfolioCard(DynamicCard):
         for o, s in ranked_trials:
             pool.append((o, s['score'], 'trial'))
         initial_pool=pool
+        # Recheck on both menu construction and pre-edit binding. A rollback
+        # narrows only the delegated setup trial, never the agent's own menu.
+        recent=vars(self).get('recent_trials',[])
+        review=native_regression.review(self.base.project,recent) if len(recent)==2 else None
+        self.route_review=review
+        def needs_review(o):
+            return b.goal=='setup_progress' and native_regression.matches(o,review)
+        def allowed(o):
+            return eligible_for_goal(o,b.goal,b.parent) and not needs_review(o)
         if b.goal:
-            pool = [row for row in pool if eligible_for_goal(row[0], b.goal, b.parent)]
+            pool = [row for row in pool if allowed(row[0])]
             if record:
+                if any(needs_review(o) for o,_,_ in initial_pool):
+                    self.event('engineering_native_regression_review',dict(**review,
+                               goal=b.goal,automatic_execution=False,write_back=False))
                 self.event('engineering_scope_check',dict(goal=b.goal,parent=b.parent,
                     available=len(initial_pool),in_scope=len(pool),
                     needs_agent_review=[o['id'] for o,_,_ in initial_pool
-                        if o.get('_binding',{}).get('residual',{}).get('review_only')],
-                    outside_scope=[o['id'] for o,_,_ in initial_pool if not eligible_for_goal(o,b.goal,b.parent)]))
+                        if needs_review(o) or o.get('_binding',{}).get('residual',{}).get('review_only')],
+                    outside_scope=[o['id'] for o,_,_ in initial_pool if not allowed(o)]))
         # A retained step can expose the same edit through both catalogues.
         # Preserve the more specific, already bound offer and count the edit once.
         unique = {}
@@ -310,7 +329,10 @@ class PortfolioCard(DynamicCard):
         if record:
             from experience_audit import current
             if current():
-                current().rank(initial_pool,rows,self.menu,b.goal,lambda o:eligible_for_goal(o,b.goal,b.parent))
+                current().rank(initial_pool,rows,self.menu,b.goal,allowed)
+                for o,_,_ in initial_pool:
+                    if needs_review(o):
+                        current().engineer(o)['filter']='native_regression_needs_review'
             self.event('engineering_menu',dict(
                 candidates=[dict(skill=o['id'], score=s, score_source=source,
                                  coverage=planning.coverage(o,context,getattr(self,'adder_evidence',{})),
@@ -359,7 +381,8 @@ class PortfolioCard(DynamicCard):
         observation['available_repair_actions'].extend(cards)
         return json.dumps(cards,sort_keys=True,separators=(',',':')).encode()
 
-    def agent_context(self,observation,gateway):
+    def agent_context(self,observation,gateway,*,records=()):
+        self._route_trials=records
         self.offers={}
         self.engineering_delegation.goal=self.engineering_delegation.parent=None
         self.engineering_delegation.cross=False
@@ -369,7 +392,15 @@ class PortfolioCard(DynamicCard):
             observation['area_budget']=area_view(self.last['envelope']['area']['metrics'])
         text=super().agent_context(observation,gateway)
         from repair_planning import plan
-        route = plan(ctx,[item['card'] for item in self.offers.values()],self.engineering_delegation.left,adaptive=True)
+        cards=[item['card'] for item in self.offers.values()]
+        review=vars(self).get('route_review')
+        if any(native_regression.matches(o,review) for o in cards):
+            observation['local_routing_feedback']=dict(step=review['sequence'],edit=review['edit'],
+                other_effective_changes=review.get('other_effective_changes',{}),
+                failure=review['signal'],advice='The whole trial lost routing before the retained timing change. '
+                'The restored synthesis is still active. Consider another mechanism or explicitly retry.')
+            cards=[o for o in cards if not native_regression.matches(o,review)]
+        route = plan(ctx,cards,self.engineering_delegation.left,adaptive=True)
         if route:
             observation['repair_plan']=route
             self.event('engineering_repair_plan',dict(run=ctx.get('proof',{}).get('run'),

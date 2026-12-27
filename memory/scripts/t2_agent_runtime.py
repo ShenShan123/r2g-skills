@@ -575,7 +575,12 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
         if memory is not None:
             # The method must implement this policy boundary. An old PromptMemory
             # or a stub is intentionally not accepted as a complete native adapter.
-            try:context=memory.agent_context(observation,gateway)
+            try:
+                if (tracked and arm=='TM0' and native_proof and
+                        getattr(memory,'route_history_enabled',False) is True):
+                    context=memory.agent_context(observation,gateway,records=tuple(records))
+                else:
+                    context=memory.agent_context(observation,gateway)
             except D.OnlineAllowanceSpent:
                 if audit:audit.end(interruption='online_allowance_spent')
                 stop_reason='online_allowance_spent';break
@@ -597,7 +602,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
         if paired_prompt or (arm=='TM0' and getattr(memory,'portfolio_policy',None) in (
-                'portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12')):
+                'portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13')):
             from compact_engineer_request import messages as compact_messages
             messages=compact_messages(H.CFG['platform'],observation,transcript,context,
                 bound_routing=bool(paired_prompt and manifest.get('routing_policy')=='explicit-hook-v1'
@@ -689,7 +694,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                         row['declined_identity']=memory.offers[declined]['identity']
                         if offered and offered['tool_id']!=declined:memory.offer=offered
                     del args['decline_tool_id']
-        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12') and hasattr(memory,'log_choices'):
+        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13') and hasattr(memory,'log_choices'):
             memory.log_choices(row,error)
         transcript.append({'role':'assistant','content':content})
         if error:

@@ -12,7 +12,7 @@ from experiment_paths import relocated
 
 
 def bind_memory(H, project, env, history, evidence, *, portfolio_policy=None):
-    """Bind a frozen history. Pass portfolio_policy="portfolio-v12" for goal-scoped trials.
+    """Bind a frozen history. Pass portfolio_policy="portfolio-v13" for goal-scoped trials.
 
     With no policy argument, retain the original single-reference adapter.
     """
@@ -56,6 +56,7 @@ def bind_memory(H, project, env, history, evidence, *, portfolio_policy=None):
 class PublicEngineer:
     """One current-layout advisory. No store, donor, native action or delegation."""
     from t2_tehm_local_capacity import VERSION as logic_only_policy
+    route_history_enabled = True
 
     def __init__(self, H, project, env):
         from engineer_executor import ASAP7_VERSION, asap7_contract, period
@@ -77,7 +78,7 @@ class PublicEngineer:
     def bind_repair_context(self, context, verdict):
         self.context, self.verdict = context, verdict
 
-    def agent_context(self, observation, gateway):
+    def agent_context(self, observation, gateway, *, records=()):
         from engineer_options import physical_reference, asap7_timing_reference
         from t2_attempt_feedback import read_bound_failure
         from t2a_runtime import event
@@ -91,6 +92,9 @@ class PublicEngineer:
             state, _ = read_bound_failure(self.project, proof)
             if state == observation.get('current_physical_failure'):
                 self.note = physical_reference(state,self.manifest,observation.get('last_execution_transition'))
+                from routing_feedback import update_reference
+                self.note = update_reference(self.note, records, observation, self.manifest, proof,
+                    lambda kind,data: event(self.host,self.project,kind,data))
         elif v.get('final_layout') and not v.get('technical_signoff'):
             self.note = asap7_timing_reference(self.project,self.manifest,v,self.context,self.flow)
         if self.note:
