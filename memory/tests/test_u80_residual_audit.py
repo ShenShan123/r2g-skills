@@ -51,7 +51,7 @@ def make_pair(root):
                      acceptance=dict(checks=checks, unknown=[], accepted=passed, failed=failed))
         row = dict(job, project=str(project), ended=1, pair_ready=True, ledger=str(ledger),
                    ledger_sha256=audit.digest(ledger), accounting=dict(passed=True),
-                   costs=dict(known_tokens=tokens+1, flows=1, requests=1, unknown_requests=0),
+                   costs=dict(known_tokens=tokens+1, flows=1, requests=1, unknown_requests=0, tool_calls=0),
                    starting_signature=dict(error='DPL-0036'), fresh_area=area,
                    starting_inputs=dict(fresh_area=area, inputs_sha256='same'),
                    status='ACCEPTED' if passed else 'NOT_ACCEPTED', final=final,
@@ -73,7 +73,8 @@ def test_verified_pair_with_native_start_and_missing_episodes(tmp_path):
     assert nb['terminal']['setup_violations'] == 1
 
 
-@pytest.mark.parametrize('failure', ['technical', 'running', 'ledger', 'input', 'rollback', 'timing'])
+@pytest.mark.parametrize('failure', ['technical', 'running', 'ledger', 'input', 'rollback', 'timing',
+                                     'missing_tool_count', 'inconsistent_tool_count'])
 def test_exclude_unverified_or_unmatched(tmp_path, failure):
     make_pair(tmp_path)
     path = tmp_path/'receipts/C00231--TEHM.json'
@@ -87,6 +88,10 @@ def test_exclude_unverified_or_unmatched(tmp_path, failure):
         row['starting_inputs']['inputs_sha256'] = 'other'
     elif failure == 'ledger':
         row['costs']['known_tokens'] += 1
+    elif failure == 'missing_tool_count':
+        del row['costs']['tool_calls']
+    elif failure == 'inconsistent_tool_count':
+        row['costs']['tool_calls'] += 1
     elif failure == 'timing':
         row['final_observation']['setup_wns'] = 1.2
     else:
