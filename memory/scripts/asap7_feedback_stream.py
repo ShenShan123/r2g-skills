@@ -8,46 +8,89 @@ from pathlib import Path
 
 from asap7_sta_audit import check, read, save, sha
 from feedback_book import Book
+from feedback_compensation import assess, settle
 from feedback_planner import digest, make_fact, read_state
 
 
 def measured_facts(host, ctx, root, folder, episode, group, scope):
     """Rebuild every transition from the executed branch and retained layout."""
-    parent = root
+    retained = root
+    pending = None
+    used = False
     verified = []
-    host.verify_head(ctx, parent)
+    host.verify_head(ctx, retained)
     for i, ev in enumerate(episode['events'], 1):
+        decision = ev.get('decision', {})
+        check(isinstance(decision, dict), 'invalid decision')
+        if pending is not None:
+            # The isolated edit starts from a rejected layout. Its settlement
+            # still compares against the independently retained parent.
+            parent, offer = pending
+            check('receipt' in ev and 'offer' not in ev and decision.get('route') == 'local'
+                  and digest(decision.get('isolation')) == digest(offer)
+                  and digest(ev.get('action')) == digest(offer['action'])
+                  and digest(decision.get('action', ev['action'])) == digest(offer['action']),
+                  'missing or substituted isolated follow-up')
+        else:
+            check('isolation' not in decision and 'settlement' not in ev,
+                  'unpaired isolated follow-up')
+            parent = retained
         if 'receipt' not in ev:
-            check(not any(k in ev for k in ('cost','feedback','active_odb','attempt'))
+            check(not any(k in ev for k in ('cost','feedback','active_odb','attempt','offer'))
                   and (ev.get('outcome') in ('duplicate_not_launched','invalid_decision')
                        or (i == len(episode['events']) and 'action' not in ev)), 'missing trial receipt')
             continue
+        check(len(verified) < host.LIMIT, 'edit limit exceeded')
         path = folder/f'edit-{len(verified)+1}'
         trial = read(path/'result.json')
         check(ev['i'] == i and ev['carried'] is False and path == host.ROOT/ev['receipt']
               and path.resolve() == path and trial['out'] == str(path) and trial['name'] == ctx.name
-              and trial['action'] == ev['action'] and ev['action'] in host.MENU
+              and digest(trial['action']) == digest(ev['action']) and ev['action'] in host.MENU
               and trial['cost'] == ev['cost'] and parent['odb_sha256'] == ev['from_odb']
-              and read(folder/f'feedback-{len(verified)+1}.json') == ev, 'wrong physical branch')
+              and digest(read(folder/f'feedback-{len(verified)+1}.json')) == digest(ev),
+              'wrong physical branch')
         host.verify_head(ctx, trial)
         src = read(path/'inputs.json')
         origin = Path(parent['out'])/'result.json'
         check(src['source_odb'] == parent['odb'] and src['files'][str(origin)] == sha(origin)
               and src['files'][parent['odb']] == parent['odb_sha256'], 'unbound trial input')
         fact = make_fact(group,scope,root,parent,trial,sha(path/'result.json'))
+        keep = fact['measurement']['keep']
+        if pending is not None:
+            fact['branch_only'] = True
+            result = settle(root,retained,parent,trial,offer)
+            check(digest(ev.get('settlement')) == digest(result), 'changed settlement')
+            keep = result['keep']
+            pending = None
+        elif 'offer' in ev:
+            proposed = ev['offer']
+            check(isinstance(proposed,dict) and type(proposed.get('eligible')) is bool,
+                  'invalid compensation offer')
+            if proposed['eligible']:
+                left = host.LIMIT - len(verified) - 1
+                check(not used and not keep and left > 0, 'no isolated trial available')
+                expected = assess(root,retained,trial,remaining=left,
+                                  headroom=host.headroom(ctx,retained),
+                                  candidates=[a for a in host.MENU if a==proposed.get('action')])
+                check(expected['eligible'] and digest(proposed) == digest(expected),
+                      'unverified compensation offer')
+                pending = trial, expected
+                used = True
         check(ev['before'] == read_state(parent) and ev['attempt'] == read_state(trial)
-              and ev['feedback'] == fact and ev['outcome'] == fact['measurement']['outcome'],
-              'unverifiable feedback')
-        if fact['measurement']['keep']:
-            parent = trial
-        check(ev['active_odb'] == parent['odb_sha256'] and ev['verified_retained'] is True
-              and ev['active'] == read_state(parent)
-              and ev['rolled_back'] is (not fact['measurement']['keep']), 'retained state drift')
+              and digest(ev['feedback']) == digest(fact)
+              and ev['outcome'] == fact['measurement']['outcome'], 'unverifiable feedback')
+        if keep:
+            retained = trial
+        check(ev['active_odb'] == retained['odb_sha256'] and ev['verified_retained'] is True
+              and ev['active'] == read_state(retained)
+              and ev['rolled_back'] is (not keep), 'retained state drift')
         verified.append(fact)
-    final = read_state(parent)
-    check(episode['attempts'] == len(verified) <= host.LIMIT and episode['final'] == final
+    check(pending is None, 'unfinished isolated trial')
+    final = read_state(retained)
+    check(type(episode['attempts']) is int and episode['attempts'] == len(verified) <= host.LIMIT
+          and episode['final'] == final
           and episode['status'] == ('RESIDUAL' if final['deficits'] else 'STAGE_CLEAR')
-          and episode['final_odb'] == parent['odb_sha256']
+          and episode['final_odb'] == retained['odb_sha256']
           and set(folder.glob('edit-*')) == {folder/f'edit-{i+1}' for i in range(len(verified))},
           'incomplete trajectory')
     return verified

@@ -214,7 +214,7 @@ def _parent(ctx, parent):
     return db
 
 
-def step(ctx, out, action=None, parent=None, *, timeout=750):
+def step(ctx, out, action=None, parent=None, *, timeout=750, inspect_paths=False):
     """Measure the immutable starting point or branch from a measured result."""
     import asap7_threeway_backend as b
     out = Path(out).resolve()
@@ -256,6 +256,10 @@ def step(ctx, out, action=None, parent=None, *, timeout=750):
         metrics = {}
         for corner in CORNERS:
             body = b.init(ctx.profile, corner, db.name) + b.metrics + MEASURE
+            if corner == 'SS' and inspect_paths:
+                from feedback_coupling import inline
+                check(body.count('puts FEEDBACK_DONE') == 1, 'ambiguous observation point')
+                body = body.replace('puts FEEDBACK_DONE', inline() + '\nputs FEEDBACK_DONE')
             raw = _tool(out, files['binary'], corner, body, inputs, cost, timeout)
             metrics[corner] = _parse(raw, ctx.top, b.counts)
         for key in ('instances','rounded_area_um2','inputs','outputs','registers'):

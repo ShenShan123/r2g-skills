@@ -15,6 +15,8 @@ from dataclasses import replace
 
 import asap7_feedback_eda as eda
 import feedback_planner as planner
+import feedback_compensation as scratch
+import feedback_coupling as paths
 from asap7_feedback_stream import Stream
 from asap7_feedback_coverage import verify_coverage
 from asap7_feedback_sources import E, OPS, roster
@@ -41,6 +43,21 @@ def group_profile():
     return digest([common,'RVT_NLDM_SS_FF_GRT','orfs20','u80','stress_95pct',sha(Path(eda.__file__))])
 
 
+def compatible_renderer(archive, name):
+    path=Path(__file__).with_name(name+'.py')
+    before=archive['files']['memory/scripts/'+name+'.py']
+    after=sha(path)
+    if before==after:
+        return True
+    # Audited change: an opt-in, read-only report *after* all SS checks.
+    # Old observations get no inferred path information. Rebind them to
+    # the new common profile only after checking donor files in acquire().
+    return (name=='asap7_feedback_eda' and
+            before=='0ed38decee7b55acc1bb166ef48e3caeb08fdbec3e803ce9233f646a62a04f60' and
+            after=='229048ffca95b511b62aee03e016978f4d2600043f1f43f9071a1e583422a9fa' and
+            sha(SOURCE.parent/'code/memory/scripts'/path.name)==before)
+
+
 def acquire():
     definition=read(SOURCE/'registration.json')
     verify_coverage(SOURCE,definition)
@@ -49,7 +66,7 @@ def acquire():
     profile=group_profile()
     archive=read(SOURCE.parent/'snapshot.json')
     check(sha(SOURCE.parent/'snapshot.json')==definition['snapshot'] and
-          all(archive['files']['memory/scripts/'+f+'.py']==sha(Path(__file__).with_name(f+'.py'))
+          all(compatible_renderer(archive,f)
               for f in ('asap7_feedback_eda','asap7_feedback_sources','asap7_threeway_backend',
                         'asap7_slew_render','asap7_threeway','asap7_sta_audit')), 'incompatible executor')
     pool=[]
@@ -196,6 +213,7 @@ def prepare(*,stream=False):
                        'the isolated DEV journal for both memory arms. No promotion.' if stream else None),
         source_snapshot=sha(SOURCE/'registration.json'),inventory=sha(INVENTORY),
         inputs={k:sha(ROOT/k) for k in files},menu=MENU,max_online=LIMIT,max_edits=LIMIT,
+        joint_planning=not carrying(),temporary_setup_growth=scratch.MAX_GROWTH,
         available_online=LIMIT-int(carrying()),carry_prior=carrying(),
         model='deepseek-flash',implicit_retries=0,
         permits='Only stage-local reversible experiments. No promotion and no signoff edits.',
@@ -219,6 +237,7 @@ def registration():
     reg=read(REG)
     check(sha(REG)==(ROOT/'protocol.sha256').read_text().strip() and validate()==reg['snapshot']
           and reg['menu']==MENU and reg['tasks']==inputs() and reg['inventory']==sha(INVENTORY)
+          and reg['joint_planning'] is (not carrying()) and reg['temporary_setup_growth']==scratch.MAX_GROWTH
           and reg['source_indices']==verify_coverage(SOURCE,read(SOURCE/'registration.json'))
           and reg['stream_order'] in ([],sorted(reg['tasks'])) and reg['write_back'] is False
           and reg['formal_launch_allowed'] is False and reg['scope']==group_profile()
@@ -230,7 +249,7 @@ def registration():
 def start(n):
     reg=registration()
     ctx=scene(read(INVENTORY)['projects'][n])
-    r=eda.step(ctx,ROOT/'initial'/n)
+    r=eda.step(ctx,ROOT/'initial'/n,inspect_paths=True)
     state=planner.read_state(r)
     check(r['odb_sha256']==reg['tasks'][n]['odb'] and state['area_ok'],'different base')
     print(n,state,flush=True)
@@ -284,6 +303,23 @@ def verify_head(ctx,head):
           all(sha(Path(k))==h for k,h in ctx.pins),'retained state not intact')
 
 
+def headroom(ctx,row):
+    floor=scalar(ctx.floorplan_log.read_text(), r'^Design area (\d+) um\^2')
+    cap=read(E.inputs(ctx.profile)['manifest'])['area']['stdcell']['soft_rel_increase']
+    return max(0.,(floor-.5)*(1+cap)/(planner.read_state(row)['area']+.5)-1)
+
+
+def recovery(ctx,root,retained,trial,local,book,group,reg):
+    mid=planner.read_state(trial)
+    def allowed(action,observed):
+        return (observed==mid and action in MENU and ctx.binding==trial['binding']
+                and reg['formal_launch_allowed'] is False and reg['write_back'] is False)
+    candidates=planner.recovery_menu(planner.read_state(retained),trial,MENU,book,local,
+               group=group,scope=reg['scope'],headroom=headroom(ctx,trial),authorize=allowed)
+    return scratch.assess(root,retained,trial,remaining=LIMIT-len(local),
+                          headroom=headroom(ctx,retained),candidates=candidates)
+
+
 def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
     root=verify_start(ctx.name,ctx)
     row=root
@@ -294,20 +330,33 @@ def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
     history=[]
     compensation=[]
     calls=0
-    area0=scalar(ctx.floorplan_log.read_text(), r'^Design area (\d+) um\^2')
-    cap=read(E.inputs(ctx.profile)['manifest'])['area']['stdcell']['soft_rel_increase']
+    pending=None
+    isolated_used=False
+    joint=reg['joint_planning']
+    check(not (joint and reg['carry_prior']),'cannot reinterpret a carried decision')
     stop='edit_limit'
     while len(local)<LIMIT:
         verify_head(ctx,row)
-        state=planner.read_state(row)
+        parent=pending[0] if pending else row
+        if pending:
+            verify_head(ctx,parent)
+        state=planner.read_state(parent)
         check(sha(ROOT/'experience.json')==reg['inputs']['experience.json'],'book drift')
         def allowed(action,observed):
-            return (observed==state and action in MENU and ctx.binding==row['binding']
+            return (observed==state and action in MENU and ctx.binding==parent['binding']
                     and reg['formal_launch_allowed'] is False and reg['write_back'] is False)
-        decision=planner.decide(state,MENU,book,local,group=group,scope=reg['scope'],arm=arm,
-                    headroom=max(0.,(area0-.5)*(1+cap)/(state['area']+.5)-1),authorize=allowed,targets=targets,
+        observation=paths.observe(parent['out'],parent) if joint and arm=='TEHM' else None
+        if pending:
+            offer=recovery(ctx,root,row,parent,local,book,group,reg)
+            check(arm=='TEHM' and offer['eligible'] and offer==pending[1],'compensation no longer admissible')
+            decision=dict(route='local',action=offer['action'],state=state['state'],isolation=offer)
+        else:
+            decision=planner.decide(state,MENU,book,local,group=group,scope=reg['scope'],arm=arm,
+                    headroom=headroom(ctx,row),authorize=allowed,targets=targets,observation=observation,
                     online_left=reg['available_online']-calls,local_left=LIMIT-len(local),compensation=compensation)
-        ev=dict(i=len(events)+1,decision=decision,from_odb=row['odb_sha256'],before=state)
+        ev=dict(i=len(events)+1,decision=decision,from_odb=parent['odb_sha256'],before=state)
+        if observation is not None:
+            ev['coupling']=observation
         events.append(ev)
         if decision['route']=='stop':
             stop=decision['reason']
@@ -353,24 +402,42 @@ def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
             trial=read(d/'result.json')
             check(trial['action']==action and trial['out']==str(d),'carried step differs')
         else:
-            trial=eda.step(ctx,d,action=action,parent=row)
+            trial=eda.step(ctx,d,action=action,parent=parent,inspect_paths=joint)
         ev.update(receipt=str(d.relative_to(PRIOR if carried else ROOT)),carried=carried,cost=trial['cost'])
         check(trial['status']=='MEASURED','unverified execution')
         verify_head(ctx,trial)
-        fact=planner.make_fact(group,reg['scope'],root,row,trial,sha(d/'result.json'))
+        fact=planner.make_fact(group,reg['scope'],root,parent,trial,sha(d/'result.json'))
         result=fact['measurement']
         local.append(fact)
         ev.update(attempt=planner.read_state(trial),feedback=fact,outcome=result['outcome'])
         old=row
+        if pending:
+            fact['branch_only']=True
+            final=scratch.settle(root,row,parent,trial,pending[1])
+            ev['settlement']=final
+            # Keep the measured physical edge distinct from the compound verdict.
+            # Invalid evidence is a technical stop, never a measured loss.
+            check(final['reason'] not in ('invalid_evidence','changed_assessment',
+                  'wrong_followup','not_offered'),'unverified isolated repair')
+            result=final['measurement'] or dict(result,outcome='regression',keep=False)
+            pending=None
+        elif (joint and arm=='TEHM' and not isolated_used and not result['keep']
+              and len(local)<LIMIT and trial['area_ok']):
+            ev['offer']=recovery(ctx,root,row,trial,local,book,group,reg)
+            if ev['offer']['eligible']:
+                pending=(trial,ev['offer'])
+                isolated_used=True
         if result['keep']:
             row=trial
             compensation=result['compensation']
         verify_head(ctx,row)
         ev.update(active_odb=row['odb_sha256'],rolled_back=not result['keep'],
                   verified_retained=True,active=planner.read_state(row))
-        summary=dict(index=MENU.index(action),outcome=ev['outcome'],retained=result['keep'],
+        summary=dict(index=MENU.index(action),outcome=result['outcome'],retained=result['keep'],
             trial_setup_ps=trial['metrics']['SS']['setup_ps'],trial_slew=trial['metrics']['SS']['slew'],
             area_delta=result['area_delta'],worsened=result['worsened'],new=result['new'])
+        if 'settlement' in ev:
+            summary.update(isolated_followup=ev['settlement']['reason'],edge_outcome=ev['outcome'])
         if old is row:
             summary['restored_previous']=True
         history.append(summary)
@@ -378,6 +445,7 @@ def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
         if not ev['active']['deficits']:
             stop='stage_clear'
             break
+    check(pending is None,'incomplete isolated trial')
     verify_head(ctx,row)
     end=planner.read_state(row)
     return dict(status='STAGE_CLEAR' if not end['deficits'] else 'RESIDUAL',

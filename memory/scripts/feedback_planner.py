@@ -9,6 +9,7 @@ import json
 import math
 from collections import defaultdict
 from statistics import mean, median
+import feedback_sequences as sequences
 
 CORNERS = ('SS', 'FF')
 
@@ -119,6 +120,8 @@ def make_fact(group,scope,origin,parent,trial,proof):
     check(finite(cost) and cost>0,'missing execution cost')
     return dict(group=group,scope=scope,parent=a['state'],output=b['state'],proof=proof,
                 parent_odb=a['layout'],output_odb=b['layout'],
+                initial=a['state']==read_state(origin)['state'] and parent.get('parent_sha256') is None,
+                before_checks=a['deficits'],after_checks=b['deficits'],
                 signature=list(signature(a)),action=trial['action'],measurement=result,
                 gain_by_check={k:1-ratio(b['deficits'].get(k),d) for k,d in a['deficits'].items()},
                 demand={k:d[0]/a['period_ps'] if len(d)==3 else d[0] for k,d in a['deficits'].items()},
@@ -149,7 +152,9 @@ def witnesses(pool, group, scope):
             old=seen[key]
             check(old['measurement']==r['measurement'] and old['signature']==r['signature']
                   and old['gain_by_check']==r['gain_by_check'] and old['demand']==r['demand']
-                  and old['area_growth']==r['area_growth'],'conflicting evidence')
+                  and old['area_growth']==r['area_growth']
+                  and all(old.get(k)==r.get(k) for k in ('initial','before_checks','after_checks'))
+                  and old.get('branch_only',False)==r.get('branch_only',False),'conflicting evidence')
             if old['wall_s']<r['wall_s']:
                 seen[key]=r
             continue
@@ -158,7 +163,7 @@ def witnesses(pool, group, scope):
 
 
 def proposals(state, actions, facts, past, *, headroom, compensation=()):
-    """Estimate one-step gain plus observed marginal benefit of a linked next action.
+    """Price one measured step and show linked successors for inspection.
 
     All scores are advisory. Exact action support, current eligibility and authority
     are checked independently. No historic failure can ban a model choice.
@@ -167,8 +172,7 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
     active=state['deficits']
     if not active:
         return []
-    exact=[x for x in facts if tuple(x['signature'])==signature(state)]
-    relevant=[x for x in facts if active.keys() & set(x['signature'])]
+    relevant=[x for x in facts if not x.get('branch_only') and active.keys() & set(x['signature'])]
     prices=[x['wall_s'] for x in relevant]
     common_price=median(prices) if prices else 1.
     # Only observed successors from the same group and measured parent.
@@ -177,18 +181,10 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
         links[item['group'],item['parent']].append(item)
     prev=next((e for e in reversed(past) if e['measurement']['keep']
                and e['output']==state['state']),None)
-    successful_parents={(e['group'],e['output']) for e in facts
-                        if e['measurement']['keep'] and prev and e['action']==prev['action']}
-    incoming={(x['group'],x['output']) for x in facts}
+    applicable=list(sequences.matches(state,facts,past))
     ranking=[]
     for action in actions:
-        hit=[r for r in exact if r['action']==action]
-        if prev:
-            # A successful first move is not evidence for its use as a
-            # follow-up. Keep unlinked experience available for advice.
-            hit=[r for r in hit if (r['group'],r['parent']) in successful_parents]
-        else:
-            hit=[r for r in hit if (r['group'],r['parent']) not in incoming]
+        hit=[r for r in applicable if r['action']==action]
         match=hit or [r for r in relevant if r['action']==action]
         groups=defaultdict(list)
         for r in match:
@@ -226,14 +222,16 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
                     future=links.get((group,r['output']),[])
                     steps=[]
                     for q in future:
-                        if q['measurement']['keep'] and q['action']!=action and q['output']!=r['parent']:
+                        if (sequences.linked(r,q) and q['measurement']['keep']
+                                and q['action']!=action and q['output']!=r['parent']):
                             credit=sum(weights[k]*max(0.,1-r['gain_by_check'].get(k,0))
                                        *q['gain_by_check'].get(k,0) for k in active)/sum(weights.values())
                             if credit>0:
                                 steps.append((credit/(1+q['wall_s']/common_price),q))
                     if steps:
-                        credit,q=max(steps,key=lambda v:v[0])
-                        score+=credit
+                        _,q=max(steps,key=lambda v:v[0])
+                        # Historical successor for inspection only. Execution
+                        # value is costed once over the reachable sequence.
                         targets[digest(q['action'])].add(group)
                 prices_in_group.append(score/(1+r['wall_s']/common_price))
             values.append(mean(prices_in_group))
@@ -265,8 +263,49 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
                                         -len(r['support']),digest(r['action'])))
 
 
+def independent(state, pool, past, group, scope):
+    layouts={state['layout']} | {x[k] for x in past for k in ('parent_odb','output_odb')}
+    return [r for r in witnesses(pool,group,scope)
+            if not layouts.intersection((r['parent_odb'],r['output_odb']))]
+
+
+def recovery_menu(state, isolated, actions, pool, past, *, group, scope, headroom, authorize):
+    """Only previously evidenced follow-ups, never relabel a rejected trial as kept."""
+    mid=read_state(isolated)
+    if not mid['area_ok'] or not mid['deficits'] or not past:
+        return []
+    last=past[-1]
+    if (last.get('branch_only') or last['group']!=group or last['scope']!=scope
+            or isolated.get('parent_sha256')!=state['layout']
+            or last['parent_odb']!=state['layout'] or last['output_odb']!=mid['layout']
+            or digest([isolated['binding'],state['layout']])!=state['state']
+            or last['parent']!=state['state'] or last['output']!=mid['state']
+            or last['action']!=isolated['action'] or last['measurement']['keep']):
+        return []
+    facts=independent(state,pool,past,group,scope)
+    compatible=[r for r in sequences.matches(state,facts,past[:-1])
+                if r['action']==last['action'] and r['measurement']['keep']]
+    by_source=defaultdict(list)
+    for q in facts:
+        if tuple(q['signature'])==signature(mid) and any(sequences.linked(r,q) for r in compatible):
+            by_source[q['group']].append(q)
+    permitted=[]
+    for a in actions:
+        if any(x['parent']==mid['state'] and x['action']==a for x in past):
+            continue
+        positives=[]
+        for group_id, rows in by_source.items():
+            examples=[q for q in rows if q['action']==a]
+            if examples and all(q['measurement']['keep'] and q['area_growth']<=headroom
+                                and q['gain_by_check'].get('SS.setup',0)>0 for q in examples):
+                positives.append(group_id)
+        if len(positives)>=2 and authorize(a,mid) is True:
+            permitted.append(a)
+    return permitted
+
+
 def decide(state, actions, pool, past, *, group, scope, headroom, arm,
-           authorize, online_left, local_left, compensation=(), targets=None):
+           authorize, online_left, local_left, compensation=(), targets=None, observation=None):
     """Choose on every new physical state. Never auto-execute a forecast."""
     check(arm in ('TEHM','RECIPE','R2G') and group and scope, 'missing binding')
     check(state['area_ok'] is True, 'invalid initial state')
@@ -274,10 +313,11 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
           and 0<=online_left<=3,'invalid allowance')
     if not state['deficits']:
         return dict(route='stop',reason='stage_clear')
-    candidates=[] if arm=='R2G' else witnesses(pool,group,scope)
-    layouts={state['layout']} | {x[k] for x in past for k in ('parent_odb','output_odb')}
-    candidates=[r for r in candidates if not layouts.intersection((r['parent_odb'],r['output_odb']))]
+    candidates=[] if arm=='R2G' else independent(state,pool,past,group,scope)
     ranked=proposals(state,actions,candidates,past,headroom=headroom,compensation=compensation)
+    if arm=='TEHM' and observation is not None:
+        sequences.rerank(state,actions,candidates,past,ranked,observation=observation,
+                         remaining=local_left,headroom=headroom)
     if arm=='RECIPE':
         # Matched DEV ablation: exact lookup, a fixed ordering by independent
         # positive support, ties by the common menu. No forecast or risk ranking.

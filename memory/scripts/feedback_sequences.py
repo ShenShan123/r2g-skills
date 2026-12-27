@@ -1,0 +1,179 @@
+"""DEV estimates for complete, physically linked repair sequences.
+
+Never issue an execution grant. A hypothesis about shared wiring can only
+reorder trials that passed the original admission check. Prices are historical
+tool wall seconds, not a prediction of total tokens or signoff success.
+"""
+from collections import defaultdict
+from statistics import mean, median
+
+
+def edge(row, side):
+    return row['scope'], row['group'], row[side], row[side+'_odb']
+
+
+def linked(a,b):
+    """A rejected layout is not a retained predecessor."""
+    return (not a.get('branch_only') and not b.get('branch_only')
+            and b.get('initial') is False and a.get('after_checks')==b.get('before_checks')
+            and edge(a,'output')==edge(b,'parent') and a['measurement']['keep']
+            and not a['measurement']['new'] and a['measurement']['outcome']!='clear'
+            and set(b['signature'])==set(a['signature'])-set(a['measurement']['cleared']))
+
+
+def matches(state, facts, past):
+    """Require the same incoming operation, physical source and open checks."""
+    signature=sorted(state['deficits'])
+    prev=next((e for e in reversed(past) if e['output']==state['state']
+               and e['measurement']['keep']),None)
+    incoming=defaultdict(list)
+    for row in facts:
+        incoming[edge(row,'output')].append(row)
+    for row in facts:
+        if sorted(row['signature'])!=signature or row.get('branch_only'):
+            continue
+        parents=incoming[edge(row,'parent')]
+        if prev is None:
+            if row.get('initial') is True and not parents:
+                yield row
+        elif not prev.get('branch_only') and any(linked(p,row)
+                and p['action']==prev['action'] and p['signature']==prev['signature']
+                for p in parents):
+            yield row
+
+
+def sequences(first, by_parent, allowed, remaining, seen=()):
+    trace=seen+(first,)
+    if remaining>1 and first['measurement']['keep'] and first['measurement']['outcome']!='clear':
+        visited={r['parent_odb'] for r in trace}|{first['output_odb']}
+        following=[q for q in by_parent[edge(first,'output')] if q['action'] in allowed
+                   and q['output_odb'] not in visited and linked(first,q)]
+        if following:
+            for q in following:
+                yield from sequences(q,by_parent,allowed,remaining-1,trace)
+            return
+    yield trace
+
+
+def estimate(seq, unit_price, headroom):
+    # Failed edits cost real seconds. Do not turn an incomplete prefix
+    # into cheap completion: reserve one typical edit per unresolved check.
+    from feedback_planner import ratio
+    baseline=seq[0]['before_checks']
+    retained=baseline
+    size=peak=1.
+    for r in seq:
+        size*=1+r['area_growth']
+        peak=max(peak,size)
+        if r['measurement']['keep']:
+            retained=r['after_checks']
+    left={k:ratio(retained.get(k),v) for k,v in baseline.items()}
+    spent=sum(r['wall_s'] for r in seq)
+    clear=seq[-1]['measurement']['outcome']=='clear' and seq[-1]['measurement']['keep']
+    reserve=0 if clear else max(1,sum(v>0 for v in left.values()))*unit_price
+    return dict(spent=spent,tail=reserve,price=spent+reserve,
+                gain=max(0.,1-mean(left.values())),clear=int(clear),
+                over=int(peak-1>headroom+1e-9))
+
+
+def overlap(state, obs, kind):
+    """Score only measured violations on the path. Keep shared nets/drivers as diagnostics."""
+    if not isinstance(obs,dict) or obs.get('status')!='MEASURED' or 'SS.setup' not in state['deficits']:
+        return None
+    from feedback_planner import digest
+    try:
+        n=state['deficits']['SS.setup'][2]
+        if (not n or type(obs['endpoints']) is not int or obs['endpoints']!=n or obs['layout']!=state['layout']
+                or digest([obs['binding'],obs['layout']])!=state['state']):
+            return None
+        counts=obs['checks'][kind]
+        def lower(field):
+            val=counts[field]
+            if val=='UNKNOWN':
+                val=counts.get(field+'_min',0)
+            if type(val) is not int or not 0<=val<=n:
+                raise ValueError('invalid count')
+            return val
+        pins,direct,indirect=map(lower,('pins','edge','indirect'))
+        if direct>pins or pins+indirect>n or (counts.get('edge')=='UNKNOWN' and not direct):
+            return None
+        return direct/n
+    except (ValueError,KeyError,TypeError):
+        return None
+
+
+def _summary(traces, unit, headroom):
+    # Each source contributes one vote, including negative and incomplete paths.
+    by_group=defaultdict(list)
+    orders={}
+    for seq in traces:
+        group=seq[0]['group']
+        by_group[group].append(estimate(seq,unit,headroom))
+        if all(r['measurement']['keep'] for r in seq):
+            from feedback_planner import digest
+            route=[r['action'] for r in seq]
+            record=orders.setdefault(digest(route),dict(actions=route,groups=set(),complete=set()))
+            record['groups'].add(group)
+            if seq[-1]['measurement']['outcome']=='clear':
+                record['complete'].add(group)
+    def balanced(key):
+        return mean(mean(s[key] for s in rows) for rows in by_group.values())
+    return dict(groups=len(by_group),observed_s=round(balanced('spent'),6),
+                tail_estimate_s=round(balanced('tail'),6),
+                completion_estimate_s=round(balanced('price'),6),
+                clear_share=round(balanced('clear'),6),retained_gain=round(balanced('gain'),6),
+                area_risk=round(balanced('over'),6),
+                orders=[dict(actions=x['actions'],groups=len(x['groups']),
+                             complete_groups=len(x['complete'])) for _,x in sorted(orders.items())])
+
+
+def _joint(state, obs, rows):
+    # Require actual cross-check improvements from two sources, including
+    # complete removal of the electrical fault. A pin alone is not a remedy.
+    best=None
+    for kind in sorted({'SS.slew','SS.cap'} & state['deficits'].keys()):
+        align=overlap(state,obs,kind)
+        if align is None:
+            continue
+        groups=defaultdict(list)
+        for r in rows:
+            m=r['measurement']
+            groups[r['group']].append(m['keep'] and kind in m['cleared']
+                                     and r['gain_by_check'].get('SS.setup',0)>0)
+        support=sum(all(v) for v in groups.values())
+        # Only the additional timing check gets credit; never double-count
+        # two electrical symptoms on the same timing path.
+        extra=(align*support/len(groups)/len(state['deficits']) if support>=2 else 0.)
+        if best is None or extra>best['bonus']:
+            best=dict(checks=[kind,'SS.setup'],overlap=round(align,6),joint_gain_groups=support,
+                      bonus=round(extra,8),status='hypothesis')
+    return best
+
+
+def rerank(state, actions, facts, past, ranked, *, observation, remaining, headroom):
+    from feedback_planner import digest
+    if not remaining or not facts:
+        return
+    by_parent=defaultdict(list)
+    for r in facts:
+        by_parent[edge(r,'parent')].append(r)
+    entry=[r for r in matches(state,facts,past) if r['action'] in actions]
+    if not entry:
+        return
+    unit=median(r['wall_s'] for r in entry)
+    for option in ranked:
+        rows=[r for r in entry if r['action']==option['action']]
+        if not rows or not option['sufficient']:
+            continue
+        traces=[chain for r in rows for chain in sequences(r,by_parent,actions,remaining)]
+        summary=_summary(traces,unit,headroom)
+        joint=_joint(state,observation,rows)
+        option.update(sequence=summary,joint=joint,prior_score=option['score'])
+        # Keep prior risk, include retained gains and expected full cost.
+        # Blend a measured rate with the state-specific diagnostic hypothesis.
+        benefit=option['score']*(1+summary['retained_gain']+summary['clear_share'])/2
+        extra=(joint['bonus'] if joint else 0.)/(1+option['related_failures'])
+        cost=1+summary['completion_estimate_s']/unit
+        option['score']=round((benefit+extra)/(cost*(1+summary['area_risk'])),9)
+    ranked.sort(key=lambda x:(x['same_state_failed'],-x['score'],len(x['failures']),
+                              -len(x['support']),digest(x['action'])))
