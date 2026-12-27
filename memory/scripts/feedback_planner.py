@@ -49,7 +49,7 @@ def read_state(row):
         check(finite(m['rounded_area_um2']) and m['rounded_area_um2']>0,'invalid area')
     area=row['metrics']['SS']['rounded_area_um2']
     check(row['metrics']['FF']['rounded_area_um2']==area,'area differs by view')
-    return dict(state=digest([row['binding'],row['odb_sha256']]), deficits=deficits,
+    return dict(state=digest([row['binding'],row['odb_sha256']]), layout=row['odb_sha256'], deficits=deficits,
                 area=area, area_ok=row['area_ok'],period_ps=row['period_ps'])
 
 
@@ -118,6 +118,7 @@ def make_fact(group,scope,origin,parent,trial,proof):
     cost=trial['cost']['wall_s']
     check(finite(cost) and cost>0,'missing execution cost')
     return dict(group=group,scope=scope,parent=a['state'],output=b['state'],proof=proof,
+                parent_odb=a['layout'],output_odb=b['layout'],
                 signature=list(signature(a)),action=trial['action'],measurement=result,
                 gain_by_check={k:1-ratio(b['deficits'].get(k),d) for k,d in a['deficits'].items()},
                 demand={k:d[0]/a['period_ps'] if len(d)==3 else d[0] for k,d in a['deficits'].items()},
@@ -134,7 +135,11 @@ def witnesses(pool, group, scope):
         if r['scope']!=scope:
             continue
         check(r['group'] and r['proof'] and r['execution_authority'] is False,'bad source')
-        check(owners.setdefault(r['parent'],r['group'])==r['group'],'parent has two sources')
+        # An executor binding includes local paths. Copies may acquire a new
+        # binding, but cannot constitute independent observations.
+        for key in ('parent','output','parent_odb','output_odb'):
+            check(r.get(key) and owners.setdefault(r[key],r['group'])==r['group'],
+                  'layout has two sources')
         check(evidence.setdefault(r['proof'],r)==r,'conflicting proof')
         check(finite(r['wall_s']) and r['wall_s']>0 and finite(r['area_growth']),'invalid cost')
         if r['group']==group:
@@ -174,14 +179,14 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
                and e['output']==state['state']),None)
     successful_parents={(e['group'],e['output']) for e in facts
                         if e['measurement']['keep'] and prev and e['action']==prev['action']}
+    incoming={(x['group'],x['output']) for x in facts}
     ranking=[]
     for action in actions:
         hit=[r for r in exact if r['action']==action]
-        incoming={(x['group'],x['output']) for x in facts}
         if prev:
-            connected=[r for r in hit if (r['group'],r['parent']) in successful_parents]
-            if connected or prev['action']==action:
-                hit=connected
+            # A successful first move is not evidence for its use as a
+            # follow-up. Keep unlinked experience available for advice.
+            hit=[r for r in hit if (r['group'],r['parent']) in successful_parents]
         else:
             hit=[r for r in hit if (r['group'],r['parent']) not in incoming]
         match=hit or [r for r in relevant if r['action']==action]
@@ -246,7 +251,7 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
 
 
 def decide(state, actions, pool, past, *, group, scope, headroom, arm,
-           authorize, online_left, local_left, compensation=()):
+           authorize, online_left, local_left, compensation=(), targets=None):
     """Choose on every new physical state. Never auto-execute a forecast."""
     check(arm in ('TEHM','RECIPE','R2G') and group and scope, 'missing binding')
     check(state['area_ok'] is True, 'invalid initial state')
@@ -255,15 +260,31 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
     if not state['deficits']:
         return dict(route='stop',reason='stage_clear')
     candidates=[] if arm=='R2G' else witnesses(pool,group,scope)
+    layouts={state['layout']} | {x[k] for x in past for k in ('parent_odb','output_odb')}
+    candidates=[r for r in candidates if not layouts.intersection((r['parent_odb'],r['output_odb']))]
     ranked=proposals(state,actions,candidates,past,headroom=headroom,compensation=compensation)
     if arm=='RECIPE':
         # Matched DEV ablation: exact lookup, a fixed ordering by independent
         # positive support, ties by the common menu. No forecast or risk ranking.
         rank={digest(a):i for i,a in enumerate(actions)}
         ranked.sort(key=lambda x:(-len(x['support']),rank[digest(x['action'])]))
-    review=None
+    # Explain omissions without pruning the agent's allowed parameter choices.
+    # Exact, measured cross-effects may qualify even for an indirect target.
     for x in ranked:
         if x['same_state_failed']:
+            x['omit_reason']='already_tried_here'
+        elif x['prior_partial_without_repeat_evidence']:
+            x['omit_reason']='no_repeat_evidence'
+        elif (targets and not x['exact'] and
+              state['deficits'].keys().isdisjoint(targets(x['action']))):
+            x['omit_reason']='incidental_effect_only'
+        elif not x['support']:
+            x['omit_reason']='no_positive_source'
+        elif arm=='TEHM' and x['score']<=0:
+            x['omit_reason']='expected_gain_insufficient'
+    review=None
+    for x in ranked:
+        if 'omit_reason' in x:
             continue
         valid=x['exact'] and len(x['support'])>=2
         if (local_left>0 and valid and (arm=='RECIPE' or x['sufficient'])

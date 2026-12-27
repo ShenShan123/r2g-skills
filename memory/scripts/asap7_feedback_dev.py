@@ -15,6 +15,8 @@ from dataclasses import replace
 
 import asap7_feedback_eda as eda
 import feedback_planner as planner
+from asap7_feedback_stream import Stream
+from asap7_feedback_coverage import verify_coverage
 from asap7_feedback_sources import E, OPS, roster
 from asap7_threeway_dev import validate, digest, gateway, episode_budget
 from asap7_pressure_paths import envelope
@@ -41,6 +43,7 @@ def group_profile():
 
 def acquire():
     definition=read(SOURCE/'registration.json')
+    verify_coverage(SOURCE,definition)
     check(sha(SOURCE/'registration.json')==(SOURCE/'sha256').read_text().strip()
           and definition['tasks']==roster() and definition['actions']==OPS,'changed sources')
     profile=group_profile()
@@ -87,13 +90,14 @@ def inputs():
     identities=read(E.native/'lineage.json')['identities']
     protected={h for r in identities.values() for h in r['core_rtl_sha256'].values()}
     tops={v['top'] for v in identities.values()}
+    layouts={s['odb_hash'] for s in read(SOURCE/'registration.json')['tasks'].values()}
     check(len(targets)>0,'no candidate')
     result={}
     for n,p in sorted(targets.items()):
         check(p['qualified'] is True and p['core_utilization']==80 and
               p['period_ps']==5000 and all(p['pressure'][key]==val for key,val in envelope(5000,p['baseline']).items()),'unqualified')
         group=p['design']
-        check(group and group not in {v['design'] for v in result.values()}
+        check(group and group not in {v['design'] for v in result.values()} and p['odb_sha256'] not in layouts
               and p['top'] not in tops and not protected.intersection(p['source_rtl'].values()),
               'shared HDL or design')
         check(all(sha(Path(k))==h for k,h in p['source_rtl'].items()),'changed source')
@@ -101,6 +105,7 @@ def inputs():
                     ('stress_sdc','stress_sdc_sha256'),('cfg','cfg_sha256')]:
             check(sha(Path(p[k]))==p[a], 'input drift '+k)
         protected.update(p['source_rtl'].values())
+        layouts.add(p['odb_sha256'])
         tops.add(p['top'])
         c=scene(p)
         check(c.top==p['top'] and c.period_ps==p['pressure']['stress_ps'],'wrong task')
@@ -169,8 +174,9 @@ def carry():
     prepare()
 
 
-def prepare():
+def prepare(*,stream=False):
     snap=validate()
+    check(not stream or not carrying(),'a stream must start in a new isolated snapshot')
     tasks=inputs()
     pool=acquire()
     for k in ('initial','episodes','phase'):
@@ -184,6 +190,10 @@ def prepare():
         check(sha(ROOT/'experience.json')==sha(PRIOR/'experience.json'),'experience drift')
         files['carry.json']=None
     plan=dict(tasks=tasks,snapshot=snap,scope=group_profile(),arms=ARMS,
+        source_indices=verify_coverage(SOURCE,read(SOURCE/'registration.json')),
+        stream_order=sorted(tasks) if stream else [],
+        stream_policy=('After all arms finish a design, append every measured TEHM trial to '
+                       'the isolated DEV journal for both memory arms. No promotion.' if stream else None),
         source_snapshot=sha(SOURCE/'registration.json'),inventory=sha(INVENTORY),
         inputs={k:sha(ROOT/k) for k in files},menu=MENU,max_online=LIMIT,max_edits=LIMIT,
         available_online=LIMIT-int(carrying()),carry_prior=carrying(),
@@ -209,7 +219,10 @@ def registration():
     reg=read(REG)
     check(sha(REG)==(ROOT/'protocol.sha256').read_text().strip() and validate()==reg['snapshot']
           and reg['menu']==MENU and reg['tasks']==inputs() and reg['inventory']==sha(INVENTORY)
-          and reg['scope']==group_profile() and all(sha(ROOT/k)==h for k,h in reg['inputs'].items()),
+          and reg['source_indices']==verify_coverage(SOURCE,read(SOURCE/'registration.json'))
+          and reg['stream_order'] in ([],sorted(reg['tasks'])) and reg['write_back'] is False
+          and reg['formal_launch_allowed'] is False and reg['scope']==group_profile()
+          and all(sha(ROOT/k)==h for k,h in reg['inputs'].items()),
           'changed registration')
     return reg
 
@@ -229,6 +242,11 @@ def verify_start(n,ctx):
     check(row['out']==str(d) and row['action'] is None and row['odb_sha256']==sha(ctx.source_odb)
           and eda._parent(ctx,row)==d/'trial.odb','wrong start')
     return row
+
+
+def targets(action):
+    """Primary checks addressed by the SS edit, independent of the design."""
+    return {'setup':{'SS.setup'},'slew':{'SS.slew','SS.cap'}}[action['op']]
 
 
 def messages(row,prior,route,remaining):
@@ -266,11 +284,11 @@ def verify_head(ctx,head):
           all(sha(Path(k))==h for k,h in ctx.pins),'retained state not intact')
 
 
-def evaluate(folder,ctx,group,arm,reg,events):
+def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
     root=verify_start(ctx.name,ctx)
     row=root
     baseline=planner.read_state(root)
-    book=[] if arm=='R2G' else read(ROOT/'experience.json')
+    book=[] if arm=='R2G' else (read(ROOT/'experience.json') if snapshot is None else snapshot)
     g=None
     local=[]
     history=[]
@@ -287,7 +305,7 @@ def evaluate(folder,ctx,group,arm,reg,events):
             return (observed==state and action in MENU and ctx.binding==row['binding']
                     and reg['formal_launch_allowed'] is False and reg['write_back'] is False)
         decision=planner.decide(state,MENU,book,local,group=group,scope=reg['scope'],arm=arm,
-                    headroom=max(0.,(area0-.5)*(1+cap)/(state['area']+.5)-1),authorize=allowed,
+                    headroom=max(0.,(area0-.5)*(1+cap)/(state['area']+.5)-1),authorize=allowed,targets=targets,
                     online_left=reg['available_online']-calls,local_left=LIMIT-len(local),compensation=compensation)
         ev=dict(i=len(events)+1,decision=decision,from_odb=row['odb_sha256'],before=state)
         events.append(ev)
@@ -369,18 +387,21 @@ def evaluate(folder,ctx,group,arm,reg,events):
         rollback=sum(e.get('rolled_back',False) for e in events))
 
 
-def cell(n,arm):
+def cell(n,arm,revision=None):
     reg=registration()
+    check(bool(reg['stream_order'])==bool(revision),'wrong evaluation mode')
+    stream=Stream(sys.modules[__name__],reg) if revision else None
+    snapshot=stream.view(n,revision) if stream else None
     ctx=scene(read(INVENTORY)['projects'][n])
     folder=ROOT/'episodes'/f'{n}-{arm}'
     folder.mkdir()
     (folder/'reports').mkdir()
     events=[]
-    row=dict(task=n,arm=arm,registration=sha(REG),context=ctx.binding,status='TECHNICAL',
+    row=dict(task=n,arm=arm,registration=sha(REG),context=ctx.binding,status='TECHNICAL',prefix=revision,
              strict='UNKNOWN',formal_launch_allowed=False,paper_data=False,write_back=False,events=events)
     t=time.monotonic()
     try:
-        row.update(evaluate(folder,ctx,reg['tasks'][n]['design'],arm,reg,events))
+        row.update(evaluate(folder,ctx,reg['tasks'][n]['design'],arm,reg,events,snapshot=snapshot))
     except Exception as exc:
         row['exception']=type(exc).__name__
         traceback.print_exc()
@@ -405,6 +426,18 @@ def run(mode):
         with (ROOT/(mode+'-'+'-'.join(job)+'.log')).open('x') as stream:
             return subprocess.run([sys.executable,'-B',__file__,'_one',*job],cwd=ROOT,
                                   stdout=stream,stderr=subprocess.STDOUT).returncode
+    if mode=='episodes' and reg['stream_order']:
+        check(not (ROOT/'journal').exists(),'stream already started')
+        stream=Stream(sys.modules[__name__],reg)
+        rev=stream.seed()
+        for n in reg['stream_order']:
+            with ThreadPoolExecutor(max_workers=len(ARMS)) as workers:
+                codes=list(workers.map(work,[[n,a,rev] for a in ARMS]))
+            if any(codes):
+                return 1
+            rev=stream.publish(n,rev)
+        stream.view(None,rev)
+        return 0
     with ThreadPoolExecutor(max_workers=9) as workers:
         codes=list(workers.map(work,jobs))
     print(list(zip(jobs,codes)),flush=True)
@@ -414,18 +447,18 @@ def run(mode):
 if __name__=='__main__':
     os.umask(0o077)
     cmd,*args=sys.argv[1:]
-    if cmd=='prepare' and not args:
-        prepare()
+    if cmd in ('prepare','prepare-stream') and not args:
+        prepare(stream=cmd=='prepare-stream')
         sys.exit(run('initial'))
     if cmd=='carry' and not args:
         carry()
         sys.exit(0)
     if cmd=='compare' and not args:
         sys.exit(run('episodes'))
-    if cmd=='_one' and len(args) in (1,2) and args[0] in registration()['tasks']:
+    if cmd=='_one' and len(args) in (1,2,3) and args[0] in registration()['tasks']:
         if len(args)==1:
             start(*args)
             sys.exit(0)
         if args[1] in ARMS:
             sys.exit(cell(*args))
-    raise SystemExit('prepare | carry | compare')
+    raise SystemExit('prepare | prepare-stream | carry | compare')

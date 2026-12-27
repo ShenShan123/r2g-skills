@@ -14,8 +14,35 @@ def test_tie_eligible_at_entry_not_authority_to_repeat():
     event=p.make_fact('target', SCOPE, parent, parent, current, p.digest(current))
     assert choose(pool)['route']=='local'
     new=choose(pool,state=p.read_state(current),past=[event])
-    assert new['route']=='assisted' and new['ranking'][0]['prior_partial_without_repeat_evidence']
+    assert new['route']=='solve' and new['ranking'][0]['prior_partial_without_repeat_evidence']
     assert not new['ranking'][0]['sufficient']
+
+
+def test_incidental_slew_change_does_not_make_setup_a_slew_suggestion():
+    setup,slew=dev.MENU[1],dev.MENU[0]
+    pool=[fact(g,setup,start=dict(slew=20),setup=0,slew=0) for g in 'ab']
+    live=p.read_state(state('target',setup=0,slew=20))
+    options=dict(state=live,actions=dev.MENU,targets=dev.targets)
+    skipped=choose(pool,**options)
+    assert skipped['route']=='solve' and 'hint' not in skipped
+    assert len(skipped['ranking'])==len(dev.MENU)
+    pool.append(fact('c',slew,start=dict(setup=0,slew=20),setup=0,slew=10))
+    decision=choose(pool,**options)
+    assert decision['route']=='assisted' and decision['hint']['action']==slew
+    # A currently irrelevant reference cannot take an option off the agent's menu.
+    assert json.loads(dev.messages(state('fresh'),[],decision,1)[1]['content'])['actions']==dev.MENU
+
+
+def test_unrelated_start_is_not_a_verified_successor():
+    current=state('target')
+    after=state('child',setup=5,parent=current)
+    kept=p.make_fact('target',SCOPE,current,current,after,p.digest(after))
+    pool=[fact(g,B,setup=0) for g in 'ab']
+    # Same check at entry, never measured after A.
+    for arm in ['TEHM','RECIPE']:
+        r=choose(pool,state=p.read_state(after),past=[kept],arm=arm)
+        assert r['route']!='local' and not any(x['exact'] for x in r['ranking'])
+    assert choose(pool,state=p.read_state(after),past=[kept])['hint']['action']==B
 
 
 def test_allow_actual_supported_repeat_after_revalidation():

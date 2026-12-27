@@ -160,3 +160,14 @@ def test_explicit_authority_required():
         for answer in [False,None,1,'UNKNOWN',{'allowed':False}]:
             result = choose(pool,arm=arm,authorize=lambda a,s:answer)
             assert result['route']!='local'
+
+
+def test_layout_copy_cannot_supply_a_second_source_or_self_evidence():
+    first=fact('other',setup=0)
+    alias=dict(first,group='duplicate',parent='new_binding',output='new_output',proof='new_proof')
+    with pytest.raises(ValueError,match='layout has two sources'):
+        choose([first,alias])
+    target=state('target')
+    copied=dict(first,parent_odb=target['odb_sha256'])
+    assert choose([copied,fact('independent',setup=0)])['route']=='assisted'
+    assert choose([copied])['route']=='solve'
