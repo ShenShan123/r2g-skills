@@ -431,6 +431,12 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
     delegation = getattr(memory,'engineering_delegation',None) if arm=='TM0' else None
     if delegation:
         from engineer_delegation import instruction, unpack
+    portfolio_feedback = (arm == 'TM0' and env.get('R2G_INCREMENTAL_SIGNOFF') == '1'
+                          and bool(getattr(memory, 'portfolio_policy', None)))
+    if portfolio_feedback:
+        from t2_agent_feedback import history_row, summarize
+    else:
+        history_row = F.history_row
     generation_requests = 0
     while not last.get('accepted'):
         recovered=T.recover_execution(H,project,env)
@@ -511,7 +517,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 if audit:audit.end(row)
                 records.append(row);T.event(H,project,'memory_candidate',row)
                 if not result['rolled_back'] and result.get('verdict'):last=result['verdict']
-                transcript.append({'role':'user','content':json.dumps(F.history_row(row),sort_keys=True)})
+                transcript.append({'role':'user','content':json.dumps(history_row(row),sort_keys=True)})
                 continue
         if delegation and delegation.pending:
             local=delegation.trial(execute_candidate,H,project,env,manifest,last,repair_state,len(records)+1,failed)
@@ -522,7 +528,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 x=local['execution']
                 if not x['rolled_back'] and x.get('verdict'):last=x['verdict']
                 # Keep the evidence in the ledger and only compact feedback in conversation.
-                transcript.append({'role':'user','content':json.dumps(F.history_row(local),sort_keys=True)})
+                transcript.append({'role':'user','content':json.dumps(history_row(local),sort_keys=True)})
                 continue
         if gateway.remaining()==0:
             if audit:audit.abort_scan()
@@ -601,10 +607,14 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                         'Do not persist with prior cross-task advice. All common tools remain available.')
         else:
             exposed=False
+        # Summarize only after tool selection and binding, on follow-up requests.
+        if portfolio_feedback and records:
+            observation['repair_progress'] = summarize(observation, records)
         if arm=='TM0' and cold_parity:
             T.event(H,project,'memory_prompt_mode',{
                 'version':LOW_OVERHEAD_VERSION,
-                'mode':'experience_assisted' if exposed else 'withdrawn_after_exposure' if memory_exposed else 'baseline_equivalent',
+                'mode':'experience_assisted' if exposed else 'withdrawn_after_exposure' if memory_exposed else
+                       'task_feedback_only' if portfolio_feedback and records else 'baseline_equivalent',
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
@@ -783,6 +793,6 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
         if audit:audit.end(row)
         records.append(row);T.event(H,project,'agent_decision',row)
         # Preserve task-local feedback; no external-memory writeback occurs here.
-        transcript.append({'role':'user','content':json.dumps(F.history_row(row),sort_keys=True)})
+        transcript.append({'role':'user','content':json.dumps(history_row(row),sort_keys=True)})
     return {'decisions':records,'stop_reason':stop_reason or 'accepted','last':last,
             'scheduler':D.VERSION,'online_request_cap':3}
