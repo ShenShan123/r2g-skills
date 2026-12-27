@@ -171,3 +171,21 @@ def test_layout_copy_cannot_supply_a_second_source_or_self_evidence():
     copied=dict(first,parent_odb=target['odb_sha256'])
     assert choose([copied,fact('independent',setup=0)])['route']=='assisted'
     assert choose([copied])['route']=='solve'
+
+
+def test_no_action_endorsement_on_conflicting_multi_fault_gains():
+    opts=dict(state=p.read_state(state('target',slew=10)),actions=[B])
+    good=fact('first',B,start={'slew':10},setup=0,slew=0)
+    bad=fact('second',B,start={'slew':10},setup=11,slew=0)
+    warn=choose([good,bad],**opts)
+    assert warn['route']=='assisted'
+    assert warn['hint']==dict(protect=['SS.setup'],historical_tradeoff=['SS.slew'])
+    assert 'action' not in warn['hint'] and warn['ranking'][0]['action']==B
+    # If the endangered check has cleared, discard the old warning, not the tool.
+    changed=choose([good,bad],state=p.read_state(state('target',setup=0,slew=10)))
+    assert 'protect' not in changed.get('hint',{})
+    # A second clean independent witness can reverse the decision.
+    better=fact('third',B,start={'slew':10},setup=0,slew=0)
+    assert choose([good,bad,better],**opts)['route']=='local'
+    assert choose([good,bad],arm='RECIPE',**opts)['route']=='solve'
+    assert choose([good,bad],online_left=0,**opts)['route']=='stop'

@@ -194,6 +194,7 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
         for r in match:
             groups[r['group']].append(r)
         successes,negative=[],[]
+        tradeoffs=defaultdict(set)
         targets=defaultdict(set)
         values=[]
         for group,rows in groups.items():
@@ -203,6 +204,13 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
             else:
                 negative.append(group)
             for r in rows:
+                # A lower aggregate residual can hide a violated guard.
+                # Compare independent groups, never the number of copies.
+                m=r['measurement']
+                if m['outcome']=='regression' and tuple(r['signature'])==signature(state):
+                    for worse in active.keys() & set(m['worsened']):
+                        for cleared in active.keys() & set(m['cleared']):
+                            tradeoffs[worse,cleared].add(group)
                 weights={k:1+int(k in compensation) for k in active}
                 def gain(x):
                     return sum(weights[k]*max(-1.,x['gain_by_check'].get(k,0)) for k in active)/sum(weights.values())
@@ -238,12 +246,19 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
         value=median(values) if values else 0.
         repeated_partial=bool(prev and action==prev['action'] and not hit)
         score=value/(1+similar+int(repeated_partial)) if value>0 else value
+        # Attenuate an apparent gain according to the strongest measured
+        # conflict for the current checks. A tie gives a risk-only card.
+        guards=[dict(protect=k,cleared=c,groups=sorted(gs))
+                for (k,c),gs in sorted(tradeoffs.items())]
+        downside=max((len(z['groups']) for z in guards),default=0)
+        if downside and score>0:
+            score*=max(0,len(successes)-downside)/(len(successes)+downside)
         supported=bool(hit) and len(successes)>=2 and not repeated and score>0
         successor=max(targets,key=lambda k:len(targets[k])) if targets else None
         ranking.append(dict(action=action,exact=bool(hit),support=sorted(successes),
                  failures=sorted(negative),same_state_failed=repeated,related_failures=similar,
                  prior_partial_without_repeat_evidence=repeated_partial,
-                 score=round(score,8),sufficient=supported,
+                 score=round(score,8),sufficient=supported,tradeoffs=guards,
                  forecast=(next(x['action'] for x in facts if digest(x['action'])==successor)
                            if successor and len(targets[successor])>=2 else None)))
     return sorted(ranking,key=lambda r:(r['same_state_failed'],-r['score'],len(r['failures']),
@@ -282,8 +297,11 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
             x['omit_reason']='no_positive_source'
         elif arm=='TEHM' and x['score']<=0:
             x['omit_reason']='expected_gain_insufficient'
-    review=None
+    review=warning=None
     for x in ranked:
+        if (arm=='TEHM' and x['tradeoffs'] and warning is None
+                and x.get('omit_reason') in ('no_positive_source','expected_gain_insufficient')):
+            warning=max(x['tradeoffs'],key=lambda z:len(z['groups']))
         if 'omit_reason' in x:
             continue
         valid=x['exact'] and len(x['support'])>=2
@@ -298,4 +316,7 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
         return dict(route='assisted',ranking=ranked,
                     hint=dict(action=review['action'],independent_gains=len(review['support']),
                               negative_groups=len(review['failures']),same_failures=review['exact']))
+    if warning:
+        return dict(route='assisted',ranking=ranked,
+                    hint=dict(protect=[warning['protect']],historical_tradeoff=[warning['cleared']]))
     return dict(route='solve',ranking=ranked)
