@@ -1,0 +1,280 @@
+"""Measured feedback and memory routing for multi-check GRT trials.
+
+The book has no authority. The host binds every observation to physical files,
+provides the allowed menu on each step, and separately authorizes a trial.
+All prices below are dimensionless preferences, not conversion to money.
+"""
+import hashlib
+import json
+import math
+from collections import defaultdict
+from statistics import mean, median
+
+CORNERS = ('SS', 'FF')
+
+
+def digest(x):
+    return hashlib.sha256(json.dumps(x, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
+def check(ok, why):
+    if not ok:
+        raise ValueError(why)
+
+
+def finite(x):
+    return type(x) in (float, int) and math.isfinite(x) and abs(x) < 1e20
+
+
+def read_state(row):
+    """Never allow missing view, unconstrained timing, or stale counters to look clean."""
+    check(row['status']=='MEASURED' and set(row['metrics'])==set(CORNERS), 'unmeasured')
+    check(row['placement_ok'] is True and type(row['area_ok']) is bool, 'unchecked envelope')
+    check(type(row['period_ps']) is int and row['period_ps']>0, 'clock')
+    check(row['binding'] and row['odb_sha256'], 'unbound state')
+    deficits={}
+    for c in CORNERS:
+        m=row['metrics'][c]
+        for family in ('slew','cap'):
+            count=m[family]
+            check(type(count) is int and count>=0,'invalid count')
+            if count:
+                deficits[c+'.'+family]=[count]
+        for family in ('setup','hold'):
+            w,t,n=[m[family+s] for s in ('_ps','_tns_ps','_count')]
+            check(finite(w) and finite(t) and type(n) is int and n>=0 and t<=0
+                  and (n>0)==(w<0)==(t<0),'inconsistent slack')
+            if n:
+                deficits[c+'.'+family]=[-w,-t,n]
+        check(finite(m['rounded_area_um2']) and m['rounded_area_um2']>0,'invalid area')
+    area=row['metrics']['SS']['rounded_area_um2']
+    check(row['metrics']['FF']['rounded_area_um2']==area,'area differs by view')
+    return dict(state=digest([row['binding'],row['odb_sha256']]), deficits=deficits,
+                area=area, area_ok=row['area_ok'],period_ps=row['period_ps'])
+
+
+def ratio(current, base):
+    if not current:
+        return 0.
+    check(len(current)==len(base),'different check')
+    return mean(a/b for a,b in zip(current,base))
+
+
+def residual(initial, state):
+    """Report remaining *initial* failures separately from magnitude or new violations."""
+    b=initial['deficits']
+    a=state['deficits']
+    return dict(remaining=sorted(a.keys() & b.keys()),new=sorted(a.keys()-b.keys()),
+                fraction=len(a.keys() & b.keys())/len(b) if b else None,
+                severity=mean(ratio(a.get(k),b[k]) for k in b) if b else None)
+
+
+def transition(initial, current, trial):
+    """Compare to the retained state, using a fixed original denominator throughout."""
+    start,pre,post=map(read_state,(initial,current,trial))
+    check(initial['binding']==current['binding']==trial['binding']
+          and start['period_ps']==pre['period_ps']==post['period_ps'] and pre['area_ok']
+          and trial['parent_sha256']==current['odb_sha256'], 'wrong parent or constraints')
+    check(pre['deficits'] and pre['deficits'].keys()<=start['deficits'].keys(),'invalid parent')
+    a,b=pre['deficits'],post['deficits']
+    new=sorted(b.keys()-a.keys())
+    cleared=sorted(a.keys()-b.keys())
+    losses=[k for k in sorted(a.keys() & b.keys()) if any(y>x for x,y in zip(a[k],b[k]))]
+    before,after=residual(start,pre),residual(start,post)
+    gain=before['severity']-after['severity']
+    if new or not post['area_ok']:
+        code='regression'
+    elif not b:
+        code='clear'
+    elif gain< -1e-9:
+        code='regression'
+    elif gain<=1e-9:
+        code='no_progress'
+    elif losses:
+        # Never let count reductions hide a deeper worst timing deficit.
+        # Mixed progress may be retained only within the original failure
+        # envelope and with an explicit target for the following step.
+        safe=all(len(b[k])==3 and b[k][0]<=a[k][0]
+                 and all(x<=baseline for x,baseline in zip(b[k],start['deficits'][k]))
+                 for k in losses)
+        code='partial_tradeoff' if safe else 'regression'
+    else:
+        code='partial'
+    keep=code in ('clear','partial','partial_tradeoff')
+    return dict(outcome=code,keep=keep,cleared=cleared,new=new,worsened=losses,
+                benefit=round(gain,9),attempted=after,current=after if keep else before,
+                compensation=losses if keep else [],area_delta=post['area']-pre['area'])
+
+
+def signature(state):
+    return tuple(sorted(state['deficits']))
+
+
+def make_fact(group,scope,origin,parent,trial,proof):
+    """Record measured executions including rejected ones. No unknown as zero."""
+    check(group and scope and proof and trial.get('action'), 'unbound evidence')
+    result=transition(origin,parent,trial)
+    a,b=read_state(parent),read_state(trial)
+    cost=trial['cost']['wall_s']
+    check(finite(cost) and cost>0,'missing execution cost')
+    return dict(group=group,scope=scope,parent=a['state'],output=b['state'],proof=proof,
+                signature=list(signature(a)),action=trial['action'],measurement=result,
+                gain_by_check={k:1-ratio(b['deficits'].get(k),d) for k,d in a['deficits'].items()},
+                demand={k:d[0]/a['period_ps'] if len(d)==3 else d[0] for k,d in a['deficits'].items()},
+                area_growth=(b['area']-a['area'])/a['area'],wall_s=cost,
+                strict='UNKNOWN',execution_authority=False)
+
+
+def witnesses(pool, group, scope):
+    """Split before ranking. Deduplicate physical copies without hiding distinct edits."""
+    seen={}
+    evidence={}
+    owners={}
+    for r in pool:
+        if r['scope']!=scope:
+            continue
+        check(r['group'] and r['proof'] and r['execution_authority'] is False,'bad source')
+        check(owners.setdefault(r['parent'],r['group'])==r['group'],'parent has two sources')
+        check(evidence.setdefault(r['proof'],r)==r,'conflicting proof')
+        check(finite(r['wall_s']) and r['wall_s']>0 and finite(r['area_growth']),'invalid cost')
+        if r['group']==group:
+            continue
+        key=(r['group'],r['parent'],digest(r['action']),r['output'])
+        if key in seen:
+            old=seen[key]
+            check(old['measurement']==r['measurement'] and old['signature']==r['signature']
+                  and old['gain_by_check']==r['gain_by_check'] and old['demand']==r['demand']
+                  and old['area_growth']==r['area_growth'],'conflicting evidence')
+            if old['wall_s']<r['wall_s']:
+                seen[key]=r
+            continue
+        seen[key]=r
+    return list(seen.values())
+
+
+def proposals(state, actions, facts, past, *, headroom, compensation=()):
+    """Estimate one-step gain plus observed marginal benefit of a linked next action.
+
+    All scores are advisory. Exact action support, current eligibility and authority
+    are checked independently. No historic failure can ban a model choice.
+    """
+    check(finite(headroom) and headroom>=0,'unmeasured headroom')
+    active=state['deficits']
+    if not active:
+        return []
+    exact=[x for x in facts if tuple(x['signature'])==signature(state)]
+    relevant=[x for x in facts if active.keys() & set(x['signature'])]
+    prices=[x['wall_s'] for x in relevant]
+    common_price=median(prices) if prices else 1.
+    # Only observed successors from the same group and measured parent.
+    links=defaultdict(list)
+    for item in facts:
+        links[item['group'],item['parent']].append(item)
+    prev=next((e for e in reversed(past) if e['measurement']['keep']
+               and e['output']==state['state']),None)
+    successful_parents={(e['group'],e['output']) for e in facts
+                        if e['measurement']['keep'] and prev and e['action']==prev['action']}
+    ranking=[]
+    for action in actions:
+        hit=[r for r in exact if r['action']==action]
+        incoming={(x['group'],x['output']) for x in facts}
+        if prev:
+            connected=[r for r in hit if (r['group'],r['parent']) in successful_parents]
+            if connected or prev['action']==action:
+                hit=connected
+        else:
+            hit=[r for r in hit if (r['group'],r['parent']) not in incoming]
+        match=hit or [r for r in relevant if r['action']==action]
+        groups=defaultdict(list)
+        for r in match:
+            groups[r['group']].append(r)
+        successes,negative=[],[]
+        targets=defaultdict(set)
+        values=[]
+        for group,rows in groups.items():
+            prices_in_group=[]
+            if all(r['measurement']['keep'] for r in rows):
+                successes.append(group)
+            else:
+                negative.append(group)
+            for r in rows:
+                weights={k:1+int(k in compensation) for k in active}
+                def gain(x):
+                    return sum(weights[k]*max(-1.,x['gain_by_check'].get(k,0)) for k in active)/sum(weights.values())
+                risk=(int(not r['measurement']['keep'])+
+                      max(0.,r['area_growth']-headroom)/max(.000001,r['area_growth']))
+                drift=[]
+                for k,d in active.items():
+                    need=d[0]/state['period_ps'] if len(d)==3 else d[0]
+                    observed=r['demand'].get(k)
+                    drift.append(min(observed,need)/max(observed,need) if observed else 0)
+                score=(gain(r)-risk)*mean(drift)
+                if score>0 and r['measurement']['keep']:
+                    future=links.get((group,r['output']),[])
+                    steps=[]
+                    for q in future:
+                        if q['measurement']['keep'] and q['action']!=action and q['output']!=r['parent']:
+                            credit=sum(weights[k]*max(0.,1-r['gain_by_check'].get(k,0))
+                                       *q['gain_by_check'].get(k,0) for k in active)/sum(weights.values())
+                            if credit>0:
+                                steps.append((credit/(1+q['wall_s']/common_price),q))
+                    if steps:
+                        credit,q=max(steps,key=lambda v:v[0])
+                        score+=credit
+                        targets[digest(q['action'])].add(group)
+                prices_in_group.append(score/(1+r['wall_s']/common_price))
+            values.append(mean(prices_in_group))
+        failed=[e for e in past if not e['measurement']['keep']]
+        here=[e for e in failed if e['parent']==state['state']]
+        repeated=any(e['action']==action for e in here)
+        similar=sum(e['action']['op']==action['op'] and set(e['signature'])&active.keys()!=set()
+                    for e in failed)
+        # Downweight related failures. Keep all options available to the agent.
+        value=median(values) if values else 0.
+        repeated_partial=bool(prev and action==prev['action'] and not hit)
+        score=value/(1+similar+int(repeated_partial)) if value>0 else value
+        supported=bool(hit) and len(successes)>=2 and not repeated and score>0
+        successor=max(targets,key=lambda k:len(targets[k])) if targets else None
+        ranking.append(dict(action=action,exact=bool(hit),support=sorted(successes),
+                 failures=sorted(negative),same_state_failed=repeated,related_failures=similar,
+                 prior_partial_without_repeat_evidence=repeated_partial,
+                 score=round(score,8),sufficient=supported,
+                 forecast=(next(x['action'] for x in facts if digest(x['action'])==successor)
+                           if successor and len(targets[successor])>=2 else None)))
+    return sorted(ranking,key=lambda r:(r['same_state_failed'],-r['score'],len(r['failures']),
+                                        -len(r['support']),digest(r['action'])))
+
+
+def decide(state, actions, pool, past, *, group, scope, headroom, arm,
+           authorize, online_left, local_left, compensation=()):
+    """Choose on every new physical state. Never auto-execute a forecast."""
+    check(arm in ('TEHM','RECIPE','R2G') and group and scope, 'missing binding')
+    check(state['area_ok'] is True, 'invalid initial state')
+    check(type(local_left) is int and local_left>=0 and type(online_left) is int
+          and 0<=online_left<=3,'invalid allowance')
+    if not state['deficits']:
+        return dict(route='stop',reason='stage_clear')
+    candidates=[] if arm=='R2G' else witnesses(pool,group,scope)
+    ranked=proposals(state,actions,candidates,past,headroom=headroom,compensation=compensation)
+    if arm=='RECIPE':
+        # Matched DEV ablation: exact lookup, a fixed ordering by independent
+        # positive support, ties by the common menu. No forecast or risk ranking.
+        rank={digest(a):i for i,a in enumerate(actions)}
+        ranked.sort(key=lambda x:(-len(x['support']),rank[digest(x['action'])]))
+    review=None
+    for x in ranked:
+        if x['same_state_failed']:
+            continue
+        valid=x['exact'] and len(x['support'])>=2
+        if (local_left>0 and valid and (arm=='RECIPE' or x['sufficient'])
+                and authorize(x['action'],state) is True):
+            return dict(route='local',action=x['action'],state=state['state'],ranking=ranked)
+        if arm=='TEHM' and review is None and x['support'] and x['score']>0:
+            review=x
+    if not online_left:
+        return dict(route='stop',reason='online_limit',ranking=ranked)
+    if review:
+        return dict(route='assisted',ranking=ranked,
+                    hint=dict(action=review['action'],independent_gains=len(review['support']),
+                              negative_groups=len(review['failures']),same_failures=review['exact']))
+    return dict(route='solve',ranking=ranked)

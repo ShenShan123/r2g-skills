@@ -1,0 +1,355 @@
+"""Compare adaptive planning, exact reuse, and the R2G agent in isolated ASAP7 GRT scenes.
+
+Development diagnostic only. All methods see the same bounded tool operations and
+verified current observations. A logged GRT improvement grants no field authority.
+"""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import json
+import os
+import subprocess
+import sys
+import time
+import traceback
+
+import asap7_feedback_eda as eda
+import feedback_planner as planner
+from asap7_feedback_sources import E, OPS, roster
+from asap7_threeway_dev import validate, digest, gateway, episode_budget
+from asap7_pressure_paths import envelope
+from asap7_sta_audit import read, save, check, sha, scalar
+
+ROOT=E.root
+DEV=E.base/'checks/asap7-feedback-20261227'
+INVENTORY=DEV/'inventory/index.json'
+SOURCE=E.base/'runs/asap7-feedback-sources-20261227-r1/donors'
+REG=ROOT/'protocol.json'
+ARMS=['R2G','RECIPE','TEHM']
+# Exact lookup tie order is the order of the existing public operations.
+MENU=[OPS['slew'],OPS['setup'],dict(op='slew',slew=10,cap=10),
+      dict(op='slew',slew=20,cap=0),dict(op='slew',slew=40,cap=0),dict(op='setup',margin=200)]
+LIMIT=3
+
+
+def group_profile():
+    common={k:sha(v) for k,v in E.inputs(E.designs[0]).items() if
+            k in ('binary','platform','setrc','suppressions') or k.startswith('lib_')}
+    return digest([common,'RVT_NLDM_SS_FF_GRT','orfs20','u80','stress_95pct',sha(Path(eda.__file__))])
+
+
+def acquire():
+    definition=read(SOURCE/'registration.json')
+    check(sha(SOURCE/'registration.json')==(SOURCE/'sha256').read_text().strip()
+          and definition['tasks']==roster() and definition['actions']==OPS,'changed sources')
+    profile=group_profile()
+    archive=read(SOURCE.parent/'snapshot.json')
+    check(sha(SOURCE.parent/'snapshot.json')==definition['snapshot'] and
+          all(archive['files']['memory/scripts/'+f+'.py']==sha(Path(__file__).with_name(f+'.py'))
+              for f in ('asap7_feedback_eda','asap7_feedback_sources','asap7_threeway_backend',
+                        'asap7_slew_render','asap7_threeway','asap7_sta_audit')), 'incompatible executor')
+    pool=[]
+    for n,s in definition['tasks'].items():
+        d=SOURCE/n
+        index=read(d/'index.json')
+        check(index['name']==n and index['group']==s['group'] and
+              index['base']==sha(d/'start/result.json'),'wrong history')
+        origin=read(d/'start/result.json')
+        check(origin['odb_sha256']==s['odb_hash'] and origin['action'] is None,'changed origin')
+        for row in index['transitions']:
+            directory=d/row['trial']
+            check(sha(directory/'result.json')==row['receipt'],'history changed')
+            parent=read(d/row['parent']/'result.json')
+            trial=read(directory/'result.json')
+            check(trial['action']==row['action']==OPS[row['trial'].split('-')[-1]]
+                  and trial['status']==row['status'],'changed action')
+            if row['status']!='MEASURED':
+                continue
+            for rec in (parent,trial):
+                folder=Path(rec['out'])
+                check(folder.parent==d and rec['name']==n and rec['binding']==origin['binding'] and
+                      rec['odb_sha256']==sha(folder/'trial.odb') and sha(folder/'constraint.sdc')==s['sdc_hash']
+                      and all(sha(folder/k)==v for k,v in rec['artifacts'].items()),'stale transition')
+            # A crossed experiment is measured relative to its own physical parent.
+            # It does not assert that the earlier branch should have been retained.
+            # Preserve the common denominator while the original fault set
+            # still covers the current parent. Never count a new fault as a gain.
+            base=origin if (planner.read_state(parent)['deficits'].keys()
+                            <= planner.read_state(origin)['deficits'].keys()) else parent
+            pool.append(planner.make_fact(s['group'],profile,base,parent,trial,row['receipt']))
+    check(len({x['group'] for x in pool})>=2,'insufficient source diversity')
+    return pool
+
+
+def inputs():
+    targets=read(INVENTORY)['projects']
+    identities=read(E.native/'lineage.json')['identities']
+    protected={h for r in identities.values() for h in r['core_rtl_sha256'].values()}
+    tops={v['top'] for v in identities.values()}
+    check(len(targets)>0,'no candidate')
+    result={}
+    for n,p in sorted(targets.items()):
+        check(p['qualified'] is True and p['core_utilization']==80 and
+              p['period_ps']==5000 and all(p['pressure'][key]==val for key,val in envelope(5000,p['baseline']).items()),'unqualified')
+        group=p['design']
+        check(group and group not in {v['design'] for v in result.values()}
+              and p['top'] not in tops and not protected.intersection(p['source_rtl'].values()),
+              'shared HDL or design')
+        check(all(sha(Path(k))==h for k,h in p['source_rtl'].items()),'changed source')
+        for k,a in [('source_odb','odb_sha256'),('floorplan_log','floorplan_sha256'),
+                    ('stress_sdc','stress_sdc_sha256'),('cfg','cfg_sha256')]:
+            check(sha(Path(p[k]))==p[a], 'input drift '+k)
+        protected.update(p['source_rtl'].values())
+        tops.add(p['top'])
+        c=scene(p)
+        check(c.top==p['top'] and c.period_ps==p['pressure']['stress_ps'],'wrong task')
+        result[n]=dict(design=group,top=c.top,period=c.period_ps,context=c.binding,odb=p['odb_sha256'],
+                       sdc=p['stress_sdc_sha256'],identity=digest(p))
+    return result
+
+
+def scene(p):
+    return eda.prepare(p['id'],p['stress_sdc'],source_odb=p['source_odb'],floorplan_log=p['floorplan_log'])
+
+
+def prepare():
+    snap=validate()
+    tasks=inputs()
+    pool=acquire()
+    for k in ('initial','episodes','phase'):
+        (ROOT/k).mkdir()
+    files={'experience.json':pool,'phase/budget.json':dict(caps={},reserve={},halt_on_unknown_usage=True),
+           'agent-budget.json':episode_budget()}
+    for key,obj in files.items():
+        save(ROOT/key,obj)
+        (ROOT/key).chmod(0o400)
+    plan=dict(tasks=tasks,snapshot=snap,scope=group_profile(),arms=ARMS,
+        source_snapshot=sha(SOURCE/'registration.json'),inventory=sha(INVENTORY),
+        inputs={k:sha(ROOT/k) for k in files},menu=MENU,max_online=LIMIT,max_edits=LIMIT,
+        model='deepseek-flash',implicit_retries=0,
+        permits='Only stage-local reversible experiments. No promotion and no signoff edits.',
+        conditions='Use a shared measured GRT start per design. Re-measure both views per action. '
+                   'Local selection requires matching active failures and at least two distinct positive source IPs. '
+                   'R2G solves through the common agent. RECIPE uses exact stage matches by count, then menu order. '
+                   'TEHM ranks linked changes. With no qualified local move, ask the same agent. '
+                   'Stop if clear, on an explicit stop, or at the same edit or online limit. No retries.',
+        measurements='Remaining initial corner-check pairs and mean normalized severity, WNS/TNS, area, new faults, '
+                   'tokens per actual request, tool seconds. Global-route estimates only. Keep interrupted cases.',
+        history='Isolated recorded stage evidence, common history. No task serves its own outcomes. '
+                'New feedback is private to a task until later independent review.',
+        formal_launch_allowed=False,strict='UNKNOWN',write_back=False,paper_data=False)
+    save(REG,plan)
+    (ROOT/'protocol.sha256').write_text(sha(REG)+'\n')
+    REG.chmod(0o400)
+    (ROOT/'protocol.sha256').chmod(0o400)
+
+
+def registration():
+    reg=read(REG)
+    check(sha(REG)==(ROOT/'protocol.sha256').read_text().strip() and validate()==reg['snapshot']
+          and reg['menu']==MENU and reg['tasks']==inputs() and reg['inventory']==sha(INVENTORY)
+          and reg['scope']==group_profile() and all(sha(ROOT/k)==h for k,h in reg['inputs'].items()),
+          'changed registration')
+    return reg
+
+
+def start(n):
+    reg=registration()
+    ctx=scene(read(INVENTORY)['projects'][n])
+    r=eda.step(ctx,ROOT/'initial'/n)
+    state=planner.read_state(r)
+    check(r['odb_sha256']==reg['tasks'][n]['odb'] and state['area_ok'],'different base')
+    print(n,state,flush=True)
+
+
+def verify_start(n,ctx):
+    d=ROOT/'initial'/n
+    row=read(d/'result.json')
+    check(row['out']==str(d) and row['action'] is None and row['odb_sha256']==sha(ctx.source_odb)
+          and eda._parent(ctx,row)==d/'trial.odb','wrong start')
+    return row
+
+
+def messages(row,prior,route,remaining):
+    """Numeric-only payload, no paths, repository names, approval records, RTL or design IDs."""
+    keyset=('setup_ps','setup_count','setup_tns_ps','hold_ps','hold_count','hold_tns_ps','slew','cap')
+    state={k:{a:m[a] for a in keyset} for k,m in row['metrics'].items()}
+    obj=dict(period_ps=row['period_ps'],retained=state,edits_left=remaining,
+             actions=MENU,history=prior)
+    if 'hint' in route:
+        obj['optional_reference']=route['hint']
+    return [dict(role='system',content=(
+        'You are the R2G repair agent. Choose one indexed ASAP7 global-route action for the current retained state. '
+        'Minimize the remaining violation families, then setup deficit, TNS, endpoint count and area. '
+        'All actions use the slow corner SS and recheck SS, FF. slew=repair_design percentages, '
+        'cap=0 omits override. setup=repair_timing, margin in ps. Do not repeat a no-op or regressed '
+        'action at an unchanged state. Return only {"index":0} using a zero-based menu index, or '
+        '{"stop":true} if further work is unlikely to help.')),
+        dict(role='user',content=json.dumps(obj,separators=(',',':'),allow_nan=False))]
+
+
+def decode(reply):
+    def unique(pairs):
+        check(len(pairs)==len(dict(pairs)), 'duplicate arguments')
+        return dict(pairs)
+    data=json.loads(reply,object_pairs_hook=unique)
+    if type(data) is dict and set(data)=={'stop'} and data['stop'] is True:
+        return None
+    check(type(data) is dict and set(data)=={'index'} and type(data['index']) is int
+          and 0<=data['index']<len(MENU), 'invalid decision')
+    return MENU[data['index']]
+
+
+def verify_head(ctx,head):
+    check(eda._parent(ctx,head)==Path(head['odb']) and
+          all(sha(Path(k))==h for k,h in ctx.pins),'retained state not intact')
+
+
+def evaluate(folder,ctx,group,arm,reg,events):
+    root=verify_start(ctx.name,ctx)
+    row=root
+    baseline=planner.read_state(root)
+    book=[] if arm=='R2G' else read(ROOT/'experience.json')
+    g=None
+    local=[]
+    history=[]
+    compensation=[]
+    calls=0
+    area0=scalar(ctx.floorplan_log.read_text(), r'^Design area (\d+) um\^2')
+    cap=read(E.inputs(ctx.profile)['manifest'])['area']['stdcell']['soft_rel_increase']
+    stop='edit_limit'
+    while len(local)<LIMIT:
+        verify_head(ctx,row)
+        state=planner.read_state(row)
+        check(sha(ROOT/'experience.json')==reg['inputs']['experience.json'],'book drift')
+        def allowed(action,observed):
+            return (observed==state and action in MENU and ctx.binding==row['binding']
+                    and reg['formal_launch_allowed'] is False and reg['write_back'] is False)
+        decision=planner.decide(state,MENU,book,local,group=group,scope=reg['scope'],arm=arm,
+                    headroom=max(0.,(area0-.5)*(1+cap)/(state['area']+.5)-1),authorize=allowed,
+                    online_left=LIMIT-calls,local_left=LIMIT-len(local),compensation=compensation)
+        ev=dict(i=len(events)+1,decision=decision,from_odb=row['odb_sha256'],before=state)
+        events.append(ev)
+        if decision['route']=='stop':
+            stop=decision['reason']
+            break
+        if decision['route']=='local':
+            action=decision['action']
+        else:
+            if g is None:
+                g=gateway(folder)
+            check(g.remaining()==LIMIT-calls and calls<LIMIT,'bad grant')
+            prompt=messages(row,history,decision,LIMIT-len(local))
+            calls+=1
+            ev['request']=calls
+            reply,usage=g.call(prompt,folder/'reports'/f'turn-{calls}',purpose='repair',
+                               candidate_generating=True,sampling_override=dict(temperature=0,max_tokens=800))
+            ev['usage']=usage
+            check(usage.get('repair_turn_id') and g.remaining()==LIMIT-calls,'accounting mismatch')
+            try:
+                action=decode(reply)
+            except (ValueError,TypeError):
+                ev['outcome']='invalid_decision'
+                history.append(dict(outcome='invalid_decision'))
+                continue
+            if action is None:
+                stop='agent_stop'
+                break
+        check(allowed(action,state),'unbound action')
+        ev['action']=action
+        if any(x['action']==action and x['parent']==state['state'] for x in local):
+            ev['outcome']='duplicate_not_launched'
+            history.append(dict(index=MENU.index(action),outcome=ev['outcome']))
+            continue
+        verify_head(ctx,row)
+        d=folder/f'edit-{len(local)+1}'
+        trial=eda.step(ctx,d,action=action,parent=row)
+        ev.update(receipt=str(d.relative_to(ROOT)),cost=trial['cost'])
+        check(trial['status']=='MEASURED','unverified execution')
+        verify_head(ctx,trial)
+        fact=planner.make_fact(group,reg['scope'],root,row,trial,sha(d/'result.json'))
+        result=fact['measurement']
+        local.append(fact)
+        ev.update(attempt=planner.read_state(trial),feedback=fact,outcome=result['outcome'])
+        old=row
+        if result['keep']:
+            row=trial
+            compensation=result['compensation']
+        verify_head(ctx,row)
+        ev.update(active_odb=row['odb_sha256'],rolled_back=not result['keep'],
+                  verified_retained=True,active=planner.read_state(row))
+        summary=dict(index=MENU.index(action),outcome=ev['outcome'],retained=result['keep'],
+            trial_setup_ps=trial['metrics']['SS']['setup_ps'],trial_slew=trial['metrics']['SS']['slew'],
+            area_delta=result['area_delta'],worsened=result['worsened'],new=result['new'])
+        if old is row:
+            summary['restored_previous']=True
+        history.append(summary)
+        save(folder/f'feedback-{len(local)}.json',ev)
+        if not ev['active']['deficits']:
+            stop='stage_clear'
+            break
+    verify_head(ctx,row)
+    end=planner.read_state(row)
+    return dict(status='STAGE_CLEAR' if not end['deficits'] else 'RESIDUAL',
+        terminal_reason=stop,initial=baseline,final=end,final_odb=row['odb_sha256'],terminal_source=row['out'],
+        residual=planner.residual(baseline,end),calls=calls,attempts=len(local),
+        local=sum(e['decision']['route']=='local' for e in events),
+        rollback=sum(e.get('rolled_back',False) for e in events))
+
+
+def cell(n,arm):
+    reg=registration()
+    ctx=scene(read(INVENTORY)['projects'][n])
+    folder=ROOT/'episodes'/f'{n}-{arm}'
+    folder.mkdir()
+    (folder/'reports').mkdir()
+    events=[]
+    row=dict(task=n,arm=arm,registration=sha(REG),context=ctx.binding,status='TECHNICAL',
+             strict='UNKNOWN',formal_launch_allowed=False,paper_data=False,write_back=False,events=events)
+    t=time.monotonic()
+    try:
+        row.update(evaluate(folder,ctx,reg['tasks'][n]['design'],arm,reg,events))
+    except Exception as exc:
+        row['exception']=type(exc).__name__
+        traceback.print_exc()
+    finally:
+        row['wall_s']=time.monotonic()-t
+        save(folder/'result.json',row)
+        print(n,arm,row['status'],flush=True)
+    return int(row['status']=='TECHNICAL')
+
+
+def run(mode):
+    reg=registration()
+    jobs=[]
+    for n in reg['tasks']:
+        if mode=='initial':
+            jobs.append([n])
+        else:
+            verify_start(n,scene(read(INVENTORY)['projects'][n]))
+            jobs.extend([n,a] for a in ARMS)
+    check(not any((ROOT/mode).iterdir()),'existing batch')
+    def work(job):
+        with (ROOT/(mode+'-'+'-'.join(job)+'.log')).open('x') as stream:
+            return subprocess.run([sys.executable,'-B',__file__,'_one',*job],cwd=ROOT,
+                                  stdout=stream,stderr=subprocess.STDOUT).returncode
+    with ThreadPoolExecutor(max_workers=9) as workers:
+        codes=list(workers.map(work,jobs))
+    print(list(zip(jobs,codes)),flush=True)
+    return int(any(codes))
+
+
+if __name__=='__main__':
+    os.umask(0o077)
+    cmd,*args=sys.argv[1:]
+    if cmd=='prepare' and not args:
+        prepare()
+        sys.exit(run('initial'))
+    if cmd=='compare' and not args:
+        sys.exit(run('episodes'))
+    if cmd=='_one' and len(args) in (1,2) and args[0] in registration()['tasks']:
+        if len(args)==1:
+            start(*args)
+            sys.exit(0)
+        if args[1] in ARMS:
+            sys.exit(cell(*args))
+    raise SystemExit('prepare | compare')
