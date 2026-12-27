@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -99,32 +100,77 @@ def gateway(folder):
     return OnlineGateway(H,folder,H.llm_key(Path.home()/'.llm_env'))
 
 
+def _receipt(ctx,folder,label):
+    path=folder/(label+'.receipt.json')
+    receipt=read(path)
+    binary=E.inputs(ctx['manifest']['task'])['binary']
+    check(receipt['inputs_verified'] is True and type(receipt['rc']) is int and receipt['rc']==0
+          and receipt['command']==[str(binary),'-no_init','-no_splash','-threads','6','-exit',label+'.tcl']
+          and sha(folder/(label+'.log'))==receipt['log_sha256']
+          and sha(folder/(label+'.tcl'))==receipt['script_sha256'],'changed tool receipt: '+label)
+    return sha(path)
+
+
+def _check_grt(ctx,folder,h):
+    """Each arm must independently reach the authorized verification stage."""
+    name=ctx['manifest']['task']
+    check(folder.resolve()==folder and folder.parent.parent==R/'episodes'
+          and folder.parent.name in {f'{mode}-{name}-{arm}' for mode in (*POLICIES,'local') for arm in ARMS}
+          and folder.name in {f'trial-{i}' for i in range(1,LIMIT+1)},'wrong trial location')
+    grt=read(folder/'grt.json')
+    check(grt['sha256']==h==sha(folder/'trial.odb')
+          and sha(folder/'constraint.sdc')==ctx['binding']['sdc_sha256'],'changed trial input')
+    _receipt(ctx,folder,'trial')
+    text=(folder/'trial.log').read_text()
+    check('TRIAL_DONE' in text and E.counts(text,'before')==ctx['baseline']
+          and E.counts(text,'after')==grt['after'],'changed trial measurements')
+    area=E.area_ok(ctx,grt['after']['rounded_area_um2'])
+    follow=E.follow_up(ctx['baseline'],grt['after'],placement_and_incremental_route=True,area_in_scope=area)
+    check(area is True and grt['area_ok'] is True and follow==grt['follow']
+          and follow['next_step']=='verify_route_rcx_both_views','trial not eligible for verification')
+
+
 def post(ctx,folder):
-    """No sharing of a model response, control decision, feedback or prior trial."""
-    h=sha(folder/'trial.odb')
-    key=digest([h,ctx['inputs'],sha(R/'snapshot.json')])
+    """Share only post-GRT measurements, bound to the same registered context."""
+    h=read(folder/'grt.json')['sha256']
+    check(re.fullmatch('[0-9a-f]{64}',h),'invalid trial digest')
+    snapshot=sha(R/'snapshot.json')
+    key=digest([h,ctx['inputs'],snapshot])
     tag=R/'locks'/key
     with tag.with_suffix('.lock').open('a') as stream:
         fcntl.flock(stream,fcntl.LOCK_EX)
+        # The producer may have spent minutes routing while we waited.
+        reg=read(BOUND)
+        context=digest(ctx)
+        check(sha(BOUND)==(R/'registration.sha256').read_text().strip()
+              and reg['contexts'][ctx['manifest']['task']]==context
+              and reg['snapshot']==snapshot==sha(R/'snapshot.json')
+              and all(sha(Path(k))==v for k,v in ctx['inputs'].items()),'stale verification context')
+        _check_grt(ctx,folder,h)
         pointer=tag.with_suffix('.json')
+        labels=('route','SS','FF','loads')
         if pointer.exists():
             rec=read(pointer)
+            check(rec.get('key')==key and rec.get('odb')==h and rec.get('context')==context,
+                  'wrong cached binding')
             source=R/rec['source']
-            check(source.resolve().is_relative_to(R/'episodes') and sha(source/'trial.odb')==h
-                  and sha(source/'measured.json')==rec['proof']
-                  and sha(source/'constraint.sdc')==sha(folder/'constraint.sdc'),'cache mismatch')
+            _check_grt(ctx,source,h)
+            check(sha(source/'measured.json')==rec['proof']
+                  and rec['receipts']=={label:_receipt(ctx,source,label) for label in labels},
+                  'cache proof mismatch')
             obj=read(source/'measured.json')
-            check(all(sha(source/k)==v for k,v in obj['observation']['routing']['sha'].items()),
+            obs=obj['observation']
+            route=obs['routing']
+            check(route['sha']=={k:sha(source/k) for k in ('routed.odb','routed.spef')},
                   'cached physical state changed')
-            for label in ['route','SS','FF','loads']:
-                receipt=read(source/(label+'.receipt.json'))
-                check(receipt['inputs_verified'] and receipt['rc']==0 and
-                      sha(source/(label+'.log'))==receipt['log_sha256'] and
-                      sha(source/(label+'.tcl'))==receipt['script_sha256'],'changed receipt')
+            decision=E.assess_verified(ctx['reference'],obs,
+                                       controls_matched=E.area_ok(ctx,route['rounded_area_um2']))
+            check(obj['strict']=='UNKNOWN' and obj['assessment']==decision,'cached verdict mismatch')
             save(folder/'paired-verification.json',rec)
-            return obj['assessment'],obj['observation'],rec['source']
+            return decision,obs,rec['source']
         decision,obs=E.finish(ctx,folder)
-        rec=dict(source=str(folder.relative_to(R)),proof=sha(folder/'measured.json'),odb=h,key=key)
+        rec=dict(source=str(folder.relative_to(R)),proof=sha(folder/'measured.json'),odb=h,key=key,
+                 context=context,receipts={label:_receipt(ctx,folder,label) for label in labels})
         save(pointer,rec)
         return decision,obs,rec['source']
 
