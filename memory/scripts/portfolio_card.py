@@ -11,8 +11,9 @@ from trial_selection import describe
 
 import portfolio_evidence as evidence
 import native_regression
+import abc_repeat_review
 
-VERSION = 'portfolio-v13'
+VERSION = 'portfolio-v14'
 CROSS_GOAL='setup_then_area'
 ADAPTIVE='setup_then_compensate'
 HELP=(' Choose a live ID, adapt or solve independently. used_growth_pct is already consumed. '
@@ -273,14 +274,24 @@ class PortfolioCard(DynamicCard):
         recent=vars(self).get('recent_trials',[])
         review=native_regression.review(self.base.project,recent) if len(recent)==2 else None
         self.route_review=review
+        repeat = None
+        if self.portfolio_policy == VERSION and b.goal == 'setup_progress' and len(recent) == 2:
+            context = getattr(self.base, 'repair_context', None) or {}
+            proof = context.get('proof') or {}
+            if b.parent and proof.get('run') == b.parent:
+                repeat = abc_repeat_review.review(self.base.project, recent, proof)
         def needs_review(o):
-            return b.goal=='setup_progress' and native_regression.matches(o,review)
+            return b.goal=='setup_progress' and (native_regression.matches(o,review)
+                                                or native_regression.matches(o,repeat))
         def allowed(o):
             return eligible_for_goal(o,b.goal,b.parent) and not needs_review(o)
         if b.goal:
             pool = [row for row in pool if allowed(row[0])]
             if record:
-                if any(needs_review(o) for o,_,_ in initial_pool):
+                if any(native_regression.matches(o,repeat) for o,_,_ in initial_pool):
+                    self.event('engineering_abc_repeat_review',dict(**repeat,
+                               goal=b.goal,automatic_execution=False,write_back=False))
+                if b.goal=='setup_progress' and any(native_regression.matches(o,review) for o,_,_ in initial_pool):
                     self.event('engineering_native_regression_review',dict(**review,
                                goal=b.goal,automatic_execution=False,write_back=False))
                 self.event('engineering_scope_check',dict(goal=b.goal,parent=b.parent,
@@ -332,7 +343,8 @@ class PortfolioCard(DynamicCard):
                 current().rank(initial_pool,rows,self.menu,b.goal,allowed)
                 for o,_,_ in initial_pool:
                     if needs_review(o):
-                        current().engineer(o)['filter']='native_regression_needs_review'
+                        current().engineer(o)['filter']=('abc_repeat_needs_review'
+                            if native_regression.matches(o,repeat) else 'native_regression_needs_review')
             self.event('engineering_menu',dict(
                 candidates=[dict(skill=o['id'], score=s, score_source=source,
                                  coverage=planning.coverage(o,context,getattr(self,'adder_evidence',{})),

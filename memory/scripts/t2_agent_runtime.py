@@ -181,7 +181,8 @@ def decode(content, *, reference=False):
 
 def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_executions,
                       native_apply=None,component=None,require_full_acceptance=False,
-                      partial_progress_from=None,partial_policy=P,current_verdict=None,forecast_context=None,area_history=None,execution_book=None):
+                      partial_progress_from=None,partial_policy=P,current_verdict=None,forecast_context=None,area_history=None,execution_book=None,
+                      evidence_verdict=None):
     """Same knob, full-check, rollback and recovery boundaries as strict_turns."""
     sys.path.insert(0,str(H.SKILL/'knowledge'))
     import result_vector as V
@@ -210,6 +211,10 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
     entry=J.begin(H,project,sequence,component,content)
     if tracked and current_verdict and current_verdict.get('final_layout'):
         entry['pre_run_tag']=previous.get('run')
+    capture_from = current_verdict if tracked else evidence_verdict
+    if capture_from and capture_from.get('final_layout'):
+        from agent_prestate import capture
+        entry['pre_execution_receipt']=capture(project,entry,capture_from)
     original_cfg=E.effective_config((project/'constraints/config.mk').read_text()) if tracked else None
     if native_apply:
         try:stage,applied=native_apply()
@@ -436,6 +441,8 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
             if last.get('accepted'):stop_reason='accepted_after_recovery';break
         tracked = env.get('R2G_INCREMENTAL_SIGNOFF') == '1'
         step_inputs = {'current_verdict': last} if tracked else {}
+        if not tracked and last.get('final_layout') and last.get('judged_run'):
+            step_inputs['evidence_verdict'] = last
         if generation_limit is not None and generation_requests >= generation_limit:
             stop_reason = 'registered_repair_request_cap_reached'
             break
@@ -601,10 +608,11 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
-        if paired_prompt or (arm=='TM0' and getattr(memory,'portfolio_policy',None) in (
+        economy = arm=='TM0' and getattr(memory,'portfolio_policy',None)=='portfolio-v14'
+        if economy or paired_prompt or (arm=='TM0' and getattr(memory,'portfolio_policy',None) in (
                 'portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13')):
             from compact_engineer_request import messages as compact_messages
-            messages=compact_messages(H.CFG['platform'],observation,transcript,context,
+            messages=compact_messages(H.CFG['platform'],observation,transcript,context,economy=economy,
                 bound_routing=bool(paired_prompt and manifest.get('routing_policy')=='explicit-hook-v1'
                                    and env.get('R2G_ROUTE_POLICY')=='explicit-hook-v1'))
         else:
@@ -620,7 +628,10 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
         # No consent API or cross-task instructions on an independent turn.
         can_delegate = bool(delegation and delegation.left and
                             (reference or not getattr(memory,'dynamic_policy',None)))
-        if can_delegate:
+        if can_delegate and economy:
+            from compact_engineer_request import delegation_help
+            messages[0]['content']+=delegation_help(delegation.left)
+        elif can_delegate:
             messages[0]['content']+=instruction(delegation.left)
             if getattr(memory,'portfolio_policy',None):
                 from portfolio_card import HELP
@@ -694,7 +705,7 @@ def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refuse
                         row['declined_identity']=memory.offers[declined]['identity']
                         if offered and offered['tool_id']!=declined:memory.offer=offered
                     del args['decline_tool_id']
-        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13') and hasattr(memory,'log_choices'):
+        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13','portfolio-v14') and hasattr(memory,'log_choices'):
             memory.log_choices(row,error)
         transcript.append({'role':'assistant','content':content})
         if error:

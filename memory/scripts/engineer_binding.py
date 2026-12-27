@@ -12,7 +12,7 @@ from experiment_paths import relocated
 
 
 def bind_memory(H, project, env, history, evidence, *, portfolio_policy=None):
-    """Bind a frozen history. Pass portfolio_policy="portfolio-v13" for goal-scoped trials.
+    """Bind a frozen history. Pass portfolio_policy="portfolio-v14" for goal-scoped trials.
 
     With no policy argument, retain the original single-reference adapter.
     """

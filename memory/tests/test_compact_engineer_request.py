@@ -132,7 +132,7 @@ def test_paired_nb_uses_identical_compact_contract_without_delegation(tmp_path,m
     assert parse(sent[0])['task_contract']==evidence()['task_contract']
 
 
-@pytest.mark.parametrize('version',['portfolio-v5','portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13'])
+@pytest.mark.parametrize('version',['portfolio-v5','portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13','portfolio-v14'])
 def test_runtime_opt_in_preserves_delegation_instructions(tmp_path,monkeypatch,version):
     manifest=tmp_path/'manifest.json'
     manifest.write_text('{}')
@@ -161,4 +161,8 @@ def test_runtime_opt_in_preserves_delegation_instructions(tmp_path,monkeypatch,v
     prompt=sent[0][0]['content']
     assert ('Allowed edit knobs: ABC_AREA.' in prompt)==(version=='portfolio-v5')
     assert 'local_trials' in prompt and '0..7' in prompt and 'overrides' in prompt
-    assert parse(sent[0])['task_contract']==evidence()['task_contract']
+    assert (compact.delegation_help(7) in prompt)==(version=='portfolio-v14')
+    expected=evidence()['task_contract']
+    if version=='portfolio-v14':
+        expected['allowlist']['ABC_AREA']={'enum':['0','1']}
+    assert parse(sent[0])['task_contract']==expected

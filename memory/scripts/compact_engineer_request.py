@@ -1,6 +1,7 @@
 """Portfolio v6 request view. Never mutate the ledger, live menu or full transcript."""
 import json
 import math
+import re
 
 PAIRED_PROMPT = 'compact-contract-v1'
 
@@ -100,7 +101,69 @@ def _redundant_areas(observation):
         return False
 
 
-def messages(platform, observation, transcript, context, *, bound_routing=False):
+def delegation_help(left):
+    """v14 only. The runtime still appends offer-specific override instructions."""
+    return (
+        f' Optional tool/repair arguments.local_trials=N (integer 0..{left}, default 0=no grant) '
+        'authorizes up to N subsequent trials even after last request. Direct engineering shares cap. '
+        'EDA cost only. Verify, rollback regressions, rerank, stop if none fit. '
+        'For N>0 arguments.local_goal may be area_recovery, setup_progress, drv_recovery '
+        '(DRV compensation only), setup_then_area (N=2, one setup after retained progress, '
+        'then compensate only timing gain rejected for cell area. Direct rejection allows compensation only), '
+        'or setup_then_compensate (setup after retained progress or targeted retry of measured '
+        'gain rejected for cell area/final DRV). Avoid unrelated edits. '
+        'used_growth_pct spent, left_um2 remaining, donor growth vs initial floorplan.'
+    )
+
+
+def _wire_rule(rule):
+    """Shorten known schemas only. Preserve knob names, exact values and extra constraints."""
+    if isinstance(rule, dict):
+        if rule.get('type') == 'enum' and set(rule) == {'type', 'values'}:
+            return {'enum': rule['values']}
+        if rule.get('type') == 'number' and set(rule) == {'type', 'min', 'max'}:
+            return {'number_min_max': [rule['min'], rule['max']]}
+    return rule
+
+
+def _wire_feedback(message):
+    # Only reformat host-generated feedback. Keep malformed requests and exact
+    # numeric lexemes, including any future higher-precision measurements.
+    if message.get('role') == 'user':
+        content = message.get('content')
+        try:
+            row = json.loads(content, object_pairs_hook=_unique)
+            if isinstance(row, dict) and 'execution' in row and json.dumps(row) == content:
+                return dict(message, content=json.dumps(row, separators=(',', ':')))
+        except (TypeError, ValueError, RecursionError):
+            pass
+    return message
+
+
+_SKIPPED_LAYER = ('[WARNING DRT-0349] LEF58_ENCLOSURE with no CUTCLASS is not supported. '
+                  'Skipping for layer ')
+
+
+def _wire_warnings(lines):
+    """Group only adjacent identical DRT warnings, retaining ordered layers and multiplicity."""
+    out = []
+    layers = []
+    for line in lines:
+        if isinstance(line, str) and line.startswith(_SKIPPED_LAYER):
+            layer = line[len(_SKIPPED_LAYER):]
+            if re.fullmatch('[A-Za-z0-9_]+', layer):
+                layers.append(layer)
+                if len(layers) == 1:
+                    out.append(line)
+                else:
+                    out[-1] = {'warning_per_layer': _SKIPPED_LAYER, 'layers': layers}
+                continue
+        layers = []
+        out.append(line)
+    return out
+
+
+def messages(platform, observation, transcript, context, *, bound_routing=False, economy=False):
     public = dict(observation)
     system = instructions(platform)
     if bound_routing:
@@ -122,6 +185,14 @@ def messages(platform, observation, transcript, context, *, bound_routing=False)
                                            public['task_quality_feedback'].items() if key != 'area'}
     history = [message for i, message in enumerate(transcript)
                if i+1 == len(transcript) or not _duplicate_request(message, transcript[i+1])]
+    if economy:
+        contract = public.get('task_contract')
+        if isinstance(contract, dict) and isinstance(contract.get('allowlist'), dict):
+            public['task_contract'] = dict(contract, allowlist={
+                name: _wire_rule(rule) for name, rule in contract['allowlist'].items()})
+        if isinstance(public.get('tool_messages'), list):
+            public['tool_messages'] = _wire_warnings(public['tool_messages'])
+        history = [_wire_feedback(row) for row in history]
     content = 'Current evidence:\n'+json.dumps(public, sort_keys=True, separators=(',', ':'))
     if context:
         content += '\nSelected historical memory:\n'+context
