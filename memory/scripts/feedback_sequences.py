@@ -12,6 +12,52 @@ def edge(row, side):
     return row['scope'], row['group'], row[side], row[side+'_odb']
 
 
+def retained(row):
+    """A scratch edge may disagree with the verified two-step verdict in either direction."""
+    if row.get('branch_only'):
+        return row.get('compensated') is True
+    return row['measurement']['keep']
+
+
+def previous(state, past):
+    """Find the retained predecessor even across later rejected or invalid proposals."""
+    return next((e for e in reversed(past) if e['output']==state['state'] and retained(e)),None)
+
+
+def _pair_digest(first, follow):
+    from feedback_planner import digest
+    return digest([first,{k:v for k,v in follow.items() if k!='settlement_pair'}])
+
+
+def settlement_view(first, follow, settlement):
+    """Host calls after settle and retained-layout verification. Raw facts stay immutable.
+
+    The digest protects the association in the derived journal, not authority.
+    A copied marker alone is insufficient to use a branch as a donor.
+    """
+    from feedback_planner import check
+    keep=settlement['keep']
+    check(type(keep) is bool and keep==(settlement['reason']=='compensated')
+          and (not keep or settlement['measurement']['keep'] is True)
+          and follow.get('branch_only') is True and not first.get('branch_only')
+          and edge(first,'output')==edge(follow,'parent')
+          and first['after_checks']==follow['before_checks'], 'invalid compensated chain')
+    row=dict(follow,compensated=keep)
+    row['settlement_pair']=_pair_digest(first,row)
+    return row
+
+
+def branch_linked(a,b):
+    """Only for recovery matching, never for ordinary retained successors."""
+    return (not a.get('branch_only') and b.get('branch_only') is True
+            and b.get('initial') is False and type(b.get('compensated')) is bool
+            and a['measurement']['keep'] is False and not a['measurement']['new']
+            and a['measurement']['worsened']==['SS.setup']
+            and a['action']['op']=='slew' and b['action']['op']=='setup'
+            and a['after_checks']==b['before_checks'] and edge(a,'output')==edge(b,'parent')
+            and b.get('settlement_pair')==_pair_digest(a,b))
+
+
 def linked(a,b):
     """A rejected layout is not a retained predecessor."""
     return (not a.get('branch_only') and not b.get('branch_only')
@@ -24,8 +70,10 @@ def linked(a,b):
 def matches(state, facts, past):
     """Require the same incoming operation, physical source and open checks."""
     signature=sorted(state['deficits'])
-    prev=next((e for e in reversed(past) if e['output']==state['state']
-               and e['measurement']['keep']),None)
+    prev=previous(state,past)
+    if prev is not None and prev.get('branch_only'):
+        # No single-edge donor describes the retained compound predecessor.
+        return
     incoming=defaultdict(list)
     for row in facts:
         incoming[edge(row,'output')].append(row)
@@ -36,7 +84,7 @@ def matches(state, facts, past):
         if prev is None:
             if row.get('initial') is True and not parents:
                 yield row
-        elif not prev.get('branch_only') and any(linked(p,row)
+        elif any(linked(p,row)
                 and p['action']==prev['action'] and p['signature']==prev['signature']
                 for p in parents):
             yield row
@@ -172,7 +220,19 @@ def project(traces, unit, headroom):
     supported={key for key,groups in votes.items() if sum(all(v) for v in groups.values())>=2}
     prefixes={}
     blocked=set()
+    observed=defaultdict(set)
+    available=defaultdict(set)
     for seq in traces:
+        first=seq[0]
+        if first['measurement']['keep']:
+            # A measured continuation that cannot clear the support gate
+            # requires an agent decision. No observation is not a failure.
+            if len(seq)>1 or first['measurement']['outcome']=='clear':
+                observed[first['group']].add(first['proof'])
+            if (first['measurement']['outcome']=='clear' or
+                    (len(seq)>1 and keys(seq)[0] in supported and seq[1]['measurement']['keep']
+                     and not estimate(seq[:2],unit,headroom)['over'])):
+                available[first['group']].add(first['proof'])
         end=len(seq)
         for j,key in enumerate(keys(seq),1):
             if key not in supported:
@@ -185,13 +245,17 @@ def project(traces, unit, headroom):
     for prefix in prefixes.values():
         initial=estimate(prefix[:1],unit,headroom)
         final=estimate(prefix,unit,headroom)
-        # Discount the incremental benefit on the same scale as the first
-        # edit. A rejected follow-up still contributes its measured cost.
-        suffix=final['spent']-initial['spent']
+        # The full reachable price below already includes the suffix.
         delta=max(0.,final['gain']-initial['gain']) if not final['over'] else 0.
-        gains[prefix[0]['group']].append(delta/(1+suffix/unit))
+        gains[prefix[0]['group']].append(delta)
     result=_summary(list(prefixes.values()),unit,headroom)
+    # Count each IP once. Smooth a blocked branch with one neutral
+    # observation. Unlike tail price, this measures evidence availability,
+    # not time, and a repeated trajectory cannot amplify it.
+    blocked_mass=sum(1-len(available[g])/len(roots) for g,roots in observed.items())
     result.update(marginal=round(mean(mean(v) for v in gains.values()),8),
+                  continuation_groups=len(observed), blocked_mass=blocked_mass,
+                  continuation_factor=1-blocked_mass/(1+len(observed)),
                   unsupported_suffixes=len(blocked))
     return result
 
@@ -219,9 +283,19 @@ def rerank(state, actions, facts, past, ranked, *, observation, remaining, headr
         # A simultaneous repair and a later repair can address the same
         # leftover check. Credit the larger opportunity, never sum them.
         extra=max(joint['bonus'] if joint else 0.,projection['marginal'])
-        benefit=option['score']+extra/(1+option['related_failures'])
+        # Start with the unpriced first edge. Charge full trajectory time
+        # once and attenuate all opportunities by the same evidence guards.
+        benefit=min(1.,max(0.,option['sequence_gain'])+extra)*option['evidence_factor']
         cost=1+projection['completion_estimate_s']/unit
-        option['score']=round(benefit/(cost*(1+projection['area_risk'])),9)
+        option['score']=benefit/(cost*(1+projection['area_risk']))
+    # Only compare continuation evidence when there is a genuine local
+    # alternative. No change to eligibility or a final, single edit.
+    paths=[x for x in ranked if 'reachable' in x]
+    if remaining>1 and any(x['reachable']['continuation_groups']>=2 and
+                           x['reachable']['blocked_mass']==0 for x in paths):
+        for x in paths:
+            x['before_continuation']=x['score']
+            x['score']*=x['reachable']['continuation_factor']
     # Advice-only candidates retain their one-step scale. Never compare it
     # directly to the completion-adjusted score of an executable candidate.
     ranked.sort(key=lambda x:(x['same_state_failed'],not x['sufficient'],-x['score'],len(x['failures']),

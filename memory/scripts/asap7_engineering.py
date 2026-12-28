@@ -20,14 +20,32 @@ SELECTIONS = {
 }
 PACK = 'efea1badb6e095b713dd98407c253523391aaf451eba6f5524d432f117ccfdab'
 PAIRS = '5f2a7d3f72cdddd0a3561ec6cc14f563d7b02d03eb4a210b5533e6fb8496f5f7'
+# Unclosed probes lack order.json. Pin the relative path -> result.json SHA256
+# map for every launched step in these chains, including the measured prefixes.
+INTERRUPTED = '2e4ca7870fa51339e06c3c655bf361572deb58ecabd62cfb4034b74f06acb2e8'
+LINEAGE = '6942bc1b7ddb845daa26d910f8fbbb68df9b30ee180719c95c76364bd29c4ae1'
+DONORS = '1ae5f5a3c4eeb15c168bdca3628591ca2ae12b1945562aab0a09f53fd86df07d'
 OPS = dict(S=S,T=T,M=M)
+
+
+def _family(value):
+    # The old download manifests provide only the repository basename. A
+    # collision across different URL owners is therefore *not* independence.
+    name=value.casefold().split('#',1)[0].rstrip('/')
+    if name.startswith('https://github.com/'):
+        name=name.rsplit('/',1)[-1]
+    return name.removesuffix('.git')
 
 
 def identity(project):
     """Missing upstream ownership disables use. No inference from design names."""
     rtl = project['source_rtl']
     origins = project.get('origin')
+    if not rtl or not all(rtl.values()):
+        return None
     if not origins:
+        if any(len(Path(f).parents)<2 for f in rtl):
+            return None
         dirs = {Path(f).parents[1] for f in rtl}
         if len(dirs)!=1:
             return None
@@ -45,12 +63,14 @@ def identity(project):
         parts = Path(path).parts
         if 'work' not in parts:
             return None
-        suffix = parts[parts.index('work')+1:]
+        suffix = parts[len(parts)-parts[::-1].index('work'):]
         if suffix and suffix[0]=='_downloads':
             suffix = suffix[1:]
         if len(suffix)<2:
             return None
-        groups.add(suffix[0].casefold())
+        groups.add(_family(suffix[0]))
+    if not all(groups):
+        return None
     return dict(design=project['design'],top=project['top'],groups=sorted(groups),
                 rtl=sorted(set(rtl.values())))
 
@@ -58,7 +78,36 @@ def identity(project):
 def independent(a,b):
     return bool(a and b and a['groups'] and b['groups'] and a['rtl'] and b['rtl']
                 and a['design']!=b['design'] and a['top']!=b['top']
-                and set(a['groups']).isdisjoint(b['groups']) and set(a['rtl']).isdisjoint(b['rtl']))
+                and set(map(_family,a['groups'])).isdisjoint(map(_family,b['groups']))
+                and set(a['rtl']).isdisjoint(b['rtl']))
+
+
+def _donors(identities,tasks):
+    check(identities and identities.keys()==tasks.keys(),'unregistered witness roster')
+    result={}
+    for n,row in identities.items():
+        group=tasks[n]['group']
+        check(group.startswith('https://github.com/') and _family(group)
+              and row['verified_ip_key'].split('#')[0]==group
+              and row['source_odb_sha256']==tasks[n]['odb_hash'],'wrong donor binding')
+        owner=dict(design=row['design_id'],top=row['top'],groups=[_family(group)],
+                   rtl=sorted(set(row['core_rtl_sha256'].values())),url=group)
+        check(owner['rtl'] and all(owner['rtl']) and all(independent(owner,d) for d in result.values()),
+              'ambiguous donor identity')
+        result[n]=owner
+    return result
+
+
+def _separate(examples,donors):
+    """Prefer the execution pool, retain a receipt for each excluded advisory pair."""
+    kept,excluded=[],[]
+    for ex in examples:
+        clashes=[n for n,d in donors.items() if not independent(ex['owner'],d)]
+        if clashes:
+            excluded.append(dict(proof=ex['proof'],donors=clashes))
+        else:
+            kept.append(ex)
+    return kept,excluded
 
 
 def _row(path, expected=None):
@@ -121,6 +170,38 @@ def _order(folder,root,key,record):
                 steps=len(chain),proof=proof)
 
 
+def _interrupted(archive,folder,root,key,record,ledger,bound):
+    """Count every paid step without inferring the missing final state."""
+    check(not record[key+'_proof'] and record[key]=='UNKNOWN','unexpected order proof')
+    choices=[folder.relative_to(archive)]
+    if record['group']=='P95':
+        # Some unstarted second arms were launched later from the same P95 root.
+        choices.append(Path('p90/unstarted95')/choices[0])
+    matches=[d for d in choices if str(d/'first') in ledger]
+    check(len(matches)==1,'ambiguous interrupted order')
+    d=matches[0]
+    check(not (archive/d/'order.json').exists(),'unexpected closed order')
+    parent=root
+    proofs=[]
+    seconds=0.
+    for op,step in zip(key,('first','second')):
+        rel=str(d/step)
+        if rel not in ledger:
+            break
+        check(parent['status']=='MEASURED' and rel not in bound,'broken probe chain')
+        trial=_trial(parent,OPS[op],archive/rel)
+        cost=trial['cost']['wall_s']
+        check(trial['status']==ledger[rel]['status'] and 0<cost==float(ledger[rel]['wall_s']),
+              'unverified interrupted step')
+        bound[rel]=sha(archive/rel/'result.json')
+        proofs.append(bound[rel])
+        seconds+=cost
+        parent=trial
+    check(parent['status']=='UNKNOWN','interrupted probe has no unknown terminal')
+    return dict(outcome='UNKNOWN',gain=None,peak=None,seconds=seconds,steps=len(proofs),
+                proof=planner.digest(proofs),receipts=proofs,reason=record[key+'_reason'])
+
+
 def compile_study(base):
     """Read measured parents only during preparation. Runtime needs the small sealed index."""
     checks = base/'checks'
@@ -137,30 +218,42 @@ def compile_study(base):
     src = read(pack)
     check(src['automatic_execution'] is False and src['write_back'] is False
           and src['strict']=='UNKNOWN' and src['paper_data'] is False,'wrong evidence grade')
+    lineage = checks/'asap7-threeway-20261227/native/lineage.json'
+    registration = base/'runs/asap7-feedback-sources-20261227-r1/donors/registration.json'
+    check(sha(lineage)==LINEAGE and sha(registration)==DONORS,'witness identities changed')
+    donors = _donors(read(lineage)['identities'],read(registration)['tasks'])
+    log = directory/'ledger.csv'
+    check(sha(log)==src['inputs']['ledger.csv'],'source cost ledger drift')
+    with log.open() as fp:
+        ledger={r['item']:r for r in csv.DictReader(fp)}
+    interrupted = {}
     examples = []
     with table.open() as fp:
         for row in csv.DictReader(fp):
-            if row['group'] not in ('P90','P95') or row['winner']=='unknown':
+            if row['group'] not in ('P90','P95'):
                 continue
             n = row['design_id']
             home = (archive/'p90' if row['group']=='P90' else archive)/n
             root = _row(home/'root')
             check(root['name']==n and root['odb_sha256']==row['root_odb']
                   and root['period_ps']==int(row['period_ps']),'order baseline changed')
-            pair = [_order(home/k,root,k,row) for k in ('ST','TS')]
+            pair = [_interrupted(archive,home/k,root,k,row,ledger,interrupted)
+                    if row[k]=='UNKNOWN' else _order(home/k,root,k,row) for k in ('ST','TS')]
             examples.append(_example(projects[n],root,[],pair,planner.digest(pair)))
+    check(planner.digest(interrupted)==INTERRUPTED,'interrupted order evidence drift')
     by_proof = {r['proof']:r for r in src['repair_examples']}
     for entry in src['paired']:
         n = entry['id']
+        records=[by_proof[entry[k]] for k in ('zero','two_hundred')]
+        check(records[0]['parent']==records[1]['parent'],'different physical origins')
+        parent = _row(Path(records[0]['parent']),entry['pre'])
         pair = []
-        for key,action in [('zero',T),('two_hundred',M)]:
-            rec = by_proof[entry[key]]
+        for rec,action in zip(records,(T,M)):
             check(rec['id']==n and rec['order']==entry['prefix'] and rec['order'] in ('ST','TS')
                   and not rec['execution_authority'] and not rec['admitted_positive']
                   and rec['parent_proof']==entry['pre'],'unexpected repair record')
-            parent = _row(Path(rec['parent']),entry['pre'])
             check(parent['name']==n and parent['action']==OPS[rec['order'][-1]],'wrong prefix')
-            trial = _trial(parent,action,Path(rec['trial']),entry[key])
+            trial = _trial(parent,action,Path(rec['trial']),rec['proof'])
             outcome = rec['outcome']
             growth = gain = 0.
             if trial['status']=='MEASURED':
@@ -172,10 +265,13 @@ def compile_study(base):
             else:
                 check(outcome=='UNKNOWN','missing result')
             pair.append(dict(outcome=outcome,peak=growth,gain=gain,steps=1,
-                             seconds=trial['cost']['wall_s'],proof=entry[key]))
+                             seconds=trial['cost']['wall_s'],proof=rec['proof']))
         prefix = [OPS[k] for k in entry['prefix']]
         examples.append(_example(projects[n],parent,prefix,pair,planner.digest(entry)))
-    return dict(source=PACK,pairs=PAIRS,examples=examples,execution_authority=False)
+    examples,excluded=_separate(examples,donors)
+    return dict(source=PACK,pairs=PAIRS,examples=examples,execution_authority=False,
+                interrupted=interrupted,lineage=LINEAGE,donor_registration=DONORS,
+                donors=donors,excluded=excluded)
 
 
 def view(book, target, layout):
@@ -183,4 +279,6 @@ def view(book, target, layout):
         return []
     check(book['source']==PACK and book['pairs']==PAIRS and book['execution_authority'] is False,
           'unregistered engineering evidence')
+    check(all(independent(target,d) for d in book.get('donors',{}).values()),
+          'target overlaps execution witnesses')
     return [x for x in book['examples'] if independent(target,x['owner']) and x['layout']!=layout]

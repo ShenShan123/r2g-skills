@@ -148,19 +148,35 @@ def test_unknown_cost_is_separate_from_observed_harm():
 
 
 def test_pressure_and_distinct_physical_contexts_choose_different_intensities():
+    # Use T then S to isolate pressure from the additional repeat gate.
     o=strength()
-    current=o['state']
-    o['engineering']=[example(current,i,g,[S,T]) for i,g in enumerate('ab')]
-    for r,u in zip(o['engineering'],(.95,.8)):
-        r['features']['utilization']=u
     root=start()
-    # Retrieve a matching synthetic binding from the actual parent.
-    mid,_=edit('target',root,root,S,setup=50)
-    last,_=edit('target',root,mid,T,setup=4)
+    mid,first=edit('target',root,root,T,setup=50,slew=2)
+    last,second=edit('target',root,mid,S,setup=4)
+    current=o['state']=p.read_state(last)
+    o['past']=[first,second]
+    # Two independent observations per regime so removing one origin
+    # cannot reverse the recommendation.
+    o['engineering']=[example(current,i%2,g,[T,S]) for i,g in enumerate('abcd')]
+    for r,u in zip(o['engineering'],(.95,.8,.95,.8)):
+        r['features']['utilization']=u
     for u,wanted in ((.95,T),(.8,M)):
         obs=dict(observation(last),utilization=u)
         assert choose([],observation=obs,**o)['hint']['action']==wanted
         assert features(current,dict(obs,binding='stale'))['utilization'] is None
+
+
+def test_disputed_repeat_is_omitted_even_under_similar_pressure():
+    o=strength()
+    o['engineering']=[example(o['state'],i,g,[S,T]) for i,g in enumerate('ab')]
+    for r,u in zip(o['engineering'],(.95,.8)):
+        r['features']['utilization']=u
+    root=start()
+    mid,_=edit('target',root,root,S,setup=50)
+    last,_=edit('target',root,mid,T,setup=4)
+    result=choose([],observation=dict(observation(last),utilization=.95),**o)
+    assert result['route']=='solve'
+    assert next(r for r in result['ranking'] if r['action']==T)['omit_reason']=='no_repeat_evidence'
 
 
 def test_prefix_rejects_detached_layout_and_source():

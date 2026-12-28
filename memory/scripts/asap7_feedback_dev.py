@@ -198,6 +198,9 @@ def engineering_index(projects):
     index['targets']={n:dict(owner=engineering.identity(p),odb=p['odb_sha256'],
                              period=p['pressure']['stress_ps'],design=p['design'])
                       for n,p in projects.items()}
+    for target in index['targets'].values():
+        # Reject known overlaps before a worker or any comparison arm starts.
+        engineering.view(index,target['owner'],target['odb'])
     return index
 
 
@@ -210,6 +213,9 @@ def engineering_view(reg,ctx,group,root):
           and reg['inputs'][name]==sha(ROOT/name),'unbound engineering index')
     index=read(ROOT/name)
     target=index['targets'][ctx.name]
+    check(index['lineage']==engineering.LINEAGE and index['donors']
+          and index['donor_registration']==reg['source_snapshot']==engineering.DONORS,
+          'unbound engineering donors')
     check(target['design']==group and target['odb']==root['odb_sha256']
           and target['period']==ctx.period_ps and ctx.binding==root['binding']
           and index['scope']==reg['scope']==group_profile(),'wrong engineering target')
@@ -386,13 +392,7 @@ def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
             check(arm=='TEHM' and offer['eligible'] and offer==pending[1],'compensation no longer admissible')
             decision=dict(route='local',action=offer['action'],state=state['state'],isolation=offer)
         else:
-            # A confirmed compound settlement is context for ranking only.
-            # Do not rewrite the rejected first action or any stored fact.
-            context=local
-            if (guidance and local and local[-1].get('branch_only') and events
-                    and events[-1].get('settlement',{}).get('keep') and events[-1]['active']==state):
-                context=local[:-1]+[dict(local[-1],compensated=True)]
-            decision=planner.decide(state,MENU,book,context,group=group,scope=reg['scope'],arm=arm,
+            decision=planner.decide(state,MENU,book,local,group=group,scope=reg['scope'],arm=arm,
                     headroom=headroom(ctx,row),authorize=allowed,targets=targets,observation=observation,
                     online_left=reg['available_online']-calls,local_left=LIMIT-len(local),compensation=compensation,
                     engineering=guidance)
@@ -476,6 +476,10 @@ def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
         verify_head(ctx,row)
         ev.update(active_odb=row['odb_sha256'],rolled_back=not result['keep'],
                   verified_retained=True,active=planner.read_state(row))
+        if 'settlement' in ev:
+            # Persist the compound verdict across all later planning calls, even
+            # after an invalid reply. The event keeps the original edge evidence.
+            local[-1]=planner.sequences.settlement_view(local[-2],fact,ev['settlement'])
         summary=dict(index=MENU.index(action),outcome=result['outcome'],retained=result['keep'],
             trial_setup_ps=trial['metrics']['SS']['setup_ps'],trial_slew=trial['metrics']['SS']['slew'],
             area_delta=result['area_delta'],worsened=result['worsened'],new=result['new'])

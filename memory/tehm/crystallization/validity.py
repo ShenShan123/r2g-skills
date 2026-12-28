@@ -115,11 +115,13 @@ def _v2_non_triviality(rule: dict, config: ValidityConfig) -> GateResult:
     metrics = rule.get("abstraction_metrics") or {}
     hole_ratio = float(metrics.get("hole_ratio", 0.0))
     n_sources = int(metrics.get("num_sources", 0))
+    n_lineages = int(metrics.get("num_lineages", 0))
     flags: list[str] = []
     if hole_ratio > config.max_hole_ratio:
         flags.append("wildcard_collapse")
     if hole_ratio <= 0.0:
-        if n_sources < config.min_sources_for_concrete_repeat:
+        single_lineage_pair = (n_lineages <= 1 and n_sources < 3)
+        if n_sources < config.min_sources_for_concrete_repeat or single_lineage_pair:
             flags.append("instance_memorization")
         else:
             flags.append("concrete_repeat")  # strong repeat, not parametrized

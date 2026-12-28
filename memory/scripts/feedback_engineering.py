@@ -32,6 +32,9 @@ def similarity(a, b):
     if a.get('utilization') is not None and b.get('utilization') is not None:
         # Relative spare placement area. Never substitute it for the area budget.
         distance += 2*abs(math.log((1-a['utilization'])/(1-b['utilization'])))
+    else:
+        # Missing placement evidence must not outrank a close measurement.
+        distance += math.log(2.)
     if a['slew']:
         distance += abs(math.log(a['slew']/b['slew']))
         # Unobserved physical relationships are neither matches nor mismatches.
@@ -62,7 +65,7 @@ def _prefix(state, past):
 def _value(trial, headroom, available, price):
     # Unknown is missing outcome information with a real execution cost.
     if trial['steps']>available:
-        return 0., 'too_long'
+        return -1., 'too_long'
     cost=trial['seconds']/(price+trial['seconds'])
     if trial['outcome']=='UNKNOWN':
         return -cost/2, 'unknown'
@@ -99,6 +102,11 @@ def rank(state, ranked, examples, past, observation, headroom, remaining):
         trials = example['pair']
         price = mean(x['seconds'] for x in trials)
         values = [(*_value(x,headroom,remaining,price),x['outcome']=='clear') for x in trials]
+        if all(status=='unknown' for _,status,_ in values):
+            # A shorter crash does not make one ordering better. Keep both
+            # unknowns and the common mean cost in the paired comparison.
+            penalty=mean(v for v,_,_ in values)
+            values=[(penalty,'unknown',False)]*2
         sources[example['cluster']].append((weight,values,example['proof']))
     if not sources:
         return None
@@ -123,10 +131,21 @@ def rank(state, ranked, examples, past, observation, headroom, remaining):
     for x,delta in zip(choices,(robust,-robust)):
         x['engineering']['local_adjustment']=round(delta,8)
         if x['sufficient'] and x['score']>0:
-            x['score']=max(1e-12,round(x['score']*math.exp(delta),12))
-    ranked.sort(key=lambda x:(x['same_state_failed'],not x['sufficient'],-x['score']))
+            x['score']*=math.exp(delta)
+    from feedback_planner import digest
+    ranked.sort(key=lambda x:(x['same_state_failed'],not x['sufficient'],-x['score'],
+                              len(x['failures']),-len(x['support']),digest(x['action'])))
     return dict(features=live,prefix=prefix,contrast_range=[min(bounds),max(bounds)],
                 evidence=[dict(weight=round(w,8),proof=h) for g in sorted(sources) for w,_,h in sources[g]])
+
+
+def reference_value(e):
+    """Prefer independently cleared, lower-risk evidence for optional advice."""
+    if not e or e['sources']<2 or not e['clear_sources'] or e['value']<=0:
+        return 0.
+    # A clear already contributes to value. Do not let raw counts swamp
+    # context similarity a second time.
+    return e['value']/(1+(e['risk_sources']+.5*e['unknown_sources'])/e['sources'])
 
 
 def suggestion(ranked):
@@ -134,12 +153,17 @@ def suggestion(ranked):
     options=[]
     for x in ranked:
         e=x.get('engineering')
-        if (e and x['action']['op']=='setup' and not x['same_state_failed']
-                and e['value']>0 and e['clear_sources'] and e['sources']>=2):
+        if (x['action']['op']=='setup' and not x['same_state_failed']
+                and not x.get('omit_reason') and reference_value(e)>0):
             options.append(x)
     if not options:
         return None
-    x=max(options,key=lambda c:c['engineering']['value'])
+    x=max(options,key=lambda c:(bool(c.get('sufficient')),reference_value(c['engineering']),
+                                -c['action']['margin']))
     e=x['engineering']
+    # Unstable, risky advice is optional. Do not redirect the agent to a
+    # weaker option merely because the preferred one cannot be recommended.
+    if (e['unknown_sources'] or e['risk_sources']) and e.get('local_adjustment',0)<=0:
+        return None
     return dict(action=x['action'],stage_only=True,clear_sources=e['clear_sources'],
                 risk_sources=e['risk_sources'],unknown_sources=e['unknown_sources'],sources=e['sources'])

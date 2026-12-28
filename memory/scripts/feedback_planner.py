@@ -155,7 +155,8 @@ def witnesses(pool, group, scope):
                   and old['gain_by_check']==r['gain_by_check'] and old['demand']==r['demand']
                   and old['area_growth']==r['area_growth']
                   and all(old.get(k)==r.get(k) for k in ('initial','before_checks','after_checks'))
-                  and old.get('branch_only',False)==r.get('branch_only',False),'conflicting evidence')
+                  and old.get('branch_only',False)==r.get('branch_only',False)
+                  and old.get('compensated')==r.get('compensated'),'conflicting evidence')
             if old['wall_s']<r['wall_s']:
                 seen[key]=r
             continue
@@ -180,8 +181,7 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
     links=defaultdict(list)
     for item in facts:
         links[item['group'],item['parent']].append(item)
-    prev=next((e for e in reversed(past) if e['measurement']['keep']
-               and e['output']==state['state']),None)
+    prev=sequences.previous(state,past)
     applicable=list(sequences.matches(state,facts,past))
     ranking=[]
     for action in actions:
@@ -194,8 +194,10 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
         tradeoffs=defaultdict(set)
         targets=defaultdict(set)
         values=[]
+        unpriced=[]
         for group,rows in groups.items():
             prices_in_group=[]
+            gains_in_group=[]
             if all(r['measurement']['keep'] for r in rows):
                 successes.append(group)
             else:
@@ -205,14 +207,16 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
                 # Compare independent groups, never the number of copies.
                 m=r['measurement']
                 if m['outcome']=='regression' and tuple(r['signature'])==signature(state):
-                    for worse in active.keys() & set(m['worsened']):
+                    for worse in (active.keys() & set(m['worsened'])) | set(m['new']):
                         for cleared in active.keys() & set(m['cleared']):
                             tradeoffs[worse,cleared].add(group)
                 weights={k:1+int(k in compensation) for k in active}
                 def gain(x):
                     return sum(weights[k]*max(-1.,x['gain_by_check'].get(k,0)) for k in active)/sum(weights.values())
+                # Price the excess against the available envelope, not against
+                # the edit's own growth. One percent is a scale floor only.
                 risk=(int(not r['measurement']['keep'])+
-                      max(0.,r['area_growth']-headroom)/max(.000001,r['area_growth']))
+                      max(0.,r['area_growth']-headroom)/max(.01,headroom))
                 drift=[]
                 for k,d in active.items():
                     need=d[0]/state['period_ps'] if len(d)==3 else d[0]
@@ -234,9 +238,11 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
                         # Historical successor for inspection only. Execution
                         # value is costed once over the reachable sequence.
                         targets[digest(q['action']),tuple(q['signature'])].add(group)
+                gains_in_group.append(score)
                 prices_in_group.append(score/(1+r['wall_s']/common_price))
             values.append(mean(prices_in_group))
-        failed=[e for e in past if not e['measurement']['keep']]
+            unpriced.append(mean(gains_in_group))
+        failed=[e for e in past if not sequences.retained(e)]
         here=[e for e in failed if e['parent']==state['state']]
         repeated=any(e['action']==action for e in here)
         similar=sum(e['action']['op']==action['op'] and set(e['signature'])&active.keys()!=set()
@@ -250,14 +256,18 @@ def proposals(state, actions, facts, past, *, headroom, compensation=()):
         guards=[dict(protect=k,cleared=c,groups=sorted(gs))
                 for (k,c),gs in sorted(tradeoffs.items())]
         downside=max((len(z['groups']) for z in guards),default=0)
-        if downside and score>0:
-            score*=max(0,len(successes)-downside)/(len(successes)+downside)
+        guard_factor=(max(0,len(successes)-downside)/(len(successes)+downside)
+                      if downside else 1.)
+        if score>0:
+            score*=guard_factor
         supported=bool(hit) and len(successes)>=2 and not repeated and score>0
         successor=max(targets,key=lambda k:len(targets[k])) if targets else None
         ranking.append(dict(action=action,exact=bool(hit),support=sorted(successes),
                  failures=sorted(negative),same_state_failed=repeated,related_failures=similar,
                  prior_partial_without_repeat_evidence=repeated_partial,
-                 score=round(score,8),sufficient=supported,tradeoffs=guards,
+                 score=score,sufficient=supported,tradeoffs=guards,
+                 sequence_gain=median(unpriced) if unpriced else 0.,
+                 evidence_factor=guard_factor/(1+similar+int(repeated_partial)),
                  forecast=(next(x['action'] for x in facts if digest(x['action'])==successor[0])
                            if successor and len(targets[successor])>=2 else None)))
     return sorted(ranking,key=lambda r:(r['same_state_failed'],-r['score'],len(r['failures']),
@@ -285,10 +295,11 @@ def recovery_menu(state, isolated, actions, pool, past, *, group, scope, headroo
         return []
     facts=independent(state,pool,past,group,scope)
     compatible=[r for r in sequences.matches(state,facts,past[:-1])
-                if r['action']==last['action'] and r['measurement']['keep']]
+                if r['action']==last['action']]
     by_source=defaultdict(list)
     for q in facts:
-        if tuple(q['signature'])==signature(mid) and any(sequences.linked(r,q) for r in compatible):
+        if tuple(q['signature'])==signature(mid) and any(
+                sequences.linked(r,q) or sequences.branch_linked(r,q) for r in compatible):
             by_source[q['group']].append(q)
     permitted=[]
     for a in actions:
@@ -297,7 +308,7 @@ def recovery_menu(state, isolated, actions, pool, past, *, group, scope, headroo
         positives=[]
         for group_id, rows in by_source.items():
             examples=[q for q in rows if q['action']==a]
-            if examples and all(q['measurement']['keep'] and q['area_growth']<=headroom
+            if examples and all(sequences.retained(q) and q['area_growth']<=headroom
                                 and q['gain_by_check'].get('SS.setup',0)>0 for q in examples):
                 positives.append(group_id)
         if len(positives)>=2 and authorize(a,mid) is True:
@@ -333,15 +344,26 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
     # Explain omissions without pruning the agent's allowed parameter choices.
     # Exact, measured cross-effects may qualify even for an indirect target.
     for x in ranked:
+        e=x.get('engineering')
+        prefix=diagnostics.get('engineering',{}).get('prefix')
+        reference=bool(prefix and feedback_engineering.reference_value(e)>0)
         if x['same_state_failed']:
             x['omit_reason']='already_tried_here'
         elif x['prior_partial_without_repeat_evidence']:
-            x['omit_reason']='no_repeat_evidence'
+            # A paired third-step result on the *same order* may inform
+            # advice about a repeat, but is never an execution witness.
+            if reference and e['clear_sources']>=2 and not e['risk_sources']:
+                x['local_omit_reason']='no_repeat_evidence'
+            else:
+                x['omit_reason']='no_repeat_evidence'
         elif (targets and not x['exact'] and
               state['deficits'].keys().isdisjoint(targets(x['action']))):
             x['omit_reason']='incidental_effect_only'
         elif not x['support']:
-            x['omit_reason']='no_positive_source'
+            if reference and not x['failures']:
+                x['local_omit_reason']='no_positive_source'
+            else:
+                x['omit_reason']='no_positive_source'
         elif arm=='TEHM' and x['score']<=0:
             x['omit_reason']='expected_gain_insufficient'
     review=warning=None
@@ -349,7 +371,7 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
         if (arm=='TEHM' and x['tradeoffs'] and warning is None
                 and x.get('omit_reason') in ('no_positive_source','expected_gain_insufficient')):
             warning=max(x['tradeoffs'],key=lambda z:len(z['groups']))
-        if 'omit_reason' in x:
+        if 'omit_reason' in x or 'local_omit_reason' in x:
             continue
         valid=x['exact'] and len(x['support'])>=2
         if (local_left>0 and valid and (arm=='RECIPE' or x['sufficient'])
@@ -358,7 +380,7 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
         if arm=='TEHM' and review is None and x['support'] and x['score']>0:
             review=x
     advice=(feedback_engineering.suggestion(ranked)
-            if diagnostics.get('engineering',{}).get('prefix') else None)
+            if not review and not warning and diagnostics.get('engineering',{}).get('prefix') else None)
     if not online_left:
         if advice:
             diagnostics['engineering']['unissued_reference']=advice

@@ -10,6 +10,7 @@ from asap7_sta_audit import check, read, save, sha
 from feedback_book import Book
 from feedback_compensation import assess, settle
 from feedback_planner import digest, make_fact, read_state
+from feedback_sequences import settlement_view
 
 
 def measured_facts(host, ctx, root, folder, episode, group, scope):
@@ -84,6 +85,10 @@ def measured_facts(host, ctx, root, folder, episode, group, scope):
         check(ev['active_odb'] == retained['odb_sha256'] and ev['verified_retained'] is True
               and ev['active'] == read_state(retained)
               and ev['rolled_back'] is (not keep), 'retained state drift')
+        if fact.get('branch_only'):
+            # Downstream recovery sees the reverified compound outcome in a
+            # separate field, never a fabricated retained single edge.
+            fact=settlement_view(verified[-1],fact,result)
         verified.append(fact)
     check(pending is None, 'unfinished isolated trial')
     final = read_state(retained)
