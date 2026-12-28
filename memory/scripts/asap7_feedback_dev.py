@@ -14,6 +14,7 @@ import traceback
 from dataclasses import replace
 
 import asap7_feedback_eda as eda
+import asap7_engineering as engineering
 import feedback_planner as planner
 import feedback_compensation as scratch
 import feedback_coupling as paths
@@ -191,8 +192,33 @@ def carry():
     prepare()
 
 
-def prepare(*,stream=False):
+def engineering_index(projects):
+    index=engineering.compile_study(E.base)
+    index['scope']=group_profile()
+    index['targets']={n:dict(owner=engineering.identity(p),odb=p['odb_sha256'],
+                             period=p['pressure']['stress_ps'],design=p['design'])
+                      for n,p in projects.items()}
+    return index
+
+
+def engineering_view(reg,ctx,group,root):
+    if not reg.get('engineering_ranking'):
+        return []
+    name='engineering.json'
+    check(reg['joint_planning'] and not reg['carry_prior'] and not reg['formal_launch_allowed']
+          and not reg['write_back'] and reg['strict']=='UNKNOWN'
+          and reg['inputs'][name]==sha(ROOT/name),'unbound engineering index')
+    index=read(ROOT/name)
+    target=index['targets'][ctx.name]
+    check(target['design']==group and target['odb']==root['odb_sha256']
+          and target['period']==ctx.period_ps and ctx.binding==root['binding']
+          and index['scope']==reg['scope']==group_profile(),'wrong engineering target')
+    return engineering.view(index,target['owner'],root['odb_sha256'])
+
+
+def prepare(*,stream=False,engineering_ranking=True,offline=False):
     snap=validate()
+    check(not offline or not (stream or carrying()),'offline smoke requires a fresh fixed history')
     check(not stream or not carrying(),'a stream must start in a new isolated snapshot')
     tasks=inputs()
     pool=acquire()
@@ -200,6 +226,9 @@ def prepare(*,stream=False):
         (ROOT/k).mkdir()
     files={'experience.json':pool,'phase/budget.json':dict(caps={},reserve={},halt_on_unknown_usage=True),
            'agent-budget.json':episode_budget()}
+    engineering_ranking=engineering_ranking and not carrying()
+    if engineering_ranking:
+        files['engineering.json']=engineering_index(read(INVENTORY)['projects'])
     for key,obj in files.items():
         save(ROOT/key,obj)
         (ROOT/key).chmod(0o400)
@@ -212,19 +241,21 @@ def prepare(*,stream=False):
         stream_policy=('After all arms finish a design, append every measured TEHM trial to '
                        'the isolated DEV journal for both memory arms. No promotion.' if stream else None),
         source_snapshot=sha(SOURCE/'registration.json'),inventory=sha(INVENTORY),
-        inputs={k:sha(ROOT/k) for k in files},menu=MENU,max_online=LIMIT,max_edits=LIMIT,
-        joint_planning=not carrying(),temporary_setup_growth=scratch.MAX_GROWTH,
-        available_online=LIMIT-int(carrying()),carry_prior=carrying(),
+        inputs={k:sha(ROOT/k) for k in files},menu=MENU,max_online=0 if offline else LIMIT,max_edits=LIMIT,
+        joint_planning=not carrying(),engineering_ranking=engineering_ranking,
+        temporary_setup_growth=scratch.MAX_GROWTH,
+        available_online=0 if offline else LIMIT-int(carrying()),carry_prior=carrying(),offline=offline,
         model='deepseek-flash',implicit_retries=0,
         permits='Only stage-local reversible experiments. No promotion and no signoff edits.',
         conditions='Use a shared measured GRT start per design. Re-measure both views per action. '
                    'Local selection requires matching active failures and at least two distinct positive source IPs. '
                    'R2G solves through the common agent. RECIPE uses exact stage matches by count, then menu order. '
-                   'TEHM ranks linked changes. With no qualified local move, ask the same agent. '
+                   'TEHM ranks linked changes. With no qualified local move, ask the same agent if online. '
                    'Stop if clear, on an explicit stop, or at the same edit or online limit. No retries.',
         measurements='Remaining initial corner-check pairs and mean normalized severity, WNS/TNS, area, new faults, '
                    'tokens per actual request, tool seconds. Global-route estimates only. Keep interrupted cases.',
-        history='Isolated recorded stage evidence, common history. No task serves its own outcomes. '
+        history='Common execution witnesses. TEHM may also consult separate source-filtered stage pairs for '
+                'ranking only. This is a DEV integration, not a matched-history comparison. '
                 'New feedback is private to a task until later independent review.',
         formal_launch_allowed=False,strict='UNKNOWN',write_back=False,paper_data=False)
     save(REG,plan)
@@ -238,6 +269,9 @@ def registration():
     check(sha(REG)==(ROOT/'protocol.sha256').read_text().strip() and validate()==reg['snapshot']
           and reg['menu']==MENU and reg['tasks']==inputs() and reg['inventory']==sha(INVENTORY)
           and reg['joint_planning'] is (not carrying()) and reg['temporary_setup_growth']==scratch.MAX_GROWTH
+          and reg['engineering_ranking'] is ('engineering.json' in reg['inputs'])
+          and reg['max_online']==(0 if reg['offline'] else LIMIT)
+          and reg['available_online']==reg['max_online']-int(carrying())
           and reg['source_indices']==verify_coverage(SOURCE,read(SOURCE/'registration.json'))
           and reg['stream_order'] in ([],sorted(reg['tasks'])) and reg['write_back'] is False
           and reg['formal_launch_allowed'] is False and reg['scope']==group_profile()
@@ -333,6 +367,7 @@ def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
     pending=None
     isolated_used=False
     joint=reg['joint_planning']
+    guidance=engineering_view(reg,ctx,group,root) if arm=='TEHM' else []
     check(not (joint and reg['carry_prior']),'cannot reinterpret a carried decision')
     stop='edit_limit'
     while len(local)<LIMIT:
@@ -351,9 +386,16 @@ def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
             check(arm=='TEHM' and offer['eligible'] and offer==pending[1],'compensation no longer admissible')
             decision=dict(route='local',action=offer['action'],state=state['state'],isolation=offer)
         else:
-            decision=planner.decide(state,MENU,book,local,group=group,scope=reg['scope'],arm=arm,
+            # A confirmed compound settlement is context for ranking only.
+            # Do not rewrite the rejected first action or any stored fact.
+            context=local
+            if (guidance and local and local[-1].get('branch_only') and events
+                    and events[-1].get('settlement',{}).get('keep') and events[-1]['active']==state):
+                context=local[:-1]+[dict(local[-1],compensated=True)]
+            decision=planner.decide(state,MENU,book,context,group=group,scope=reg['scope'],arm=arm,
                     headroom=headroom(ctx,row),authorize=allowed,targets=targets,observation=observation,
-                    online_left=reg['available_online']-calls,local_left=LIMIT-len(local),compensation=compensation)
+                    online_left=reg['available_online']-calls,local_left=LIMIT-len(local),compensation=compensation,
+                    engineering=guidance)
         ev=dict(i=len(events)+1,decision=decision,from_odb=parent['odb_sha256'],before=state)
         if observation is not None:
             ev['coupling']=observation
@@ -364,6 +406,7 @@ def evaluate(folder,ctx,group,arm,reg,events,*,snapshot=None):
         if decision['route']=='local':
             action=decision['action']
         else:
+            check(not reg.get('offline') and calls<reg['available_online'],'no online grant')
             if g is None:
                 g=gateway(folder)
             check(g.remaining()==LIMIT-calls and calls<reg['available_online'],'bad grant')
@@ -515,8 +558,9 @@ def run(mode):
 if __name__=='__main__':
     os.umask(0o077)
     cmd,*args=sys.argv[1:]
-    if cmd in ('prepare','prepare-stream') and not args:
-        prepare(stream=cmd=='prepare-stream')
+    if cmd in ('prepare','prepare-stream','prepare-no-engineering','prepare-offline') and not args:
+        prepare(stream=cmd=='prepare-stream',engineering_ranking=cmd!='prepare-no-engineering',
+                offline=cmd=='prepare-offline')
         sys.exit(run('initial'))
     if cmd=='carry' and not args:
         carry()
@@ -529,4 +573,4 @@ if __name__=='__main__':
             sys.exit(0)
         if args[1] in ARMS:
             sys.exit(cell(*args))
-    raise SystemExit('prepare | prepare-stream | carry | compare')
+    raise SystemExit('prepare | prepare-stream | prepare-no-engineering | prepare-offline | carry | compare')

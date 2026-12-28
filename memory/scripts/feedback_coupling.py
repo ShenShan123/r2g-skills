@@ -111,7 +111,10 @@ def _paths(metrics, data, bindings):
     for r in data['checks']:
         path=r['source_path']
         endpoint=r['endpoint']
-        check(isinstance(endpoint,str) and endpoint and r['type']=='check' and r['path_type']=='max' and r['path_group']=='core_clk'
+        output=(r['type']=='output_delay' and r.get('target_clock')=='core_clk'
+                and path[-1]['instance']=='' and endpoint in bindings and '/' not in endpoint)
+        check(isinstance(endpoint,str) and endpoint and (r['type']=='check' or output)
+              and r['path_type']=='max' and r['path_group']=='core_clk'
               and r['startpoint']==path[0]['pin'] and endpoint==path[-1]['pin']
               and endpoint not in seen and type(r['slack']) in (int,float)
               and -1<r['slack']<0, 'wrong path')
@@ -232,6 +235,24 @@ def _bindings(path):
     return records
 
 
+def _utilization(directory, row, slow):
+    """Only use the same measured occupancy in both sealed reports."""
+    try:
+        fast=(directory/'FF.log').read_bytes()
+        if sha256(fast).hexdigest()!=row['artifacts']['FF.log']:
+            return None
+        pattern=r'^Design area (\d+) um\^2 (\d+)% utilization\.$'
+        values=re.findall(pattern,slow,re.M)
+        if len(values)!=1 or values!=re.findall(pattern,fast.decode(),re.M):
+            return None
+        area,percent=map(int,values[0])
+        if 0<percent<100 and all(row['metrics'][corner]['rounded_area_um2']==area for corner in ('SS','FF')):
+            return percent/100
+    except _ERRORS:
+        pass
+    return None
+
+
 def observe(directory, row):
     """Use only the primary SS receipt and sidecars sealed with this exact layout."""
     d=Path(directory).resolve()
@@ -252,6 +273,9 @@ def observe(directory, row):
         if not row['metrics']['SS']['setup_count']:
             return from_reports(row,log,None)
         check(inline().strip() in (d/'SS.tcl').read_text(),'wrong inline producer')
-        return from_reports(row,log,read(d/'joint-paths.json'),_bindings(d/'joint-bindings.tsv'))
+        result=from_reports(row,log,read(d/'joint-paths.json'),_bindings(d/'joint-bindings.tsv'))
+        if result['status']=='MEASURED':
+            result['utilization']=_utilization(d,row,log)
+        return result
     except _ERRORS:
         return _empty(row)

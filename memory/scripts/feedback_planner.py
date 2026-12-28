@@ -10,6 +10,7 @@ import math
 from collections import defaultdict
 from statistics import mean, median
 import feedback_sequences as sequences
+import feedback_engineering
 
 CORNERS = ('SS', 'FF')
 
@@ -305,7 +306,8 @@ def recovery_menu(state, isolated, actions, pool, past, *, group, scope, headroo
 
 
 def decide(state, actions, pool, past, *, group, scope, headroom, arm,
-           authorize, online_left, local_left, compensation=(), targets=None, observation=None):
+           authorize, online_left, local_left, compensation=(), targets=None, observation=None,
+           engineering=()):
     """Choose on every new physical state. Never auto-execute a forecast."""
     check(arm in ('TEHM','RECIPE','R2G') and group and scope, 'missing binding')
     check(state['area_ok'] is True, 'invalid initial state')
@@ -318,6 +320,11 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
     if arm=='TEHM' and observation is not None:
         sequences.rerank(state,actions,candidates,past,ranked,observation=observation,
                          remaining=local_left,headroom=headroom)
+    diagnostics={}
+    if arm=='TEHM' and engineering:
+        trace=feedback_engineering.rank(state,ranked,engineering,past,observation,headroom,local_left)
+        if trace:
+            diagnostics['engineering']=trace
     if arm=='RECIPE':
         # Matched DEV ablation: exact lookup, a fixed ordering by independent
         # positive support, ties by the common menu. No forecast or risk ranking.
@@ -347,16 +354,22 @@ def decide(state, actions, pool, past, *, group, scope, headroom, arm,
         valid=x['exact'] and len(x['support'])>=2
         if (local_left>0 and valid and (arm=='RECIPE' or x['sufficient'])
                 and authorize(x['action'],state) is True):
-            return dict(route='local',action=x['action'],state=state['state'],ranking=ranked)
+            return dict(route='local',action=x['action'],state=state['state'],ranking=ranked,**diagnostics)
         if arm=='TEHM' and review is None and x['support'] and x['score']>0:
             review=x
+    advice=(feedback_engineering.suggestion(ranked)
+            if diagnostics.get('engineering',{}).get('prefix') else None)
     if not online_left:
-        return dict(route='stop',reason='online_limit',ranking=ranked)
+        if advice:
+            diagnostics['engineering']['unissued_reference']=advice
+        return dict(route='stop',reason='online_limit',ranking=ranked,**diagnostics)
+    if advice:
+        return dict(route='assisted',ranking=ranked,hint=advice,**diagnostics)
     if review:
-        return dict(route='assisted',ranking=ranked,
+        return dict(route='assisted',ranking=ranked,**diagnostics,
                     hint=dict(action=review['action'],independent_gains=len(review['support']),
                               negative_groups=len(review['failures']),same_failures=review['exact']))
     if warning:
-        return dict(route='assisted',ranking=ranked,
+        return dict(route='assisted',ranking=ranked,**diagnostics,
                     hint=dict(protect=[warning['protect']],historical_tradeoff=[warning['cleared']]))
-    return dict(route='solve',ranking=ranked)
+    return dict(route='solve',ranking=ranked,**diagnostics)

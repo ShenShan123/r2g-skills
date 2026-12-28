@@ -43,6 +43,20 @@ FEEDBACK_DONE
     return row,log,dict(checks=checks),bindings
 
 
+@pytest.mark.parametrize('change', ['valid','wrong_clock','not_port','unbound','wrong_edge'])
+def test_output_endpoint_requires_bound_top_level_port(sample,change):
+    row,log,data,bindings=sample
+    r=data['checks'][0]
+    r.update(type='output_delay',target_clock='core_clk',endpoint='data[0]')
+    r['source_path'][-1].update(instance='',pin='data[0]')
+    bindings['data[0]']=dict(net='net2',driver='drv')
+    if change=='wrong_clock':r['target_clock']='other'
+    if change=='not_port':r['source_path'][-1]['instance']='cell'
+    if change=='unbound':del bindings['data[0]']
+    if change=='wrong_edge':r['path_type']='min'
+    assert from_reports(*sample)['status']==('MEASURED' if change=='valid' else 'UNKNOWN')
+
+
 def test_distinguish_transition_pin_shared_net_driver_and_other_edge(sample):
     result=from_reports(*sample)
     assert result['status']=='MEASURED' and result['endpoints']==3
