@@ -14,9 +14,10 @@ import pytest
 
 SCRIPTS = Path(__file__).parents[1] / 'scripts'
 sys.path.insert(0, str(SCRIPTS))
+from experiment_paths import RUNS
 import t2_freepdk45_unknown_skip as S
 
-ROOT = Path('/data1/zhangdy/tehm-experiments/t2-freepdk45-main50-adamem-20261022-r3')
+ROOT = RUNS / 't2-freepdk45-main50-adamem-20261022-r3'
 
 
 def input_source(name):

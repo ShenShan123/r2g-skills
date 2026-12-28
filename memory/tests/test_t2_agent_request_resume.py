@@ -6,6 +6,7 @@ import sys
 import pytest
 
 sys.path[:0]=[str(Path(__file__).parents[1]/'scripts'),str(Path(__file__).parents[1])]
+from experiment_paths import RUNS
 import t2_agent_request_resume as R
 import t2_agent_dispatch as D
 import t2a_construct as C
@@ -204,7 +205,7 @@ def test_new_frozen_policy_requires_opt_in_entrypoint(tmp_path,monkeypatch):
 def test_real_reme_checkpoint_replay_with_mocked_retry_preserves_five_cached_responses(tmp_path,monkeypatch):
     import shutil
     import t2_agent_new_methods as M
-    source=Path('/data2/zhangdy/tehm-experiments/t2-agent9-followup8-20261021-r5/folds/C00876/controls')
+    source=RUNS / 't2-agent9-followup8-20261021-r5/folds/C00876/controls'
     if not source.exists():pytest.skip('Recorded ReMe case not available')
     root=tmp_path/'controls';shutil.copytree(source,root)
     project=root/'construction/REME';rev=tmp_path/'revision';rev.mkdir()
@@ -260,7 +261,7 @@ def test_reasoningbank_heading_colon_is_lossless_transport_compatibility(colon):
 
 def test_real_reasoningbank_returned_answers_parse_without_reissuing_requests():
     from t2_agent_new_methods import parse_rb
-    root=Path('/data2/zhangdy/tehm-experiments/t2-agent9-followup8-20261021-r5/folds/C00237/controls/construction/REASONINGBANK')
+    root=RUNS / 't2-agent9-followup8-20261021-r5/folds/C00237/controls/construction/REASONINGBANK'
     paths=[root/'extract-000.answer.json',root/'extract-001.answer.json']
     before={str(p):R.sha(p) for p in paths}
     for p in paths:
@@ -270,7 +271,7 @@ def test_real_reasoningbank_returned_answers_parse_without_reissuing_requests():
 
 
 def test_native_method_delta_changes_only_colon_delimiters():
-    base=Path('/data2/zhangdy/tehm-experiments/t2-agent9-followup8-20261021-r5/code/memory/scripts/t2_agent_new_methods.py')
+    base=RUNS / 't2-agent9-followup8-20261021-r5/code/memory/scripts/t2_agent_new_methods.py'
     current=Path(__file__).parents[1]/'scripts/t2_agent_new_methods.py'
     assert base.read_text().count(R.RB_OLD)==1
     assert base.read_text().replace(R.RB_OLD,R.RB_NEW,1)==current.read_text()
@@ -311,7 +312,7 @@ def test_successful_explicit_retry_is_recognised_but_tampering_is_not(tmp_path):
 
 
 def test_actual_runaway_amem_reply_is_rejected_offline():
-    path=Path('/data2/zhangdy/tehm-experiments/t2-agent9-followup8-20261021-r5/folds/C02881/controls/construction/AMEM/evolution-0011.try0.response.json')
+    path=RUNS / 't2-agent9-followup8-20261021-r5/folds/C02881/controls/construction/AMEM/evolution-0011.try0.response.json'
     raw=R.load(path);text=raw['choices'][0]['message']['content']
     # The first string is complete, but a later context never terminates.
     prefix=text.split('"new_context_neighborhood": [',1)[1].lstrip()
@@ -325,7 +326,7 @@ def test_actual_runaway_amem_reply_is_rejected_offline():
 @pytest.mark.parametrize('repetitive',[False,True])
 def test_real_amem_failed_request_uses_one_explicit_summary_retry(tmp_path,monkeypatch,repetitive):
     import shutil
-    source=Path('/data2/zhangdy/tehm-experiments/t2-agent9-followup8-20261021-r5/folds/C02881/controls/construction/AMEM')
+    source=RUNS / 't2-agent9-followup8-20261021-r5/folds/C02881/controls/construction/AMEM'
     project=tmp_path/'controls/construction/AMEM';shutil.copytree(source,project)
     # Restore the original incident checkpoint in scratch; the live source now
     # includes the successful authorised recovery and must never be modified.

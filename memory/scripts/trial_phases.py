@@ -136,6 +136,22 @@ def compact(phases):
     return info
 
 
+def remap_parent(parent, changes, proof):
+    if parent['id']=='sky130hd_adder_mapping':
+        return changes=={'ADDER_MAP_FILE':''}
+    if parent['id']!='remap_defer_resize':
+        return False
+    b=parent.get('_binding',{})
+    expected={'ADDER_MAP_FILE':'','GPL_KEEP_OVERFLOW':'0.0'}
+    if changes.get('R2G_PIN_AVOID')=='1':
+        expected['R2G_PIN_AVOID']='1'
+        if not all(b.get('proof',{}).get(k) for k in ('results/6_final.def','drc/6_drc.lyrdb')):
+            return False
+    return (changes==expected and b.get('current')==proof['config_sha256']
+            and bool(b.get('pressure') and b.get('placement_log'))
+            and b.get('proof',{}).get('effective-config.json')==proof['hashes']['effective-config.json'])
+
+
 def structure_seed(project,manifest,current,options,trial,*,snapshot=None):
     """Recover a measured remap tradeoff, without granting any placement edit."""
     return _assess(project,manifest,current,options,trial,snapshot=snapshot,structure=True)
@@ -145,7 +161,7 @@ def compensation(project,manifest,current,options,trial,*,snapshot=None):
     return _assess(project,manifest,current,options,trial,snapshot=snapshot,structure=False)
 
 
-def joint_binding(project, pre_dir, live, proof, post, post_proof):
+def joint_binding(project, pre_dir, live, proof, post, post_proof, *, residual_goal=None):
     """Independently bind the archived failing state, rejected edit and restoration."""
     from continuity import recovery_id
     from t2a_runtime import _charged_recovery
@@ -167,16 +183,20 @@ def joint_binding(project, pre_dir, live, proof, post, post_proof):
     if matches!=[active/'r2g_action.json']:
         return
     pre,origin=read_transition(project,None,snapshot=pre_dir,verify_drc=True)
+    expected={'A8_drv_limits'} if residual_goal=='drv_recovery' else set()
+    if residual_goal is not None and (residual_goal not in ('drv_recovery','area_recovery')
+            or pre.get('failed_checks')!=['A6_setup']):
+        return
     if (pre.get('status')!='MEASURED_SIGNOFF' or pre['run']==post['run']
             or pre!={**live,'run':pre['run']} or origin['config_sha256']!=proof['config_sha256']
             or len({x['hashes']['drc_deck'] for x in (origin,proof,post_proof)})!=1
             or post['setup_violations']>pre['setup_violations']
             or post['hold_check']!='pass' or live['hold_check']!='pass'
-            or set(post['failed_checks'])-set(pre['failed_checks'])):
+            or (set(post['failed_checks'])-set(pre['failed_checks']))!=expected):
         return
     prior=pre.get('drc_counts') or {}
     counts=post.get('drc_counts') or {}
-    if not prior or any(n>prior.get(k,0) for k,n in counts.items()):
+    if (not prior and residual_goal is None) or any(n>prior.get(k,0) for k,n in counts.items()):
         return
     return {'pre_run':pre['run'],'recovery_action':action,'drc_before':prior,'drc_after':counts,
             'deck':proof['hashes']['drc_deck'],
@@ -225,6 +245,10 @@ def _assess(project, manifest, current, options, trial, *, snapshot,structure):
                 'stdcell_excess':phases['series']['finish']['area']-phases['limit'],
                 'resize_growth':phases.get('gp_timing_growth_um2'),
                 'cut_fraction':feedback['area_cut_pct_of_trial']['stdcell']/100}}
+        from stage_priority import measured
+        profile=measured(Path(project)/'backend'/post['run'],post,trial['verdict'])
+        if profile:
+            extra['tradeoff']['stage_profile']=profile
         from adaptive_repair import growth_profile
         extra['tradeoff']['growth']=growth_profile(phases)
         if joint:
@@ -254,16 +278,19 @@ def _assess(project, manifest, current, options, trial, *, snapshot,structure):
         if structure:
             # Geometry may change when synthesis changes. Never map these limits
             # to a resize-only proposal; the full envelope is checked again.
-            if (not manifest.get('engineer_executor') or changes!={'ADDER_MAP_FILE':''}
-                    or trial['rerun_from']!='synth' or parent['id']!='sky130hd_adder_mapping'
+            if (not manifest.get('engineer_executor') or not remap_parent(parent, changes, proof)
+                    or trial['rerun_from']!='synth'
                     or {a['metric'] for a in post['area_violations']}!=limits):
                 return None
             rejected_cfg=envelope.effective_config((rejected/'constraints/config.mk').read_text())
             if rejected_cfg!={**envelope.effective_config(cfg.decode()),**changes}:
                 return None
             actual=json.loads((Path(project)/'backend'/post['run']/'effective-config.json').read_bytes())
-            if actual['effective']['ADDER_MAP_FILE']['value']!='':
+            if any(actual['effective'][k]['value']!=val for k,val in changes.items()):
                 return None
+            if parent['id']=='remap_defer_resize':
+                extra['preserve']={k:v for k,v in changes.items() if k!='ADDER_MAP_FILE'}
+                extra['parent_proof']=parent['_binding']
             return {'kind':'remap_tradeoff','run_tag':live['run'],'limits':sorted(limits),
                     '_binding':{'trial_run':post['run'],'proof':phases['hashes'],
                         'current':proof['config_sha256'],'limits':sorted(limits),**extra}}

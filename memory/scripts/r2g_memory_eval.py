@@ -342,12 +342,21 @@ def final_verdict(proj, env, log):
                                  and rec.get('timing_tier') in ('clean', 'minor'))
     sdc = (proj / 'constraints/constraint.sdc').read_text(errors='replace')
     m = re.search(r'set\s+clk_period\s+([0-9.]+)', sdc)
-    rec['final_clk_period'] = float(m[1]) if m else None
+    # The staged SDC is in native Liberty units. For ASAP7, use the
+    # checked A9 result below and never interpret a raw ps number as ns.
+    is_asap7 = CFG.get('platform') == 'asap7'
+    rec['final_clk_period'] = float(m[1]) if m and not is_asap7 else None
     # acceptance checklist v1 (r2g_acceptance_checklist_v1_20261004.md): the outcome every report uses from
     # here on; the task clock is the source project's (A9). Per-check results stay on the record.
     if final:
         manifest_path = env.get('R2G_TASK_MANIFEST') or os.environ.get('R2G_TASK_MANIFEST')
-        if manifest_path:
+        if is_asap7:
+            # A legacy source SDC contains ps. With no task manifest A9 is UNKNOWN.
+            task = jload(proj/'manifest.json')
+            expected = task.get('expected_clock_period_ns')
+            if manifest_path and Path(manifest_path).resolve() != (proj/'manifest.json').resolve():
+                expected = None
+        elif manifest_path:
             expected = json.loads(Path(manifest_path).read_text()).get('expected_clock_period_ns')
         else:
             design, variant = proj.name.split('__')[:2]
@@ -360,7 +369,13 @@ def final_verdict(proj, env, log):
         rec['acceptance'] = {'accepted': bool(acc.get('accepted')), 'failed': acc.get('failed'),
                              'unknown': acc.get('unknown'),
                              'checks': {k: c.get('result') for k, c in (acc.get('checks') or {}).items()}}
-    rec['accepted'] = bool((rec.get('acceptance') or {}).get('accepted'))
+        if is_asap7 or acc.get('platform_scope', {}).get('platform') == 'asap7':
+            is_asap7 = True
+            rec['final_clk_period'] = (acc.get('checks') or {}).get('A9_task_clock', {}).get('detail', {}).get('final_period')
+            rec['platform_scope'] = acc.get('platform_scope')
+            rec['physical_clean'] = rec['signoff_clean'] = False
+            rec['technical_signoff'] = 'unqualified_asap7_signoff'
+    rec['accepted'] = not is_asap7 and bool((rec.get('acceptance') or {}).get('accepted'))
     if final and rec.get('signoff_rc') != 0:
         # Even artifact-identical cached reports are not a launch receipt for
         # checks refused/stopped at this episode's deadline.

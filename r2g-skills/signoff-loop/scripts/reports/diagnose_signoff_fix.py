@@ -303,7 +303,9 @@ def _route_layer_strategies(cfg: dict, exclude: set) -> list:
              "rationale": ("Global routing stays congested where more area cannot help: lower the "
                            "routing-layer capacity adjustment to 0.10 so global routing can use more "
                            "of each layer; detailed routing and DRC still decide."),
-             "config_edits": edits, "rerun_from": "route", "recheck": "route", "auto_apply": True}]
+             "config_edits": edits,
+             "rerun_from": ("floorplan" if os.getenv("R2G_ROUTE_POLICY")=="explicit-hook-v1" else "route"),
+             "recheck": "route", "auto_apply": True}]
 
 
 def _route_strategies(cfg: dict, exclude: set, *, to_floor: bool = False,
@@ -745,7 +747,8 @@ def _timing_plan(tcheck: dict, cfg: dict, exclude: set,
     # 10 ns) never relax on minor — that would change the task. (2026-09-29 AIC
     # cohort: shake128 stalled at minor after utilization_reduce.)
     relax_tiers = ("moderate", "severe", "minor") if fmax_mode else ("moderate", "severe")
-    if tier in relax_tiers and wns is not None:
+    fixed_clock = tcheck.get("fixed_clock") or cfg.get("PLATFORM") == "asap7"
+    if tier in relax_tiers and wns is not None and not fixed_clock:
         period = tcheck.get("clock_period_ns")
         if period:
             # Absorb the negative slack then add 5% margin (proven iccad2015
@@ -1570,10 +1573,13 @@ def _apply_tehm_v2(plan: dict, proj: Path, check: str, cfg: dict, drc, route, tc
     if str(_mem) not in sys.path:
         sys.path.insert(0, str(_mem))
     from tehm_v2 import policy as _P, state as _S
-    pol = json.loads(Path(os.environ["R2G_TEHM_V2_POLICY"]).read_text())
+    if str(_mem / "scripts") not in sys.path:
+        sys.path.insert(0, str(_mem / "scripts"))
+    from experiment_paths import relocated
+    pol = json.loads(relocated(os.environ["R2G_TEHM_V2_POLICY"]).read_text())
     if pol.get("schema") != "tehm-v2-policy-v1" or set(pol.get("mechanisms") or {}) != set(_P.MECHANISMS):
         raise ValueError("invalid TEHM-v2 policy file")
-    raw = Path(pol["index"]).read_bytes()
+    raw = relocated(pol["index"]).read_bytes()
     if hashlib.sha256(raw).hexdigest() != pol.get("index_sha256"):
         raise ValueError("TEHM-v2 evidence index hash mismatch")
     index = json.loads(raw)

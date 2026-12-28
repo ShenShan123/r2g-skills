@@ -28,9 +28,10 @@ def example():
                'config_delta': {'CORE_UTILIZATION': '17'},
                'pre_run_tag': 'pre-' + ident, 'post_run_tag': 'post-' + ident,
                'rolled_back': False,
-               'acceptance_result': {'accepted': True, 'acceptance': {'accepted': True,
+               'acceptance_result': {'accepted': True, 'judged_run': 'post-' + ident,
+                   'final_layout': True, 'acceptance': {'accepted': True,
                    'failed': [], 'unknown': []}, 'envelope': {'status': 'PASS'}}}
-        units.append({'unit_id': ident, 'source_handoff_id': ident, 'source_eligible': True,
+        units.append({'unit_id': ident, 'source_handoff_id': ident, 'source_eligible': True, 'episode_status': 'ACCEPTED',
                       'raw_row': raw, 'shared_label': {'admitted': True,
                           'outcome_class': 'admitted_positive', 'signature': 'drc:m3.2',
                           'binding': {'pre': 'KNOWN', 'post': 'KNOWN'},
@@ -46,6 +47,26 @@ def example():
     args = dict(plan=plan, situation=situation, cfg={'CORE_UTILIZATION': '20'},
                 units=units, index={'entries': entries}, exclude_families={'target'}, used=[])
     return choose, args
+
+
+@pytest.mark.parametrize('case', ['stale_run','no_tag','same_run','unfinished','technical','no_terminal',
+                                  'same_family','ambiguous_index','missing_knob','wrong_index_value'])
+def test_local_authority_needs_two_bound_complete_witnesses(case):
+    choose, a = example()
+    raw = a['units'][0]['raw_row']
+    result = raw['acceptance_result']
+    index = a['index']['entries']
+    if case=='stale_run': result['judged_run']='different'
+    if case=='no_tag': result.pop('judged_run')
+    if case=='no_terminal': a['units'][0].pop('episode_status')
+    if case=='same_run': raw['pre_run_tag']=raw['post_run_tag']
+    if case=='unfinished': result['final_layout']=False
+    if case=='technical': result['technical_signoff']=True
+    if case=='same_family': index[0]['ip_family']=index[1]['ip_family']
+    if case=='ambiguous_index': index.append(dict(index[0]))
+    if case=='missing_knob': index[0]['knob']='PLACE_DENSITY'
+    if case=='wrong_index_value': index[0]['after']=15
+    assert choose(**a)['candidate'] is None
 
 
 @pytest.mark.parametrize('value', ['17', '31'])

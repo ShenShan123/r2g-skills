@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from experiment_paths import relocated
 
 from t2_tehm_effective_state import load_registry as precondition_registry, resolve as resolve_preconditions
 
@@ -57,10 +58,16 @@ def whole_task_config_witness(unit):
     bound = lab.get('binding') or {}
     verdict = raw.get('acceptance_result') or {}
     acceptance = verdict.get('acceptance') or {}
-    return bool(unit.get('source_eligible') and lab.get('admitted') is True
+    return bool(unit.get('source_eligible') is True and lab.get('admitted') is True
                 and lab.get('outcome_class') == 'admitted_positive'
                 and bound.get('pre') == bound.get('post') == 'KNOWN'
-                and raw.get('pre_run_tag') and raw.get('post_run_tag')
+                and all(isinstance(raw.get(field),str) and raw[field].strip()
+                        for field in ('pre_run_tag','post_run_tag'))
+                and raw['pre_run_tag'] != raw['post_run_tag']
+                and verdict.get('judged_run') == raw['post_run_tag']
+                and verdict.get('final_layout') is True and not verdict.get('technical_signoff')
+                and not verdict.get('verification_stop') and not verdict.get('continuation_only')
+                and unit.get('episode_status') == 'ACCEPTED'
                 and lab.get('rolled_back') == {'status': 'KNOWN', 'value': False}
                 and raw.get('rolled_back') is False
                 and not any(raw.get(k) for k in ('sdc_edits', 'sdc_delta', 'env_edits', 'env_flags'))
@@ -78,7 +85,7 @@ def load_evidence(root, env):
     """
     from tehm.shared_import import verified_label
     from t2_shared_history import tehm_view
-    root = Path(root)
+    root = relocated(root)
     manifest = json.loads((root / 'shared/manifest.json').read_text())
     source = root / 'shared/shared_units.jsonl'
     if sha(source) != manifest['units_sha256']:
@@ -97,15 +104,17 @@ def load_evidence(root, env):
     for unit in exported:
         if {k: v for k, v in unit.items() if k != 'shared_evidence_proof'} != projected.get(unit['unit_id']):
             raise ValueError('Three-way import differs from shared history')
-        verified_label(unit)
-    policy_path = Path(env['R2G_TEHM_V2_POLICY'])
-    policy = json.loads(policy_path.read_text())
-    index_path = Path(policy['index'])
-    if sha(index_path) != policy['index_sha256']:
+        verified_label(unit, resolve_input=relocated)
+    policy_path = relocated(env['R2G_TEHM_V2_POLICY'])
+    policy_bytes = policy_path.read_bytes()
+    policy = json.loads(policy_bytes)
+    index_bytes = relocated(policy['index']).read_bytes()
+    index_sha = hashlib.sha256(index_bytes).hexdigest()
+    if index_sha != policy['index_sha256']:
         raise ValueError('Three-way evidence index changed')
-    index = json.loads(index_path.read_text())
-    refs = {'shared_units_sha256': sha(source), 'index_sha256': sha(index_path),
-            'policy_sha256': sha(policy_path), 'exclusions_sha256': sha(root / 'exclusions.json'),
+    index = json.loads(index_bytes)
+    refs = {'shared_units_sha256': sha(source), 'index_sha256': index_sha,
+            'policy_sha256': hashlib.sha256(policy_bytes).hexdigest(), 'exclusions_sha256': sha(root / 'exclusions.json'),
             'import_sha256': sha(root / 'tehm-import/source_export.jsonl')}
     return shared, index, {policy['task_ip_family']} if policy.get('task_ip_family') else set(), refs
 
@@ -159,7 +168,10 @@ def choose(*, plan, situation, cfg, units, index, exclude_families, used, effect
     result['direction_evidence'] = profile
     if any(profile[k] for k in ('harm', 'ineffective', 'unconfirmed', 'partial')):
         return abstain('conflicting_or_incomplete_historical_evidence')
-    groups, witnesses = set(), []
+    groups, families, witnesses = set(), set(), []
+    by_unit = {}
+    for entry in index.get('entries', []):
+        by_unit.setdefault(entry.get('unit_id'), []).append(entry)
     for unit in units:
         lab, raw = unit.get('shared_label') or {}, unit.get('raw_row') or {}
         if lab.get('signature') != signature: continue
@@ -170,8 +182,9 @@ def choose(*, plan, situation, cfg, units, index, exclude_families, used, effect
                                            historical_unit=unit)
         if any(historical[k]['status'] != 'KNOWN' or
                value(historical[k]['value']) != value(v) for k, v in before.items()): continue
-        matching = [e for e in index.get('entries', []) if e.get('unit_id') == unit['unit_id']
-                    and e.get('signature') == signature and e.get('ip_family') not in exclude_families]
+        matching = by_unit.get(unit['unit_id'], [])
+        if not matching or any(e.get('ip_family') in exclude_families for e in matching):
+            continue
         identities = {(e.get('source_group'), e.get('ip_family')) for e in matching}
         if len(identities) != 1: continue
         group, family = next(iter(identities))
@@ -179,8 +192,15 @@ def choose(*, plan, situation, cfg, units, index, exclude_families, used, effect
         if not whole_task_config_witness(unit):
             return {**abstain('matching_trial_not_verified_whole_task_success'),
                     'conflicting_exact_unit_id': unit['unit_id']}
-        groups.add(group); witnesses.append(unit['unit_id'])
-    if len(groups) < MIN_SOURCE_GROUPS:
+        if (len(matching)!=len(action) or {e.get('knob') for e in matching}!=set(action)
+                or any(e.get('signature')!=signature or e.get('outcome')!='admitted_positive'
+                       or 'after' not in e or value(e['after'])!=value(action[e['knob']])
+                       or (e['knob'] in (raw.get('config_before') or {})
+                           and ('before' not in e or value(e['before'])!=value(raw['config_before'][e['knob']])))
+                       for e in matching)):
+            return {**abstain('conflicting_exact_action_index'), 'conflicting_exact_unit_id':unit['unit_id']}
+        groups.add(group); families.add(family); witnesses.append(unit['unit_id'])
+    if min(len(groups),len(families)) < MIN_SOURCE_GROUPS:
         return {**abstain('insufficient_independent_exact_action_support'),
                 'witness_ids': sorted(set(witnesses)), 'source_groups': sorted(groups)}
     return {**result, 'choice': 'local_experience', 'reason': 'replicated_verified_procedure_trial',

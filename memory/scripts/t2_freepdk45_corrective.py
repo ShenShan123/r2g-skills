@@ -24,7 +24,7 @@ from t2_nb_firstlook import load,save,sha
 import t2a_envelope as E
 
 VERSION='freepdk45-shared-harness-correction-v1'
-SCRIPTS=('t2_agent_request_resume.py','t2_agent_verdict.py','t2_nb_followup.py',
+SCRIPTS=('experiment_paths.py','t2_agent_request_resume.py','t2_agent_verdict.py','t2_nb_followup.py',
          't2_freepdk45_main.py','t2_signoff_integrity.py','t2_freepdk45_corrective.py',
          't2_agent_memories.py','t2a_adapters.py')
 

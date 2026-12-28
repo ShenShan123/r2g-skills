@@ -139,6 +139,37 @@ def test_archive_survives_loss_of_original_input(tmp_path):
     assert p.verify()['passed']
 
 
+@pytest.mark.parametrize('damage', ['drop_event','drop_link','swap_links','replace_unit_id'])
+@pytest.mark.parametrize('action',['verify','export','snapshot'])
+def test_orphaned_evidence_cannot_lose_its_source_exclusion(tmp_path,damage,action):
+    pool=Pool(tmp_path/'pool')
+    for i in ('1','2'):
+        ingest(pool,tmp_path/i,[unit(i)],name='source'+i,role='TEST' if i=='1' else 'DEV')
+    with pool.connect() as c:
+        if damage=='drop_event':
+            c.execute('DELETE FROM events WHERE seq=2')
+        elif damage=='drop_link':
+            c.execute('DELETE FROM occurrences WHERE rowid=1')
+        elif damage=='swap_links':
+            ids=[r[0] for r in c.execute('SELECT variant_id FROM occurrences ORDER BY rowid')]
+            c.execute('UPDATE occurrences SET variant_id=CASE rowid WHEN 1 THEN ? ELSE ? END',ids[::-1])
+        else:
+            c.execute("UPDATE variants SET unit_id='other'")
+    with pytest.raises(ValueError):
+        if action=='export':
+            pool.export(tmp_path/'out',exclude_roles=['TEST'])
+        else:
+            getattr(pool,action)()
+    assert not (tmp_path/'out').exists() and not (pool.root/'HEAD.json').exists()
+
+
+def test_duplicate_payload_within_batch_cannot_lose_occurrence_count(tmp_path):
+    pool=Pool(tmp_path/'pool')
+    with pytest.raises(ValueError,match='duplicate'):
+        ingest(pool,tmp_path/'in',[unit(),unit()])
+    assert pool.verify()['experiences']==0
+
+
 def test_tampering_is_detected(tmp_path):
     p=Pool(tmp_path/'pool');ingest(p,tmp_path/'a',[unit()])
     with p.connect() as c:c.execute("UPDATE variants SET payload_json='{}'")

@@ -1,14 +1,277 @@
 {
   "schema": "tehm-engineer-skill-catalog-v1",
-  "catalog_revision": 3,
+  "catalog_revision": 8,
   "general_skill_platforms": [
     "sky130hd",
+    "asap7",
     "nangate45",
     "gf180"
   ],
-  "catalog_date": "2026-12-15",
+  "catalog_date": "2026-12-26",
   "orfs_reviewed_revision": "0c162cf5f558bdc5c191f2ccb509fb74314330ea",
+  "openroad_reviewed_revision": "49bd051a10f0dd5bb89eba9acf668e8362b883d8",
+  "openroad_reviews": {
+    "target_timing_path_group": {
+      "kind": "repair",
+      "requires": [
+        "timing_constraints_verified",
+        "failing_path_group_measured",
+        "repair_timing_path_group_supported"
+      ],
+      "reference": "Consider targeting the observed setup or hold path group. Bind the actual group from the current report. RSZ-225 means global fallback and invalidates a targeted trial.",
+      "verify": "Check the command and effective group. Shared endpoints require retesting every group, corner, DRV, area and routing.",
+      "source_ids": [
+        "openroad-pr-11502"
+      ]
+    },
+    "antenna_wire_recheck": {
+      "kind": "repair",
+      "requires": [
+        "post_drt_antenna_repair",
+        "diodes_inserted",
+        "repaired_nets_guide_only"
+      ],
+      "reference": "Restore detailed wires before the next antenna check. Verify the session actually rerouted changed nets. GRT-1256 or skipping reroute leaves that work to the caller.",
+      "verify": "Check connectivity and real wires, rerun antenna with applicable process rules and recheck DRC, LVS and timing. Do not repeat routing if the tool already rebuilt the wires.",
+      "source_ids": [
+        "openroad-pr-12608"
+      ]
+    },
+    "via_boundary_spacing": {
+      "kind": "diagnostic",
+      "requires": [
+        "same_routed_input",
+        "standalone_check_drc",
+        "metal_spacing_marker",
+        "routing_report_disagrees"
+      ],
+      "reference": "Inspect the GC context boundary for an imported via landing whose connecting wire is outside the window. This hypothesis alone cannot dismiss a spacing marker.",
+      "verify": "Compare rule, layer, box and net on the same ODB before and after the patch. Include both violating and legal spacings and keep independent full-deck checks.",
+      "source_ids": [
+        "openroad-pr-11698"
+      ]
+    },
+    "stubborn_tile_worker_growth": {
+      "kind": "performance",
+      "requires": [
+        "drt_stubborn_tiles",
+        "worker_marker_runaway_measured"
+      ],
+      "reference": "Profile marker growth within individual stubborn-tile workers. An iteration total cannot establish that one worker is diverging.",
+      "verify": "Compare shared builds with identical input, seed and threads. Check worker peak markers, connectivity, DRC, PPA, wall time, CPU and peak memory.",
+      "source_ids": [
+        "openroad-pr-12138"
+      ]
+    },
+    "standalone_tile_index": {
+      "kind": "performance",
+      "requires": [
+        "fresh_process",
+        "saved_odb",
+        "standalone_check_drc",
+        "timed_check"
+      ],
+      "reference": "Compare the standalone checker on identical saved databases. No routing, signoff or token benefit follows from a phase speedup.",
+      "verify": "Compare both report multisets with multiplicity, same options and threads. Include fallback, wall time, CPU and peak memory. Test in-session checks separately.",
+      "source_ids": [
+        "openroad-pr-12997"
+      ],
+      "upstream_only": {
+        "workload": "ISPD18 tests 1-10",
+        "threads": 16,
+        "repeats": 2,
+        "geomean_phase": 2.43,
+        "geomean_process": 2.234,
+        "asap7_measured": false
+      }
+    },
+    "standalone_marker_disagreement": {
+      "kind": "diagnostic",
+      "requires": [
+        "same_routed_input",
+        "standalone_check_drc",
+        "router_zero",
+        "standalone_nonzero"
+      ],
+      "reference": "Check clipping at tile boundaries and DB readback. Preserve all markers pending a same-input comparison with a corrected build.",
+      "verify": "Match layer, source, box and rule with full context. Retain known-violation controls and independent full-deck DRC.",
+      "source_ids": [
+        "openroad-pr-12623"
+      ]
+    },
+    "eco_resume_integrity": {
+      "kind": "diagnostic",
+      "requires": [
+        "routed_odb",
+        "native_drc_markers",
+        "unrouted_guided_nets"
+      ],
+      "reference": "After an ECO, marker-only rerouting can skip nets with guides but no wire. Check the initial routing iteration.",
+      "verify": "Verify design_is_routed and DRC. Do not import external GDS markers as native reroute authority.",
+      "source_ids": [
+        "openroad-pr-10800",
+        "openroad-pr-12136"
+      ]
+    },
+    "min_area_eol_cycle": {
+      "kind": "diagnostic",
+      "requires": [
+        "min_area_patch",
+        "repeated_adjacent_eol"
+      ],
+      "reference": "Inspect whether a minimum-area extension faces a neighboring line end. Consider clearance on the opposite side.",
+      "verify": "Verify new patch direction, minimum area, EOL and connectivity on the resulting wires.",
+      "source_ids": [
+        "openroad-pr-12521"
+      ]
+    },
+    "ripup_order": {
+      "kind": "diagnostic",
+      "requires": [
+        "iteration_zero",
+        "multiple_ripups",
+        "ineffective_order_shuffle"
+      ],
+      "reference": "Changing only OR_SEED cannot reorder nets when OR_K is zero. Inspect actual detailed_route arguments and rip-up count.",
+      "verify": "Require an authorized experiment, an active seed and nonzero swap count. Compare routing completion, violations and timing.",
+      "source_ids": [
+        "openroad-pr-665",
+        "openroad-pr-3631"
+      ]
+    },
+    "route_rc_hotpath": {
+      "kind": "performance",
+      "requires": [
+        "global_route_repair_design",
+        "buffer_insertion_measured"
+      ],
+      "reference": "Profile global-route buffering before considering a load-capacitance optimization. A build may already implement the shortcut.",
+      "verify": "Compare identical inputs and resulting loads, slew, timing, area and full flow cost.",
+      "source_ids": [
+        "openroad-pr-10507"
+      ]
+    },
+    "different_timing_corner": {
+      "kind": "diagnostic",
+      "requires": [
+        "routed_slew_violation",
+        "repair_corner_missing"
+      ],
+      "reference": "Verify the violating corner was loaded for resizing with matching RC. A later slow-corner report cannot establish the state used by a fast-only repair.",
+      "verify": "Bind each library and corner before both arms. Preserve the clock and recheck all corners, area and routing.",
+      "source_ids": [
+        "openroad-pr-2769",
+        "openroad-pr-8870",
+        "openroad-pr-9071"
+      ]
+    }
+  },
   "sources": {
+    "openroad-pr-11502": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/11502",
+      "reviewed_ref": "435b3fb7a540d8206f99d894e0fab14251e95c7a",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12608": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12608",
+      "reviewed_ref": "9274c892a0b9d61531d18ea7091303df35c74a54",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-11698": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/11698",
+      "reviewed_ref": "6f58d96ff7bc59817ec75511b7f8f2d7dcc8399b",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12138": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12138",
+      "reviewed_ref": "8252076461f4efca8a1bbaf601a3e63126534c9e",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12997": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12997",
+      "reviewed_ref": "8c219ff66cde6e013e7bcff73e61e616ae4036d5",
+      "reviewed_state": "open",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12623": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12623",
+      "reviewed_ref": "fc75757061e7e18f9cbe1f07039e497140d7da81",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-10800": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/10800",
+      "reviewed_ref": "11076807ab76819f0eb0000f698e0ac977db1240",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12136": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12136",
+      "reviewed_ref": "d1b1c56ac77952453c6fd57c0ec30c1ce4599e2e",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-12521": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/12521",
+      "reviewed_ref": "f54191e46d50e79bf00135c1124b2ad4524ff68f",
+      "reviewed_state": "merged",
+      "in_reviewed_build": false
+    },
+    "openroad-pr-665": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/665",
+      "reviewed_ref": "cf744a3734204ef12378150d429acf32af385ea4",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-3631": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/3631",
+      "reviewed_ref": "80ac27ab695648ecca82fb8d5f624ce7a6d56d43",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-8870": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/8870",
+      "reviewed_ref": "c271c6fe94b8e85d10c50bf3ac9cd80f5faaa71f",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-9071": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/9071",
+      "reviewed_ref": "f7ced4d6b85cf8fd4add88166269b095b979b1d2",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-2769": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/2769",
+      "reviewed_ref": "b99d7d2c3db8b72a3fc35da9bd6c3a203c3b8306",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
+    "openroad-pr-10507": {
+      "kind": "upstream_pull_request",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/pull/10507",
+      "reviewed_ref": "8ff372b0df3ac8c1b8ed4922a88d64aea020b1d0",
+      "reviewed_state": "merged",
+      "in_reviewed_build": true
+    },
     "orfs-ibex": {
       "kind": "upstream_example",
       "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/designs/sky130hd/ibex/config.mk"
@@ -48,6 +311,30 @@
     "openroad-global-routing": {
       "kind": "official_manual",
       "url": "https://openroad.readthedocs.io/en/latest/main/src/grt/README.html"
+    },
+    "openroad-cts": {
+      "kind": "official_manual",
+      "url": "https://openroad.readthedocs.io/en/latest/main/openroad/cts/README.html"
+    },
+    "orfs-cts": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/cts.tcl"
+    },
+    "openlane-cts-legalization": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenLane/issues/1746"
+    },
+    "openroad-layer-hotspots": {
+      "kind": "community_report",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/discussions/4672"
+    },
+    "orfs-asap7-fastroute": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/platforms/asap7/fastroute.tcl"
+    },
+    "orfs-sky130hd-fastroute": {
+      "kind": "upstream_implementation",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/platforms/sky130hd/fastroute.tcl"
     },
     "orfs-congestion-attempts": {
       "kind": "community_report",
@@ -132,6 +419,10 @@
     "orfs-wrap": {
       "kind": "upstream_implementation",
       "url": "https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/blob/master/flow/scripts/synth_wrap_operators.tcl"
+    },
+    "openroad-core-utilization": {
+      "kind": "official_manual",
+      "url": "https://github.com/The-OpenROAD-Project/OpenROAD/blob/master/src/ifp/README.md"
     }
   },
   "skills": [
@@ -316,12 +607,81 @@
         "Recheck setup, hold, area and full final acceptance"
       ],
       "risk": "Placement parasitics are an estimate. Extra buffering can create setup or congestion regressions.",
-      "reference": "Check actual slew and capacitance separately. Tune only the relevant margin against current parasitics and verify the routed result.",
+      "reference": "Group violating load pins by net. Check routed RC, vias and corner. Consider increasing only the failing margin. Watch buffer area and new violations.",
       "status": "reference_only",
       "source_ids": [
         "openroad-resizer",
+        "openroad-pr-8870",
+        "openroad-pr-9071",
         "orfs-variables"
       ]
+    },
+    {
+      "id": "cts_clock_tree_legalization",
+      "title": "Reserve legal placement sites for clock tree cells",
+      "signature": "cts:DPL-0036",
+      "observations_required": [
+        "Bound first detailed placement failure after clock_tree_synthesis and before CTS timing repair",
+        "Check active floorplan geometry, padding, and fixed obstructions before editing"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {"key": "CORE_UTILIZATION", "direction": "decrease", "unit": "percent", "rerun_from": "floorplan"}
+        ],
+        "recheck": "cts"
+      },
+      "verify": ["Recheck CTS legalization, skew, setup, hold, and full signoff within area caps"],
+      "risk": "More area may lengthen wires. Obstruction-aware CTS and clustering require observed blockers or excessive clock buffering and a supported, authorized interface.",
+      "reference": "The first legalization failed after building the clock tree. Check whitespace and obstructions near unplaced cells; consider floorplan headroom within the area caps. Skipping later timing repair cannot fix this step.",
+      "status": "reference_only",
+      "source_ids": ["openroad-cts", "openroad-padding", "orfs-cts", "openlane-cts-legalization"]
+    },
+    {
+      "id": "cts_post_repair_legalization",
+      "title": "Limit timing-repair growth before CTS re-legalization",
+      "signature": "cts:DPL-0036",
+      "observations_required": [
+        "First CTS legalization completed; failure occurs after repair_timing runs",
+        "Measure endpoint scope and any inserted buffers from the same CTS execution"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {"key": "TNS_END_PERCENT", "direction": "decrease", "unit": "percent", "rerun_from": "floorplan"},
+          {"key": "CORE_UTILIZATION", "direction": "decrease", "unit": "percent", "rerun_from": "floorplan"}
+        ],
+        "recheck": "cts"
+      },
+      "verify": ["Compare CTS buffer growth, both legalization steps, WNS/TNS, hold, and final signoff"],
+      "risk": "Narrowing the endpoint scope can leave setup violations. On this ORFS revision the same parameter can affect floorplan timing repair.",
+      "reference": "The first CTS legalization passed. If timing repair added cells before the second failed, test a narrower endpoint scope or more legal placement space. Recheck remaining timing after routing.",
+      "status": "reference_only",
+      "source_ids": ["orfs-cts", "openroad-resizer", "orfs-variables", "openlane-cts-legalization"]
+    },
+    {
+      "id": "routing_overflow_guided",
+      "title": "Use measured overflow and the active router setup",
+      "signature": "route:GRT-0116",
+      "also_applies_to": ["route:GRT-0232"],
+      "observations_required": [
+        "Fresh measured routing overflow and overloaded layers from the failing invocation",
+        "The source of routing layer capacity and the effective placement controls are known before editing"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {"key": "CORE_UTILIZATION", "direction": "decrease", "unit": "percent", "rerun_from": "floorplan"},
+          {"key": "PLACE_DENSITY", "direction": "decrease", "unit": "fraction", "rerun_from": "place"},
+          {"key": "GPL_ROUTABILITY_DRIVEN", "direction": "enable", "unit": "boolean", "rerun_from": "place"}
+        ],
+        "recheck": "route"
+      },
+      "verify": ["Confirm the edit reached OpenROAD, compare per-layer overflow, and rerun detailed routing and strict signoff"],
+      "risk": "Per-layer totals do not locate hotspots. Inspect congestion regions, pin access and blockages before a regional remedy. Inflating modeled routing capacity can hide detailed-route problems.",
+      "reference": "Compare total demand and capacity and locate the worst overflow regions on the measured layers. For broad pressure consider floorplan headroom; for local pressure inspect pins and blockages before choosing a change. Require zero overflow and detailed-route signoff.",
+      "status": "reference_only",
+      "source_ids": ["openroad-global-placement", "openroad-global-routing", "orfs-sky130hd-fastroute", "openroad-layer-hotspots", "orfs-congestion-attempts"]
     },
     {
       "id": "placement_congestion_relief",
@@ -914,6 +1274,37 @@
       "executor": "sky130hd-abc-cts-v1",
       "local_evidence": [],
       "automatic_execution": false
+    },
+    {
+      "id": "gpl_effective_overfill",
+      "title": "Recover from verified global placement overfill",
+      "signature": "place:GPL-0301",
+      "observations_required": [
+        "Bound GPL utilization above 100% consistent with effective movable and available area",
+        "An editable utilization-based floorplan with remaining headroom"
+      ],
+      "action": {
+        "kind": "select_config_edit",
+        "options": [
+          {
+            "key": "CORE_UTILIZATION",
+            "direction": "decrease",
+            "unit": "percent",
+            "rerun_from": "floorplan"
+          }
+        ],
+        "recheck": "place"
+      },
+      "verify": [
+        "Recheck placement feasibility, area growth, CTS, routing and timing"
+      ],
+      "risk": "A larger core can cost wirelength, timing and die area.",
+      "reference": "GPL demand exceeds available area after fixed cells and placement adjustments. Consider lowering core utilization within area limits. Changing placement density alone does not enlarge the core.",
+      "status": "reference_only",
+      "source_ids": [
+        "openroad-core-utilization",
+        "orfs-variables"
+      ]
     }
   ]
 }

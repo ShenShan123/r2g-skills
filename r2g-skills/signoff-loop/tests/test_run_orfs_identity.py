@@ -84,7 +84,7 @@ def test_workspace_paths_use_local_work_home_and_design_nickname():
 
 def test_success_without_collected_gds_fails_closed():
     src = RUN_ORFS.read_text()
-    assert 'if [[ $MAKE_STATUS -eq 0 ]] && ! ls "$BACKEND_DIR"/final/*.gds' in src
+    assert 'if [[ $MAKE_STATUS -eq 0 && ! -s "$BACKEND_DIR/final/6_final.gds" ]]' in src
 
 
 def test_hierarchical_block_configs_follow_staged_design_config():

@@ -166,6 +166,12 @@ def check_area(manifest: dict, metrics: dict) -> dict:
             unverified.append(m + ':missing_cap')
             continue
         if cap is None:
+            if 'soft_rel_increase' in spec:
+                target = _num(spec['soft_rel_increase'])
+                if target is None or target < 0 or not valid_area or not valid_ref:
+                    unverified.append(m + ':invalid_soft_target_or_measurement')
+                else:
+                    out[m]['soft_rel_increase'] = target
             continue                                          # declared unconstrained: measured, not limited
         cap = _num(cap)
         if cap is None or cap < 0:

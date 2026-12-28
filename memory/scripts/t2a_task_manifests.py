@@ -78,7 +78,10 @@ def task_manifest(root,task):
     project=Path(task['project']);config=project/'constraints/config.mk'
     if Q.digest(config)!=task['config_sha256'] or Q.digest(project/'constraints/constraint.sdc')!=task['sdc_sha256']:
         raise ValueError('Qualification task inputs changed')
-    initial=E.effective_config(config.read_text());allow=allowlist(initial)
+    initial=E.effective_config(config.read_text())
+    if initial.get('PLATFORM')=='asap7' or task.get('platform')=='asap7':
+        raise ValueError('Use the ASAP7 ps-aware manifest instead of SKY130HD clock inference')
+    allow=allowlist(initial)
     sdc=(project/'constraints/constraint.sdc').read_text()
     clock=re.search(r'^\s*set\s+clk_period\s+([0-9.]+)',sdc,re.M)
     if not clock:raise ValueError('Unresolved fixed clock')

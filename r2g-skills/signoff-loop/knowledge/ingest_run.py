@@ -36,6 +36,9 @@ import situation
 import symptom
 import tool_versions
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts" / "extract"))
+import timing_units
+
 
 def _default_cli_db_path() -> Path:
     """Resolve the no-flag CLI target exactly like knowledge_db.connect()."""
@@ -112,6 +115,14 @@ def _read_staged_slacks(logs_dir: Path) -> dict:
     return out
 
 
+def _asap7_staged_ns(run: Path) -> dict:
+    # Read raw JSON for the bound run exactly once. Do not scale the already
+    # normalized PPA or use another run's stage data to fill a resume gap.
+    from extract_ppa import collect_timing_staged
+    metrics = timing_units.metrics_ns(collect_timing_staged(run))
+    return {k: v for k, v in metrics.items() if v < _SENTINEL}
+
+
 def backfill(cases_root: Path, conn: sqlite3.Connection) -> int:
     """Populate staged-slack + clock_period_ns columns for already-ingested runs
     by re-scanning each project's latest backend/RUN_*/logs/. Matches rows by
@@ -121,6 +132,25 @@ def backfill(cases_root: Path, conn: sqlite3.Connection) -> int:
     for proj in sorted(p for p in cases_root.iterdir() if p.is_dir()):
         rd = _latest_run_dir(proj)
         if rd is None:
+            continue
+        ppa_path = proj / "reports/ppa.json"
+        ppa = _read_json(ppa_path) or {}
+        timing, units = timing_units.verified_timing(proj, ppa)
+        if units is not None:
+            # A project can have multiple rows. Only the PPA-bound row is
+            # entitled to the current SDC and the corresponding stage metrics.
+            if units["status"] != "verified":
+                continue
+            slacks = _asap7_staged_ns(Path(ppa["run_dir"]))
+            clk = timing_units.clock_ns(proj, units)
+            finish = timing.get("setup_wns")
+            cur = conn.execute(
+                "UPDATE runs SET floorplan_setup_ws=?, place_setup_ws=?, finish_setup_ws=?, "
+                "clock_period_ns=? WHERE project_path=? AND run_id=? AND platform='asap7'",
+                (slacks.get("floorplan_setup_ws"), slacks.get("place_setup_ws"),
+                 finish if finish is not None and finish < _SENTINEL else None,
+                 clk, str(proj.resolve()), _compute_run_id(proj, ppa_path)))
+            updated += cur.rowcount
             continue
         slacks = _read_staged_slacks(rd / "logs")
         clk = _read_sdc_clk_period(proj)
@@ -1040,7 +1070,7 @@ def ingest(project: Path,
 
     ppa = _read_json(project / "reports" / "ppa.json") or {}
     summary = ppa.get("summary", {}) if isinstance(ppa, dict) else {}
-    timing = summary.get("timing", {}) if isinstance(summary, dict) else {}
+    timing, units = timing_units.verified_timing(project, ppa if isinstance(ppa, dict) else {})
     timing_staged = summary.get("timing_staged", {}) if isinstance(summary, dict) else {}
     power = summary.get("power", {}) if isinstance(summary, dict) else {}
     area = summary.get("area", {}) if isinstance(summary, dict) else {}
@@ -1050,6 +1080,22 @@ def ingest(project: Path,
     lvs = _read_json(project / "reports" / "lvs.json") or {}
     rcx = _read_json(project / "reports" / "rcx.json") or {}
     tcheck = _read_json(project / "reports" / "timing_check.json") or {}
+    if units is not None:
+        clk = timing_units.clock_ns(project, units)
+        timing_staged = (_asap7_staged_ns(Path(ppa["run_dir"]))
+                         if units["status"] == "verified" else {})
+        if (clk is None or tcheck.get("timing_units") != units or tcheck.get("clock_period_ns") != clk
+                or tcheck.get("run_tag") != ppa.get("run_tag")
+                or tcheck.get("wns_ns") != timing.get("setup_wns")
+                or tcheck.get("tns") != timing.get("setup_tns")
+                or "setup_wns" not in timing or "setup_tns" not in timing):
+            tcheck = {"tier": "unknown"}
+        if timing.get("setup_wns", 0) >= _SENTINEL:
+            timing = {}
+    else:
+        clk = _read_sdc_clk_period(project)
+        if clk is None:
+            clk = _to_float(cfg.get("CLOCK_PERIOD"))
     diag = _read_json(project / "reports" / "diagnosis.json") or {}
     # stage_log.jsonl lives inside backend/RUN_<timestamp>/.  Find the
     # most-recently-modified one, falling back to the legacy flat path.
@@ -1159,9 +1205,7 @@ def ingest(project: Path,
         "synth_hierarchical":     _coerce_bool_int(cfg.get("SYNTH_HIERARCHICAL")),
         "abc_area":               _coerce_bool_int(cfg.get("ABC_AREA")),
         "die_area":               cfg.get("DIE_AREA"),
-        "clock_period_ns":        (_read_sdc_clk_period(project)
-                                   if _read_sdc_clk_period(project) is not None
-                                   else _to_float(cfg.get("CLOCK_PERIOD"))),
+        "clock_period_ns":        clk,
         "extra_config_json":      json.dumps({
             k: v for k, v in cfg.items()
             if k not in {

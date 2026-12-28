@@ -105,6 +105,16 @@ def test_tm0_context_without_registration_is_rejected(ep):
                       SimpleNamespace(arm="TM0"))
 
 
+@pytest.mark.parametrize('version,adapter', [('other','TM0'),(M.VERSION,'EXPEL'),(M.VERSION,None)])
+def test_registered_consumer_needs_both_version_and_adapter(ep, version, adapter):
+    project, calls, _ = ep
+    env={**manifest(project),'R2G_TEHM_AGENT_CONSUMER':version}
+    with pytest.raises(ValueError,match='Unbound TEHM'):
+        T.strict_turns(H,project,"TM0",env,"unused",None,
+                       SimpleNamespace(arm=adapter) if adapter else None)
+    assert not calls
+
+
 @pytest.mark.parametrize("level", ["L1_EXECUTED_INTERVENTION", "L2_CONTROLLED_INTERVENTION"])
 def test_renderer_checks_level_and_selects_only_routed_witness(monkeypatch, level):
     """Synthetic renderer fixture, NOT an authority/causal-validation receipt."""
@@ -151,9 +161,10 @@ def test_renderer_checks_level_and_selects_only_routed_witness(monkeypatch, leve
             M.render_selected(conn, decision, sit, units)
 
 
-def test_frozen_delta_preserves_existing_nb_hooks_and_refuses_drift():
+def test_frozen_delta_preserves_existing_nb_hooks_and_refuses_drift(historical_r6):
     import t2_tehm_agent_rerun as R
-    base = Path("/data1/zhangdy/RTL/RTL_testbench/_r2g_eval/t2-nb-memory-followup-20261020-r6/folds/C00876/code")
+    queue = historical_r6 or Path("/data1/zhangdy/RTL/RTL_testbench/_r2g_eval/t2-nb-memory-followup-20261020-r6")
+    base = queue / "folds/C00876/code"
     for rel in ("memory/scripts/t2a_batch.py", "memory/scripts/t2a_runtime.py",
                 "memory/tehm/causal/mechanism.py"):
         original = (base / rel).read_text()

@@ -12,6 +12,7 @@ import types
 from conditional_selector import ConditionalSelector,ReferenceAssessment,digest,action_key,canonical
 import t2_agent_memories as M
 import t2a_envelope as E
+from experiment_paths import relocated
 from t2_tehm_execution_policy import (OBSERVED_TRIAL_SOURCE, edits, value, sha,
                                       trial_situation_fields, whole_task_config_witness)
 from t2_tehm_geometry_screen import load_geometry
@@ -123,7 +124,7 @@ class MenuMemory:
         cfg=E.effective_config(cfgpath.read_text())
         log=self.base.project/'reports/fix_log.jsonl'
         rows=[json.loads(s) for s in log.read_text().splitlines()] if log.exists() else []
-        flags=json.loads(Path(self.base.env['R2G_TEHM_V2_POLICY']).read_text())['mechanisms']
+        flags=json.loads(relocated(self.base.env['R2G_TEHM_V2_POLICY']).read_text())['mechanisms']
         receipt=self.base.inner.last_receipt or {}
         applicability=(receipt.get('decision') or {}).get('applicability')
         plan=observed_plan(plan=raw,situation=self.base.current_situation(),units=units,

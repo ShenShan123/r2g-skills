@@ -1,10 +1,11 @@
 {
-  "version":"open-engineering-v7",
+  "version":"open-engineering-v8",
   "authority":"optional_reference",
   "platform":"sky130hd",
   "automatic_execution":false,
   "checks":["effective config and actual tool command","setup and hold","stdcell, core and die vs original floorplan","full signoff, rollback and recovery verification"],
   "sources":{
+    "ppl":"https://openroad.readthedocs.io/en/latest/main/openroad/ppl/README.html",
     "booth":"https://github.com/YosysHQ/yosys/blob/main/passes/techmap/booth.cc",
     "adder":"https://github.com/The-OpenROAD-Project/OpenROAD-flow-scripts/discussions/3366",
     "rsz":"https://openroad.readthedocs.io/en/latest/main/openroad/rsz/README.html",
@@ -21,6 +22,7 @@
     "grt":"https://openroad.readthedocs.io/en/latest/main/openroad/grt/README.html"
   },
   "actions":{
+    "pin_spacing":{"when":"Exclude met3 supply conflicts at boundary pins using current geometry.","set":{"R2G_PIN_AVOID":"1"},"stage":"place","sources":["ppl"],"risk":"Track capacity and other spacing rules need full DRC."},
     "remap_booth":{"when":"Remap improved setup but exceeded cell area. Keep remap and try radix-4 Booth on variable products to reduce area.","set":{"ADDER_MAP_FILE":"","R2G_USE_BOOTH":"1"},"stage":"synth","sources":["booth","adder","variables"],"risk":"Product path and combined gain unknown. Check signed equivalence, routed timing and area."},
     "remap_defer_resize":{"when":"Target SUM delay by remapping. Keep timing weights but defer resize retention to limit cell growth.","set":{"ADDER_MAP_FILE":"","GPL_KEEP_OVERFLOW":"0.0"},"stage":"synth","sources":["gpl","place","variables","adder"],"risk":"Downstream buffering can return. Check WNS, DRC and area."},
     "area_map_delay_step":{"when":"Active area script, logic outside the adder chain, and an allowed tighter ABC target.","set":{"ABC_CLOCK_PERIOD_IN_PS":"next_lower"},"stage":"synth","sources":["abc","variables","gcd"],"risk":"Mapping delay is a target only. Recheck area and routed slack."},

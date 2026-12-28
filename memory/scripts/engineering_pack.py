@@ -17,6 +17,12 @@ def area_view(metrics):
         m=metrics.get(k) or {}
         ref,active,cap=[m.get(i) for i in ('ref','final','cap')]
         view[k]='UNKNOWN'
+        soft=m.get('soft_rel_increase')
+        if (cap is None and number(soft) and soft>=0 and m.get('ref_stage')=='initial_2_1_floorplan'
+                and all(map(number,[ref,active])) and min(active,ref)>0):
+            view[k]=dict(initial_um2=round(ref,2),active_um2=round(active,2),cap_um2=None,
+                soft_target_um2=round(ref*(1+soft),2),used_growth_pct=round(100*(active/ref-1),2))
+            continue
         if (m.get('ref_stage')!='initial_2_1_floorplan' or not all(map(number,[ref,active,cap]))
                 or min(active,ref)<=0 or cap<0):continue
         limit=ref*(1+cap)
@@ -26,11 +32,16 @@ def area_view(metrics):
     return view
 
 def family(edit):
+    # Preserve the primary mechanism even with retained placement safeguards.
+    if 'R2G_USE_BOOTH' in edit:
+        return 'multiplier'
+    if 'ABC_CLOCK_PERIOD_IN_PS' in edit and 'ADDER_MAP_FILE' in edit:
+        return 'abc'
     # Related parameter settings do not warrant two slots.
     for k,mechanism in [('GPL_KEEP_OVERFLOW','placement_resize'),('GPL_TIMING_DRIVEN','placement_resize'),
             ('SWAP_ARITH_OPERATORS','arithmetic_swap'),('R2G_FA_MODE','extract'),('R2G_USE_BOOTH','multiplier'),
             ('ADDER_MAP_FILE','adder_map'),('ABC_CLOCK_PERIOD_IN_PS','abc'),('ABC_AREA','abc'),
-            ('ENABLE_PLACE_REPAIR_TIMING','early_repair'),('SETUP_SLACK_MARGIN','cts')]:
+            ('ENABLE_PLACE_REPAIR_TIMING','early_repair'),('SETUP_SLACK_MARGIN','cts'),('R2G_PIN_AVOID','pin_spacing')]:
         if k in edit:return mechanism
     return None
 
@@ -141,7 +152,8 @@ def bound_trials(m, combos):
     ctx=m.base.repair_context or {}
     man=m.manifest
     run=(ctx.get('proof') or {}).get('run')
-    if (not run or not ctx.get('path') or not ctx.get('setup') or run!=m.last.get('judged_run')
+    timing=bool(ctx.get('setup') and ctx.get('path'))
+    if (not run or not (timing or ctx.get('pin_conflict')) or run!=m.last.get('judged_run')
             or man.get('engineer_executor')!=VERSION or man.get('platform')!=PACK['platform']
             or (m.last.get('envelope') or {}).get('status')!='PASS'):return
     project=m.base.project
@@ -164,6 +176,11 @@ def bound_trials(m, combos):
     def make(name,binding):
         item=PACK['actions'][name]
         edit=item['set'].copy()
+        if binding.get('preserve'):
+            # Only the structural compensation branch may inherit a tested combination.
+            if name!='remap_booth' or edit.get('ADDER_MAP_FILE')!='':
+                return
+            edit.update(binding['preserve'])
         abc='ABC_CLOCK_PERIOD_IN_PS'
         if edit.get(abc)=='next_lower':
             current=f.get('abc_target_ps')
@@ -182,6 +199,10 @@ def bound_trials(m, combos):
             authority='optional_reference',verified_success_on_target=False,test_only=True,
             run_tag=run,_binding=binding,pack=PACK['version'],proposed_operation=dict(operation='repair',
             arguments=dict(set=edit,unset=[],rerun_from=item['stage'],rationale=item['when'])))
+    if ctx.get('pin_conflict') and not live('R2G_PIN_AVOID'):
+        yield from make('pin_spacing',dict(init,pin_conflict=ctx['pin_conflict']))
+    if not timing:
+        return
     log=(path/'logs/4_1_cts.log').read_bytes()
     if sha256(log).hexdigest()!=proof['hashes'].get('logs/4_1_cts.log'):return
     commands=re.findall(r'^repair_timing .+$',log.decode(errors='replace'),re.M)

@@ -8,27 +8,37 @@ import re
 from bound_signoff import read_transition
 
 
-def path_evidence(report):
+def path_evidence(report, *, asap7=False):
     """One reported worst register path. Arc delays are rounded by OpenSTA."""
     block = next((b for b in report.split('Startpoint: ')[1:]
                   if 'Path Type: max' in b and 'slack (VIOLATED)' in b), '')
     launch, _, data = block.partition('data arrival time')
-    q = re.search(r'/Q \(sky130_fd_sc_hd__\w+\)', launch)
+    # ASAP7 RVT flops can expose inverted QN. The platform FA emits SN, not SUM.
+    launch_pin = r'/QN? \(DFF\w+_ASAP7_75t_R\)' if asap7 else r'/Q \(sky130_fd_sc_hd__\w+\)'
+    cell = r'\((\w+)_ASAP7_75t_R\)' if asap7 else r'\(sky130_fd_sc_hd__(\w+)\)'
+    buffers = ('BUFx',) if asap7 else ('buf_', 'clkbuf_')
+    scale = .001 if asap7 else 1.
+    q = re.search(launch_pin, launch)
     if not q or not data:
         return None
     arcs = re.findall(r'^\s*\d+\s+\S+\s+\S+\s+([0-9.]+)\s+\S+\s+[\^v] '
-                      r'\S+/(\w+) \(sky130_fd_sc_hd__(\w+)\)', launch[q.end():], re.M)
-    logic = sum(float(d) for d, pin, cell in arcs if not cell.startswith(('buf_', 'clkbuf_')))
-    sums = [float(d) for d, pin, cell in arcs if pin == 'SUM' and cell.startswith('fa_')]
+                      r'\S+/(\w+) '+cell, launch[q.end():], re.M)
+    logic = sum(float(d) for d, pin, cell in arcs if not cell.startswith(buffers))
+    sums = [float(d) for d, pin, cell in arcs if
+            ((pin, cell) == ('SN', 'FAx1') if asap7 else pin == 'SUM' and cell.startswith('fa_'))]
     if not logic:
         return None
     endpoint=re.search(r'^Endpoint:\s+(\S+)',block,re.M)
     identity={}
     if endpoint and block.split():
         names=[re.sub(r'\[\d+\]', '[]', n) for n in (block.split()[0],endpoint.group(1))]
-        identity['family']=sha256(json.dumps([names,len(sums)>=2]).encode()).hexdigest()
-    return {**identity,'sum_arcs': len(sums), 'sum_delay_ns': round(sum(sums), 3),
-            'logic_delay_ns': round(logic, 3),
+        # Re-size and buffering alone do not identify a new structural path.
+        chain=[(pin, re.sub(r'x[0-9p]+f?$' if asap7 else r'_\d+$','',cell)) for _,pin,cell in arcs
+               if not cell.startswith(buffers)]
+        identity['registers']=[block.split()[0],endpoint.group(1)]
+        identity['family']=sha256(json.dumps([names,chain]).encode()).hexdigest()
+    return {**identity,'sum_arcs': len(sums), 'sum_delay_ns': round(sum(sums)*scale, 6 if asap7 else 3),
+            'logic_delay_ns': round(logic*scale, 6 if asap7 else 3),
             'clock_tree_in_path': 'clkbuf_' in launch and 'clkbuf_' in data.split('data required time')[0]}
 
 
@@ -47,6 +57,18 @@ def capture(project, verdict, *, snapshot=None):
         raw = p.read_bytes()
         proof['hashes'][rel] = sha256(raw).hexdigest()
         return raw.decode(errors='replace')
+    from engineer_executor import asap7_contract
+    manifest_path = project/'manifest.json'
+    manifest = json.loads(manifest_path.read_bytes()) if manifest_path.is_file() else {}
+    asap7 = asap7_contract(manifest)
+    from pin_diagnosis import diagnose
+    conflict = None if asap7 else diagnose(read, observed, proof)
+    if conflict:
+        pointer = Path(snapshot or project)/'backend/.r2g_signoff_run'
+        if json.loads(pointer.read_bytes()).get('def_sha256') == proof['hashes'].get('results/6_final.def'):
+            out['pin_conflict'] = conflict
+        else:
+            proof.pop('pin_pairs',None)
     # Same public log selection as the host, scoped to the verified layout.
     lines = read('flow.log').splitlines()
     for level, limit in [('ERROR', 8), ('WARNING', 6)]:
@@ -56,14 +78,18 @@ def capture(project, verdict, *, snapshot=None):
         return out
     out['setup'] = True
     report = read('reports_orfs/6_finish.rpt')
-    path = path_evidence(report)
+    path = path_evidence(report, asap7=asap7)
     if not path:
         return out
     for label, name in [('wns', 'setup_wns'), ('tns', 'setup_tns')]:
         vals = re.findall(r'^'+label+r' max\s+(-?\d+(?:\.\d+)?)\s*$', report, re.M)
-        if len(vals) != 1 or abs(float(vals[0])-observed[name]) > .005001:
+        if len(vals) != 1 or abs(float(vals[0]) - observed[name]*(1000 if asap7 else 1)) > .005001:
             return out
-    stages = {s['stage']: s['status'] for s in map(json.loads, read('stage_log.jsonl').splitlines())}
+    rows=list(map(json.loads, read('stage_log.jsonl').splitlines()))
+    stages = {s['stage']: s['status'] for s in rows}
+    if len(stages)==len(rows):
+        out['stage_seconds']={s['stage']:s['elapsed_s'] for s in rows if s['status']==0
+                              and type(s.get('elapsed_s')) in (int,float) and 0<=s['elapsed_s']<1e30}
     if stages.get('finish') != 0 or stages.get('cts') != 0:
         return out
     cfg = json.loads((run/'effective-config.json').read_bytes())['effective']
@@ -80,16 +106,22 @@ def capture(project, verdict, *, snapshot=None):
         facts['fa_pre_mapped'] = True
     margin = (cfg.get('SETUP_SLACK_MARGIN') or {}).get('value')
     if margin is not None and re.search(r'^repair_timing .*?-setup_margin '+re.escape(str(margin))+r'(\s|$)',cts,re.M):
-        facts['cts_margin_ns'] = str(margin)
+        facts['cts_margin_ns'] = str(float(margin)/1000) if asap7 else str(margin)
         if 'RSZ-0062' in cts:
             facts['cts_setup_residual'] = True
     if (run/'executor.jsonl').is_file():
+        from stage_priority import measured
+        profile=None if asap7 else measured(run,observed,verdict)
+        if profile:
+            out['stage_profile']=profile
         from engineer_trials import read_facts
         read_facts(read,facts)
+        if asap7 and 'dp_wns_ns' in facts:
+            facts['dp_wns_ns'] /= 1000
         # The preamble can announce an ABC script that abc_new later replaces.
         if facts.get('mapped_with')=='abc_speed_gia_only.script':
             facts.pop('abc',None)
-        if 'synth' in stages and facts.get('fa_pre_mapped') and 'R2G_ADDER_EXTRACTION ' in synth:
+        if not asap7 and 'synth' in stages and facts.get('fa_pre_mapped') and 'R2G_ADDER_EXTRACTION ' in synth:
             netlist=read('results/1_2_yosys.v')
             count=len(re.findall(r'^\s*sky130_fd_sc_hd__ha_\d+\s+\S+\s*\(',netlist,re.M))
             if count:
@@ -105,6 +137,11 @@ def capture(project, verdict, *, snapshot=None):
                 for k in ('abc','fa_pre_mapped','preopt_mul_operands_not_path_proof','booth_shapes_preopt'):
                     facts.pop(k,None)
                 facts['abc_inherited']='UNKNOWN'
+        if facts.get('booth_shapes_preopt'):
+            from engineer_trials import path_multiplier,CANONICAL
+            shape=path_multiplier(read(CANONICAL),path.get('registers'))
+            if shape in facts['booth_shapes_preopt']:
+                out['product_hint']=shape
     out.update(facts=facts, path=path, deficit_ns=-observed['setup_wns'])
     return out
 

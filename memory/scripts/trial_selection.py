@@ -24,15 +24,36 @@ def factors(option, context):
     mapped=edit.get('ADDER_MAP_FILE')==''
     # A different synthesis may remove a structural source of area excess.
     # The rejected mapping gives sensitivity evidence only for its own change.
-    if edit.get('R2G_FA_MODE')=='full':
+    residual=binding.get('residual')
+    if residual:
+        # Measured timing leverage, discounted for exposure to late regression.
+        # Never impute the new combination's effect from its rejected parent.
+        fit=min(1.,_number(residual.get('gain_ns'))/gap) if gap else 0.
+        pressure=sum(residual.get('violations',{}).values())
+        risk=pressure/(1+pressure) if pressure else min(1.,_number(residual.get('excess_fraction')))
+        # Soft rank only. A stalled extrapolation is still an agent option.
+        coverage=residual.get('coverage',1.)
+        relevance=(1.+min(1.,_number(coverage)))/2
+        kind=residual['goal']
+    elif (option.get('id')=='booth_mul' and edit=={'R2G_USE_BOOTH':'1'}
+            and binding.get('product_hint') and binding['product_hint']==context.get('product_hint')
+            and binding['product_hint'] in facts.get('booth_shapes_preopt',[])):
+        fit=min(1.,logic/gap) if gap else 0.
+        relevance=logic/(logic+gap) if logic else 0.
+        kind='product_path_hypothesis'
+    elif edit.get('R2G_FA_MODE')=='full':
         # A count of mapped half adders cannot establish critical-path benefit.
         return dict(target='unproven_structure',fit=0.,relevance=0.,risk=risk,score=0.,changes=len(edit))
-    if option.get('id')=='remap_defer_resize':
+    elif (option.get('id')=='pin_spacing' and edit=={'R2G_PIN_AVOID':'1'}
+            and binding.get('pin_conflict') and binding['pin_conflict']==context.get('pin_conflict')):
+        fit=relevance=1.
+        kind='pin_spacing'
+    elif option.get('id')=='remap_defer_resize':
         # This coupled hypothesis requires observed pressure and adder delay.
         fit=min(1.,sums/gap) if gap else 0.
         relevance=min(1.,_number(binding.get('pressure',{}).get('dominance')))
         kind='coupled_probe'
-    elif 'GPL_KEEP_OVERFLOW' in edit or 'GPL_TIMING_DRIVEN' in edit:
+    elif ('GPL_KEEP_OVERFLOW' in edit or 'GPL_TIMING_DRIVEN' in edit) and not binding.get('preserve'):
         fit=_number((budget or {}).get('coverage'))
         if fit>1:
             fit=0.
@@ -75,6 +96,12 @@ def factors(option, context):
     score=fit*relevance*(1.-min(1.,risk))
     # Area evidence travels only with the proposal that keeps this mapping.
     detail={}
+    if residual and 'lever' in residual:
+        measured=residual.get('response') or {}
+        if measured.get('weight'):
+            score*=measured['weight']
+        detail.update(lever=residual['lever'],coverage=residual.get('coverage'),
+                      observed_response=residual.get('response'),review_only=residual.get('review_only',False))
     if kind=='resize':
         # A residual timing deficit can still yield retained progress. An
         # area violation cannot. Compare support to the uncovered fraction
@@ -103,7 +130,8 @@ def factors(option, context):
                 score/=1+cost
     if option.get('pack'):
         # Exploratory combinations carry extra uncertainty. No efficacy inferred.
-        if 'TNS_END_PERCENT' in edit:score/=1+1/len(edit)
+        if 'TNS_END_PERCENT' in edit and (not residual or residual.get('lever')!='placement'):
+            score/=1+1/len(edit)
         if kind=='other_logic' and not trade and gap:
             # Scale exposure by requested mapping change relative to the measured gap.
             # This is a search heuristic, never evidence of a WNS improvement.
@@ -162,7 +190,9 @@ def describe(option):
     elif 'R2G_FA_MODE' in edit:
         change='Keep platform map. Extract only half adders instead of disabling all adder mapping.'
     else:
-        change='Keep platform map. Test Booth on variable multipliers. Criticality unknown.'
+        change=('Keep platform map. Test Booth alone on a product matching the path endpoints.'
+                if binding.get('product_hint') else
+                'Keep platform map. Test Booth on variable multipliers. Criticality unknown.')
     joint=binding.get('joint')
     drc='' if not joint else f" DRC {sum(joint['drc_before'].values())} to {sum(joint['drc_after'].values())}."
     note=(f"Rolled back remap improved WNS by {trial['wns_gain']:.3f} ns.{drc} "

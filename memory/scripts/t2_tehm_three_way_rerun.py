@@ -26,7 +26,7 @@ from t2_agent_memories import TM0_THREE_WAY_POLICY
 
 VERSION = 'tehm-three-way-eight-rerun-v1'
 IDS = ('C00876', 'C02786', 'C00237', 'C03579', 'C02966', 'C01295', 'C02881', 'C00568')
-DELTA = ('t2_agent_memories.py', 't2_agent_runtime.py', 't2_tehm_execution_policy.py',
+DELTA = ('experiment_paths.py', 't2_agent_memories.py', 't2_agent_runtime.py', 't2_tehm_execution_policy.py',
          't2_tehm_three_way_rerun.py')
 sha, load, save = F.sha, F.load, F.save
 

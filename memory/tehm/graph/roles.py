@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 
 from tehm import ROLE_SCHEMA_VERSION
+from tehm.graph.feature_extractor import check_is_clean, failure_evidence_nodes
 from tehm.graph.local_design_graph import LocalDesignGraph
 
 # Design doc 6.4 first-version roles.
@@ -82,11 +83,12 @@ class RoleProjector:
     def project(self, graph: LocalDesignGraph, entity_id: str | None = None) -> str:
         """Role of one entity (all entities if ``entity_id`` is None)."""
         if entity_id is not None:
-            return self._role_of(self._find_node(graph, entity_id))
+            return self._role_of(self._find_node(graph, entity_id), failure_evidence_nodes(graph))
         return UNKNOWN_ROLE
 
     def project_all(self, graph: LocalDesignGraph) -> RoleMap:
-        return {node["id"]: self._role_of(node) for node in graph.nodes}
+        evidence = failure_evidence_nodes(graph)
+        return {node["id"]: self._role_of(node, evidence) for node in graph.nodes}
 
     # -- internals ----------------------------------------------------------
 
@@ -97,18 +99,20 @@ class RoleProjector:
                 return node
         return {"id": entity_id, "kind": "", "label": "", "attrs": {}}
 
-    def _role_of(self, node: dict) -> str:
+    def _role_of(self, node: dict, evidence: set[str]) -> str:
         kind = node.get("kind", "")
         label = node.get("label", "") or node.get("id", "")
         if kind == "CHECK":
-            status = str((node.get("attrs") or {}).get("status", ""))
-            return "TARGET_CHECK" if status and status not in _CLEAN else "PRESERVE_CHECK"
+            clean = check_is_clean((node.get("attrs") or {}).get("status"))
+            if clean is None:
+                return UNKNOWN_ROLE
+            return "PRESERVE_CHECK" if clean else "TARGET_CHECK"
         if kind == "VIOLATION_CLASS":
-            return "FAILURE_SIGNATURE"
+            return "FAILURE_SIGNATURE" if node["id"] in evidence else UNKNOWN_ROLE
         if kind == "CONFIG_KNOB":
             return "CONFIG_KNOB"
         if kind == "STAGE":
-            return "RERUN_STAGE"
+            return "RERUN_STAGE" if node["id"] in evidence else UNKNOWN_ROLE
         if kind in ("ORACLE", "TOOL"):
             return "ORACLE"
         if kind in ("STATE_REG", "RESET", "COUNTER", "COUNTER_BOUND",
@@ -124,6 +128,3 @@ class RoleProjector:
             if any(p.search(label) for p in patterns):
                 return role
         return UNKNOWN_ROLE
-
-
-_CLEAN = frozenset({"clean", "clean_beol", "complete", "skipped"})

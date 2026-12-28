@@ -108,6 +108,15 @@ fi
 # was never staged — signoff kept verifying a stale older layout. Now a differing (or
 # empty/legacy) recorded identity re-stages the newer run with clobber; a same-identity
 # marker stays the fast-path no-op.
+# Results in a backend RUN can be read-only hard links to its final/ view.
+# Replace old workspace entries before copying. Never chmod a shared inode.
+_restage_results() {
+  local src="$1" dst="$2"
+  cp -r --remove-destination "$src"/. "$dst"/ || return 1
+  find "$dst" -type f -links 1 \
+    \( -name '*.odb' -o -name '*.def' -o -name '*.gds' -o -name '6_final.*' \) \
+    -exec chmod u+w {} +
+}
 _restage_dir() {
   local subdir="$1"; local dst="$2"
   local src="$R2G_BACKEND_RUN/$subdir"
@@ -120,12 +129,16 @@ _restage_dir() {
   mkdir -p "$dst"
   # Clobber-copy: a differing/legacy marker means the newer pick's artifacts (6_final.*)
   # must overwrite the stale staged set (src carries no marker, so it survives + is restamped).
-  cp -r "$src"/. "$dst"/ 2>/dev/null || true
+  if [[ "$subdir" == results ]]; then
+    _restage_results "$src" "$dst" || return 1
+  else
+    cp -r "$src"/. "$dst"/ 2>/dev/null || true
+  fi
   printf '%s\n' "$pick_id" > "$marker"
 }
 
 if [[ -n "$R2G_BACKEND_RUN" ]]; then
-  _restage_dir results        "$ORFS_RESULTS_DIR"
+  _restage_dir results        "$ORFS_RESULTS_DIR" || exit 1
   _restage_dir logs           "$ORFS_LOGS_DIR"
   # objects/ carries stage prerequisites too (merged libs, klayout .lyt, ABC
   # scripts); without it `make drc` can implicitly rebuild the flow (pilot P1-2).
@@ -144,7 +157,7 @@ if [[ -n "$R2G_BACKEND_RUN" ]]; then
     _fb_staged=""; [[ -f "$_fb_marker" ]] && _fb_staged="$(head -1 "$_fb_marker" 2>/dev/null || true)"
     if [[ "$_fb_staged" != "$_fb_pick" || ! -f "$ORFS_RESULTS_DIR/6_final.gds" ]]; then
       mkdir -p "$ORFS_RESULTS_DIR"
-      cp -r "$R2G_BACKEND_RUN/final"/. "$ORFS_RESULTS_DIR"/ 2>/dev/null || true
+      _restage_results "$R2G_BACKEND_RUN/final" "$ORFS_RESULTS_DIR" || exit 1
       printf '%s\n' "$_fb_pick" > "$_fb_marker"
     fi
   fi

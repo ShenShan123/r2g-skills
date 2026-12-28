@@ -47,6 +47,11 @@ class FlexibleMemory(M.Memory):
         manifest = json.loads(Path(self.env['R2G_TASK_MANIFEST']).read_text())
         cards = references(plan=plan, situation=sit, cfg=cfg, units=units, index=index,
             exclude_families=excluded, manifest=manifest, blocked=self.blocked_families)
+        from experience_audit import current
+        if current():
+            current().channels['reference']='checked'
+            current().reference_ids.update(c['family_id'] for c in cards)
+            current().reference_ids.update(ids)
         blocks = list(cards)
         selected = [c['family_id'] for c in cards]
         signature = (plan.get('tehm_v2') or {}).get('state', {}).get('signature')

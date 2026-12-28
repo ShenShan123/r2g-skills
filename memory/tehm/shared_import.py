@@ -34,22 +34,23 @@ def bound_json(path, expected):
     return json.loads(bound_bytes(path, expected))
 
 
-def verified_label(unit):
+def verified_label(unit, *, resolve_input=Path):
+    """Resolve storage locations only, preserving recorded names and all input pins."""
     proof = unit.get("shared_evidence_proof") or {}
     if not proof.get("authority") or not proof.get("authority_sha256"):
         raise ValueError("shared label requires verified import authority proof")
-    auth = bound_json(proof["authority"], proof["authority_sha256"])
+    auth = bound_json(resolve_input(proof["authority"]), proof["authority_sha256"])
     if auth.get("schema") != "tehm-shared-import-authority-v1":
         raise ValueError("unknown shared import authority")
     # Stat-keyed caching still notices changed evidence after an earlier import.
     for path, expected in auth.get("files", {}).items():
-        bound_bytes(path, expected)
+        bound_bytes(resolve_input(path), expected)
     if not auth.get("verifier_receipts"):
         raise ValueError("shared authority has no independent verification receipt")
     for path in auth["verifier_receipts"]:
         if path not in auth.get("files", {}):
             raise ValueError("unbound independent verification receipt")
-        report = bound_json(path, auth["files"][path])
+        report = bound_json(resolve_input(path), auth["files"][path])
         if report.get("gate") != "PASS" or report.get("critical") != 0:
             raise ValueError("shared independent verification did not pass")
     original = {k: v for k, v in unit.items() if k != "shared_evidence_proof"}
@@ -107,6 +108,11 @@ def apply_shared_label(record, unit):
     record.verification = {**record.verification, "verdict": verdict, "oracle_complete": bool(measured),
         "extractor_version": "shared-ann-v2-import-v1", "input_binding": {"shared_history": evidence},
         "evidence_refs": ["shared-unit:" + unit["unit_id"], "authority-sha256:" + proof["authority_sha256"]]}
+    # A legacy zero can precede a new failure or a rollback. A typed step
+    # label may invalidate a terminal success, but cannot create one.
+    if record.episode.get("terminal_status") == "VERIFIED_REPAIR" and (
+            not lab["admitted"] or unit.get("episode_status") != "ACCEPTED"):
+        record.episode = {**record.episode, "terminal_status": "PARTIAL"}
     # Identity must bind the semantics too, not only optional verifier provenance.
     record.action["payload"]["shared_history_label_sha256"] = digest(lab)
     record.provenance = {**(record.provenance or {}), "shared_history": evidence}

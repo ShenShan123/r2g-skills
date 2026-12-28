@@ -17,7 +17,9 @@ import time
 import t2a_adapters as A
 import t2a_envelope as E
 
-ARMS = ('NB', 'RET', 'RECIPE', 'EXPEL', 'AWM', 'AMEM', 'TM0', 'REME', 'REASONINGBANK', 'ADAMEM')
+# This module owns the seven-arm strict package. Agent-selected experiments
+# have their own registered arm set in t2_agent_dispatch and their own loop.
+ARMS = ('NB', 'TM0', 'RET', 'RECIPE', 'EXPEL', 'AWM', 'AMEM')
 ONLINE_INPUT_BYTES = 96000  # O1, user-authorized common formal/DEV request body
 MEMORY_CONTEXT_BYTES = 80000  # leave nominal room for evidence, history and JSON
 REPORTS = ('drc.json', 'lvs.json', 'route.json', 'ppa.json', 'timing_check.json', 'rcx.json',
@@ -240,7 +242,7 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
                 return None
             run=runs[-1]
         run=Path(run)
-        if not run.resolve().is_relative_to((project/'backend').resolve()):
+        if not run.name.startswith('RUN_') or run.resolve() != (project/'backend').resolve()/run.name:
             return None
         if any((run/rel).exists() for rel in ('final/6_final.odb','final/6_final.gds',
                                              'results/6_final.odb','results/6_final.gds')):
@@ -248,7 +250,10 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
         config=E.effective_config((project/'constraints/config.mk').read_text())
         if not E.check_config(manifest,config,project=project,env=env)['ok']:
             return None
-        if not E.execution_binding(manifest,project,run,env):
+        effective=(run/'effective-config.json').read_bytes()
+        if (not E.execution_binding(manifest,project,run,env)
+                or (run/'effective-config.json').read_bytes()!=effective
+                or json.loads(effective).get('errors')):
             return None
         if full_clean:
             cleanup=json.loads((run/'cleanup.json').read_text())
@@ -260,6 +265,7 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
         names=[s['stage'] for s in stages]
         start=0 if full_clean else order.index(names[0])
         if (names!=order[start:start+len(names)] or not stages
+                or any(type(s['status']) is not int or s.get('timeout') or s.get('budget_stop') for s in stages)
                 or any(s['status']!=0 for s in stages[:-1]) or stages[-1]['status']!=2):
             return None
         log_bytes=(run/'flow.log').read_bytes()
@@ -269,12 +275,17 @@ def partial_execution_proof(project, run=None, env=None, full_clean=False):
         memory=Path(__file__).resolve().parents[1]
         if str(memory) not in sys.path:
             sys.path.insert(0,str(memory))
-        from tehm.adapters.r2g_evidence import ACTION_INFEASIBILITY_CODES
-        if codes[-1] not in ACTION_INFEASIBILITY_CODES:
+        from tehm.adapters.r2g_evidence import native_failure_matches
+        if codes[-1]=='GPL-0301':
+            from engineer_executor import asap7_contract
+            if not asap7_contract(manifest):
+                return None
+        if not native_failure_matches(names[-1],codes[-1],log_bytes.decode(errors='replace')):
             return None
         return {'status':'KNOWN_INCOMPLETE','run_dir':str(run),'error_code':codes[-1],
                 'failed_stage':names[-1],'stage_log_sha256':hashlib.sha256(stage_bytes).hexdigest(),
                 'flow_log_sha256':hashlib.sha256(log_bytes).hexdigest(),
+                'effective_config_sha256':hashlib.sha256(effective).hexdigest(),
                 'config_sha256':hashlib.sha256((project/'constraints/config.mk').read_bytes()).hexdigest(),
                 'sdc_sha256':hashlib.sha256((project/'constraints/constraint.sdc').read_bytes()).hexdigest(),
                 'manifest_sha256':hashlib.sha256(raw).hexdigest(),'full_clean':full_clean}
@@ -327,7 +338,37 @@ def request_token_totals(events):
     Read the arm's request ledger once: phase mirrors, holds and cache subcategories
     are not extra costs. Missing usage stays UNKNOWN with known subtotals/coverage.
     """
-    requests=[e for e in events if e.get('type')=='llm_request']
+    # A provider call may have settled just before the worker died. Preserve
+    # its count, but only the actual provider record can make the usage known.
+    requests = []
+    recorded = set()
+    charged = set()
+    reservations, cancelled = set(), set()
+    for event in events:
+        hid = event.get('hold_id')
+        identified = isinstance(hid, str) and bool(hid)
+        if event.get('type') == 'llm_request':
+            if identified:
+                if hid in recorded:
+                    continue  # accounting_check rejects duplicates separately
+                recorded.add(hid)
+            requests.append(event)
+        elif event.get('type') == 'budget_hold' and identified:
+            needs = event.get('needs')
+            if isinstance(needs, dict) and 'llm_requests' in needs:
+                reservations.add(hid)
+        elif event.get('type') == 'budget_settle' and identified:
+            actual = event.get('actual')
+            if isinstance(actual, dict) and _resource_count(actual.get('llm_requests')):
+                if actual['llm_requests'] == 1:
+                    charged.add(hid)
+                elif all(_resource_count(actual.get(k)) and actual[k] == 0
+                         for k in ('llm_requests', 'tokens_in', 'tokens_out')):
+                    cancelled.add(hid)
+    # An unclosed reservation might have reached the provider. Preserve known
+    # charges, without counting reservations as sent or quoting a zero total.
+    pending = reservations - charged - cancelled
+    requests.extend({} for _ in charged - recorded)
     known_in=known_out=complete=0
     inputs=[];outputs=[]
     for request in requests:
@@ -336,23 +377,23 @@ def request_token_totals(events):
         values=[]
         for key in ('prompt_tokens','completion_tokens'):
             value=usage.get(key)
-            valid=(isinstance(value,(int,float)) and not isinstance(value,bool)
-                   and math.isfinite(value) and value>=0)
-            values.append(value if valid else None)
+            valid=_resource_count(value)
+            values.append(int(value) if valid else None)
         inputs.append(values[0]);outputs.append(values[1])
         if values[0] is not None:known_in+=values[0]
         if values[1] is not None:known_out+=values[1]
         complete+=all(v is not None for v in values)
-    input_tokens=known_in if all(v is not None for v in inputs) else 'UNKNOWN'
-    output_tokens=known_out if all(v is not None for v in outputs) else 'UNKNOWN'
+    input_tokens=known_in if not pending and all(v is not None for v in inputs) else 'UNKNOWN'
+    output_tokens=known_out if not pending and all(v is not None for v in outputs) else 'UNKNOWN'
     return {'llm_requests':len(requests),
             'repair_requests':sum(r.get('role')=='repair' for r in requests),
             'auxiliary_requests':sum(r.get('role')=='auxiliary' for r in requests),
             'input_tokens':input_tokens,'output_tokens':output_tokens,
-            'total_tokens':known_in+known_out if complete==len(requests) else 'UNKNOWN',
+            'total_tokens':known_in+known_out if not pending and complete==len(requests) else 'UNKNOWN',
             'known_input_tokens':known_in,'known_output_tokens':known_out,
             'requests_with_complete_usage':complete,'unknown_usage_requests':len(requests)-complete,
-            'measurement_complete':complete==len(requests)}
+            'pending_request_holds':len(pending),
+            'measurement_complete':not pending and complete==len(requests)}
 
 
 def _charged_recovery(project, run, code):
@@ -413,14 +454,16 @@ def public_task_contract(manifest):
         manifest = resolve_area_reference(manifest)
     extra={}
     if manifest.get('engineer_executor'):
-        from engineer_executor import RULES
-        extra['tool_contract']=RULES
+        from engineer_executor import tool_rules
+        extra['tool_contract']=tool_rules(manifest)
+        if manifest.get('initial_mapping')=='table2-stock-area-v1':
+            extra['tool_contract']+=' Unedited mapping uses the stock area script without an internal delay target. Driver value 5 is not a 5 ps target.'
     return {**extra,'task':manifest.get('task'),
             'expected_clock_period_ns':manifest.get('expected_clock_period_ns'),
             'allowlist':manifest.get('allowlist',{}),
             'immutable_knobs':(manifest.get('immutable') or {}).get('knobs',[]),
             'rtl_and_sdc_immutable':True,
-            'area':{name:{k:v for k,v in spec.items() if k in ('ref','max_rel_increase','unit')}
+            'area':{name:{k:v for k,v in spec.items() if k in ('ref','max_rel_increase','soft_rel_increase','unit')}
                     for name,spec in (manifest.get('area') or {}).items() if isinstance(spec,dict)},
             'required_checks':list(ACCEPTANCE_CHECKS)}
 
@@ -433,7 +476,7 @@ def envelope_feedback(envelope):
             'unverified_area':area.get('unverified',[]),
             'violations':[{k:v for k,v in item.items() if k in
                           ('kind','knob','metric','relative_change','cap')} for item in violations],
-            'area':{name:{k:v for k,v in value.items() if k in ('final','ref','relative_change','cap')}
+            'area':{name:{k:v for k,v in value.items() if k in ('final','ref','relative_change','cap','soft_rel_increase')}
                     for name,value in area.get('metrics',{}).items()}}
 
 
@@ -460,7 +503,22 @@ def _recovery_stop(code):
 def recover_execution(H, project, env, final=False):
     marker=project/'reports/t2a-workspace-unsafe.json'
     if not marker.exists():return None
-    marker_data=json.loads(marker.read_text())
+    marker_bytes=marker.read_bytes()
+    marker_data=json.loads(marker_bytes)
+    verify_layout=env.get('R2G_VERIFY_RESTORED_LAYOUT')=='1'
+
+    def marker_changed():
+        if not verify_layout:
+            return False
+        try:
+            return marker.resolve()!=marker or marker.read_bytes()!=marker_bytes
+        except OSError:
+            return True
+
+    def conflict():
+        event(H,project,'restoration_marker_changed',{'reason':'rollback transaction changed'})
+        return dict(accepted=False,execution_recovery='UNVERIFIED',verification_stop='recovery_marker_changed')
+
     config_sha=hashlib.sha256((project/'constraints/config.mk').read_bytes()).hexdigest()
     sdc=project/'constraints/constraint.sdc'
     sdc_sha=hashlib.sha256(sdc.read_bytes()).hexdigest() if sdc.exists() else None
@@ -497,6 +555,8 @@ def recover_execution(H, project, env, final=False):
     code=H.run(['bash',H.FLOW/'run_orfs.sh',project,H.CFG['platform']],recovery_env,project/'eval_arm.log',timeout)
     event(H,project,'restored_state_reflow',{'rc':code,'purpose':purpose,'from_stage':'full_clean',
           'reason':'same restored config, not a new repair candidate'})
+    if marker_changed():
+        return conflict()
     if code:
         new_runs=set((project/'backend').glob('RUN_*'))-before
         baseline=marker_data.get('baseline_partial') or {}
@@ -505,9 +565,17 @@ def recover_execution(H, project, env, final=False):
         matching=bool(proof and baseline_now==baseline and baseline.get('status')=='KNOWN_INCOMPLETE' and all(
             baseline.get(k)==proof[k] for k in ('config_sha256','sdc_sha256','manifest_sha256')))
         charged=bool(proof and _charged_recovery(project,Path(proof['run_dir']),2))
-        if matching and charged and _refresh_partial_evidence(H,project,recovery_env,Path(proof['run_dir'])):
+        # A baseline that never produced a final layout cannot have a layout
+        # identity. In strict mode it can regain continuation authority only
+        # by reproducing its bound native failure at the same stage.
+        same_native_failure=bool(matching and all(baseline[k]==proof[k] for k in ('failed_stage','error_code')))
+        if (matching and charged and (not verify_layout or same_native_failure)
+                and _refresh_partial_evidence(H,project,recovery_env,Path(proof['run_dir']))):
+            if marker_changed():
+                return conflict()
             event(H,project,'restored_partial_execution',{'baseline':baseline,'recovery':proof,
-                  'accepted':False,'continuation_only':True,'no_extra_repair_opportunity':True})
+                  'accepted':False,'continuation_only':True,'no_extra_repair_opportunity':True,
+                  'same_native_failure':same_native_failure})
             marker.unlink()
             return {'accepted':False,'final_layout':False,'execution_recovery':'PARTIAL_VERIFIED',
                     'recovery_rc':code,'partial_execution':proof,'continuation_only':True}
@@ -522,6 +590,8 @@ def recover_execution(H, project, env, final=False):
     H.run(['python3',H.SKILL/'scripts/extract/extract_ppa.py',project,project/'reports/ppa.json'],
           recovery_env,project/'eval_arm.log',600)
     verdict=H.final_verdict(project,recovery_env,project/'eval_arm.log')
+    if marker_changed():
+        return conflict()
     new_runs=set((project/'backend').glob('RUN_*'))-before
     measured_quality_failure=bool(len(new_runs)==1 and
         _completed_quality_failure(project,next(iter(new_runs)),recovery_env,verdict))
@@ -531,10 +601,27 @@ def recover_execution(H, project, env, final=False):
         marker_data['failed_recovery']={'config_sha256':config_sha,'sdc_sha256':sdc_sha,'recovery_rc':code}
         temporary=marker.with_suffix('.tmp');temporary.write_text(A.stable(marker_data)+'\n');temporary.replace(marker)
         return {**verdict,'accepted':False,'execution_recovery':'UNVERIFIED'}
+    if verify_layout:
+        from continuity import restoration_identity
+        identity=(restoration_identity(project,turn,verdict,pending_marker=marker_bytes) if turn and len(new_runs)==1
+                  and next(iter(new_runs)).name==verdict.get('judged_run') else {'status':'UNKNOWN'})
+        event(H,project,'restoration_identity',identity)
+        if marker_changed():
+            return conflict()
+        if identity['status']!='MATCH':
+            marker_data['failed_recovery']=dict(config_sha256=config_sha,sdc_sha256=sdc_sha,
+                                                 recovery_rc=code,identity=identity)
+            temporary=marker.with_suffix('.tmp')
+            temporary.write_text(A.stable(marker_data)+'\n')
+            temporary.replace(marker)
+            return {**verdict,'accepted':False,'execution_recovery':'UNVERIFIED',
+                    'verification_stop':'restoration_identity_'+identity['status']}
     if measured_quality_failure:
         event(H,project,'restored_execution_quality_failure',{
             'run_dir':str(next(iter(new_runs))),'accepted':False,'continuation_only':True,
             'envelope':envelope_feedback(verdict['envelope'])})
+    if marker_changed():
+        return conflict()
     marker.unlink()  # marker only; all rejected runs, receipts and costs remain
     if turn and len(new_runs)==1 and str(next(iter(new_runs)).name)==verdict.get('judged_run'):
         verdict={**verdict,'recovered_from_turn':turn}
@@ -551,7 +638,12 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
     """At most three candidate-generating requests; auxiliary text is never executable."""
     if arm not in ARMS:
         raise ValueError('Unknown arm')
-    if (arm in ('RET','EXPEL','AWM','AMEM')) != (memory is not None):
+    tehm_agent = arm == 'TM0' and 'R2G_TEHM_AGENT_CONSUMER' in env
+    if tehm_agent:
+        from t2_tehm_agent_memory import VERSION
+        if env['R2G_TEHM_AGENT_CONSUMER'] != VERSION or getattr(memory,'arm',None) != 'TM0':
+            raise ValueError('Unbound TEHM Agent consumer')
+    if (arm in ('RET','EXPEL','AWM','AMEM') or tehm_agent) != (memory is not None):
         raise ValueError('Arm/representation mismatch')
     manifest_path = env.get('R2G_TASK_MANIFEST')
     if not manifest_path:
@@ -608,7 +700,17 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
             event(H,project,'memory_retrieval',{'arm':arm,'turn':turn,'unit_ids':ids,
                   'context_bytes':len(context.encode()),'wall_s':time.time()-t0,'cpu_s':time.process_time()-cpu})
             base_messages[-1]['content']+='\nFrozen historical memory (not current-task evidence):\n'+context
+        agent_receipt = None
+        if tehm_agent:
+            agent_receipt=memory.request_receipt(base_messages,turn)
+            event(H,project,'tehm_agent_request_planned',agent_receipt)
         content,usage=H.llm_call(key,base_messages,project/('repair-turn-%d'%turn),ledger=project,role='repair')
+        if agent_receipt is not None:
+            from t2_tehm_agent_memory import verify_request
+            consumed=verify_request(project,agent_receipt)
+            event(H,project,'tehm_agent_consumption',consumed)
+            if content is not None and not consumed['serialized_request_present']:
+                raise ValueError('Missing serialized TEHM request')
         charge_usage(budget,usage)
         if content is None:
             records.append({'turn':turn,'status':'REQUEST_STOP','usage':usage});break
@@ -617,6 +719,8 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
         stage,applied=H.apply_llm(project,content,turn=usage.get('repair_turn_id'),manifest=manifest)
         row={'turn':turn,'repair_turn_id':usage.get('repair_turn_id'),'usage':usage,
              'situation':sit,'proposal':content,'flow_launched':False,'rolled_back':False}
+        if agent_receipt is not None:
+            row['memory_consumption']=consumed
         if stage is None:
             row['status']='REJECTED_PROPOSAL';row['reason']=applied
             records.append(row);event(H,project,'repair_candidate',row)
@@ -680,27 +784,136 @@ def strict_turns(H, project, arm, env, key, situation_module, memory=None):
     return records,last
 
 
+def _resource_count(value):
+    return (type(value) is int and value >= 0 or
+            type(value) is float and value >= 0 and value.is_integer())
+
+
+def _request_audit(events, errors):
+    """Reconcile the local ledger only. A phase mirror is not a second request."""
+    policy = online_policy()
+    ceiling = policy['input_bytes_ceiling']
+    holds, settlements, requests = {}, {}, {}
+    hold_order = {}
+    used_turns = set()
+    turns = sent = detailed = 0
+    valid = True
+    stamp = None
+    for event in events:
+        kind = event.get('type')
+        if kind == 'request_policy':
+            stamp = event
+            continue
+        if kind not in ('budget_hold', 'budget_settle', 'llm_request'):
+            continue
+        hid = event.get('hold_id')
+        identified = isinstance(hid, str) and bool(hid)
+        if not identified:
+            valid = False
+            hid = None
+        if kind == 'budget_hold':
+            if hid in holds:
+                valid = False
+            hold_order[hid] = len(holds)
+            holds[hid] = event.get('needs')
+        elif kind == 'budget_settle':
+            actual = event.get('actual')
+            if hid not in holds or hid in settlements or not isinstance(actual, dict):
+                valid = False
+            actual = actual if isinstance(actual, dict) else {}
+            settlements[hid] = actual
+            repairs = actual.get('repair_attempts', 0)
+            if _resource_count(repairs):
+                turns += int(repairs)
+            else:
+                valid = False
+            count = actual.get('llm_requests', 0)
+            if _resource_count(count) and count in (0, 1):
+                sent += int(count)
+            else:
+                valid = False
+        else:
+            detailed += 1
+            if hid in requests or hid not in holds:
+                valid = False
+            # Repair turns and online requests are separate holds. In both
+            # registered protocols retries are disabled, so one live turn
+            # authorizes exactly one paid generation. An auxiliary request
+            # cannot consume a turn. Preserve O1's older role-less reports.
+            role = event.get('role')
+            legacy_untyped = ceiling is not None and 'role' not in event
+            turn = event.get('repair_turn_id')
+            if role == 'repair':
+                if (not isinstance(turn, str) or not turn or turn not in holds
+                        or hold_order[turn] >= hold_order.get(hid, -1)
+                        or turn in settlements or turn in used_turns):
+                    valid = False
+                else:
+                    used_turns.add(turn)
+            elif turn is not None or (role != 'auxiliary' and not legacy_untyped):
+                valid = False
+            usage = event.get('usage_reported')
+            size = event.get('request_bytes')
+            # The registered agent policy must be present for this request.
+            # A ledger entry alone cannot lift an O1 client's byte limit.
+            covered = (ceiling is not None or
+                       stamp is not None and all(k in stamp and stamp[k] == v for k, v in policy.items()))
+            stamp = None
+            if (event.get('model_mismatch') or event.get('model_reported') not in
+                    ('deepseek-flash', 'deepseek-v4.1-flash') or not _resource_count(size)
+                    or not covered or (ceiling is not None and size > ceiling)
+                    or not isinstance(usage, dict) or
+                    not all(_resource_count(usage.get(k)) for k in ('prompt_tokens','completion_tokens'))):
+                errors.append('provider identity/input/usage violation')
+            requests[hid] = usage if isinstance(usage, dict) else {}
+    if set(holds) != set(settlements):
+        valid = False
+    for hid, actual in settlements.items():
+        needs = holds.get(hid)
+        if not isinstance(needs, dict):
+            valid = False
+            continue
+        if 'repair_attempts' in needs or 'repair_attempts' in actual or hid in used_turns:
+            if (not _resource_count(needs.get('repair_attempts')) or needs['repair_attempts'] != 1
+                    or 'llm_requests' in needs or actual.get('repair_attempts') != int(hid in used_turns)):
+                valid = False
+        if 'llm_requests' not in needs:
+            if hid in requests or any(k in actual for k in ('llm_requests','tokens_in','tokens_out')):
+                valid = False
+            continue
+        if (not _resource_count(needs['llm_requests']) or needs['llm_requests'] != 1 or
+                'llm_requests' not in actual):
+            valid = False
+        if actual.get('llm_requests') == 0:
+            # A deadline may cancel a reservation before dispatch.
+            if hid in requests or any(not _resource_count(actual.get(k)) or actual[k] != 0
+                                      for k in ('tokens_in','tokens_out')):
+                valid = False
+            continue
+        usage = requests.get(hid)
+        if usage is None or not all(_resource_count(actual.get(k)) and actual[k] == usage.get(field)
+                                     for k, field in [('tokens_in','prompt_tokens'),('tokens_out','completion_tokens')]):
+            valid = False
+    if not valid or sent != detailed:
+        errors.append('open holds or request/settlement mismatch')
+    if turns > policy['repair_generations']:
+        errors.append('repair opportunities exceeded')
+    if ceiling is None and max(sent, detailed) > policy['total_online_requests']:
+        errors.append('online opportunities exceeded')
+    return turns, max(sent, detailed), valid and sent == detailed
+
+
 def accounting_check(events, run_dirs):
-    """Fail-closed formal-run gate; all records/holds, not just successful episodes."""
-    flows=[e for e in events if e.get('type')=='flow_run']
-    charges=[e for e in events if e.get('type')=='budget_charge' and e.get('resource')=='flows']
-    requests=[e for e in events if e.get('type')=='llm_request']
-    settled={e['hold_id'] for e in events if e.get('type')=='budget_settle'}
-    holds={e['hold_id'] for e in events if e.get('type')=='budget_hold'}
-    errors=[]
-    if (len(flows)!=len(charges) or len(flows)!=len(run_dirs) or len({e['run_dir'] for e in flows})!=len(flows)
-        or {e['run_dir'] for e in flows} != {str(p) for p in run_dirs}):
+    """Require complete evidence for each admitted flow and each paid request."""
+    flows = [e.get('run_dir') for e in events if e.get('type') == 'flow_run']
+    charges = [e for e in events if e.get('type')=='budget_charge' and e.get('resource')=='flows']
+    errors = []
+    if (len(flows) != len(charges) or len(flows) != len(run_dirs)
+            or any(not isinstance(path, str) or not path for path in flows)
+            or len(set(flows)) != len(flows) or set(flows) != {str(p) for p in run_dirs}
+            or any(not _resource_count(e.get('amount')) or e['amount'] != 1 for e in charges)):
         errors.append('flow/run/charge correspondence')
-    if holds-settled:errors.append('open holds')
-    turns=sum(e.get('actual',{}).get('repair_attempts',0) for e in events if e.get('type')=='budget_settle')
-    if turns>3:errors.append('repair opportunities exceeded')
-    for r in requests:
-        usage=r.get('usage_reported')
-        if (r.get('model_mismatch') or r.get('model_reported') not in ('deepseek-flash','deepseek-v4.1-flash')
-            or r.get('request_bytes',float('inf'))>ONLINE_INPUT_BYTES or not isinstance(usage,dict)
-            or not all(isinstance(usage.get(k),(int,float)) and not isinstance(usage.get(k),bool)
-                       and math.isfinite(usage[k]) and usage[k]>=0 for k in ('prompt_tokens','completion_tokens'))):
-            errors.append('provider identity/input/usage violation')
-    return {'passed':not errors,'errors':errors,'flows':len(flows),'llm_requests':len(requests),
-            'repair_attempts':turns,'zero_repair_success_possible':turns==0,
-            'zero_online_requests':len(requests)==0}
+    turns, count, reconciled = _request_audit(events, errors)
+    return {'passed':not errors, 'errors':errors, 'flows':len(flows), 'llm_requests':count,
+            'repair_attempts':turns, 'zero_repair_success_possible':reconciled and turns==0,
+            'zero_online_requests':reconciled and count==0}

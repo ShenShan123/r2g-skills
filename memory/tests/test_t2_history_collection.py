@@ -3,6 +3,7 @@
 """
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -15,7 +16,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import t2_history_collection as HC  # noqa: E402
 import test_ann_v2_fields as FX  # noqa: E402
 
-CONTRACT = ROOT / 'memory' / 'evaluation' / 't2_history_collection_contract.json'
+EVALUATION = Path(os.environ.get('TEHM_TEST_EVALUATION_DIR', ROOT / 'memory/evaluation'))
+CONTRACT = EVALUATION / 't2_history_collection_contract.json'
 
 
 def contract():

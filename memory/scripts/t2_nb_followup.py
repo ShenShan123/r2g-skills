@@ -234,6 +234,20 @@ def build_fold(root,nb,hid,all_units,registry,input_hashes):
     return fold
 
 
+def tool_counts(ev, log):
+    """Reconstruct legacy strict checks only beyond the calls in the ledger."""
+    checkers=[v for v in ev if v.get('type')=='checker_run']
+    observed=sum(line.strip() in ('[strict-signoff] drc','[strict-signoff] lvs','[strict-signoff] rcx')
+                 for line in log.read_text(errors='replace').splitlines()) if log.exists() else 0
+    strict_events=sum(v.get('source')=='strict_signoff' for v in checkers)
+    strict_calls=max(observed,strict_events)
+    checker_calls=strict_calls+sum(v.get('source')!='strict_signoff' for v in checkers)
+    orchestrator_calls=sum(v.get('type')=='tool_call' for v in ev)
+    return {'tool_calls':orchestrator_calls+checker_calls,'checker_runs':checker_calls,
+            'tool_calls_orchestrator':orchestrator_calls,
+            'legacy_strict_checker_calls_reconstructed':max(0,observed-strict_events)}
+
+
 def ledger_cost(path):
     ev=rows(path);req=[v for v in ev if v.get('type')=='llm_request'];tokens=unknown=0
     for r in req:
@@ -242,21 +256,11 @@ def ledger_cost(path):
             tokens+=u['prompt_tokens']+u['completion_tokens']
         else:unknown+=1
     metrics=rows(Path(path).with_name('embedding-calls.jsonl'))
-    checkers=[v for v in ev if v.get('type')=='checker_run']
-    log=Path(path).parent.parent/'eval_arm.log'
-    observed=sum(line.strip() in ('[strict-signoff] drc','[strict-signoff] lvs','[strict-signoff] rcx')
-                 for line in log.read_text(errors='replace').splitlines()) if log.exists() else 0
-    strict_events=sum(v.get('source')=='strict_signoff' for v in checkers)
-    strict_calls=max(observed,strict_events)
-    checker_calls=strict_calls+sum(v.get('source')!='strict_signoff' for v in checkers)
-    orchestrator_calls=sum(v.get('type')=='tool_call' for v in ev)
     return {'requests':len(req),'known_tokens':tokens,'unknown_requests':unknown,
             'embedding_operations':len(metrics),'embedding_cpu_s':sum(v.get('cpu_s',0) for v in metrics),
             'embedding_wall_s':sum(v.get('wall_s',0) for v in metrics),
             'flows':sum(v.get('type')=='budget_charge' and v.get('resource')=='flows' for v in ev),
-            'tool_calls':orchestrator_calls+checker_calls,'checker_runs':checker_calls,
-            'tool_calls_orchestrator':orchestrator_calls,
-            'legacy_strict_checker_calls_reconstructed':max(0,observed-strict_events)}
+            **tool_counts(ev,Path(path).parent.parent/'eval_arm.log')}
 
 
 def collect(root):
@@ -374,7 +378,7 @@ def prepare(root,nb):
     evaluation=N.EVAL/'t2-lc-v1-20261018c/code/memory/tehm/evaluation'
     shutil.copytree(evaluation,root/'code/memory/tehm/evaluation',
                     ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
-    for name in ('t2_nb_followup.py','t2a_construct.py','t2a_adapters.py','t2_shared_history.py','t2_embedding_broker.py'):
+    for name in ('experiment_paths.py','t2_nb_followup.py','t2a_construct.py','t2a_adapters.py','t2_shared_history.py','t2_embedding_broker.py'):
         shutil.copy2(Path(__file__).parent/name,root/'code/memory/scripts'/name)
     upstream=frozen(evaluation)
     for name in UPSTREAM:

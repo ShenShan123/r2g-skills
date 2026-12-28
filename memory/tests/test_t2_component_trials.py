@@ -1,6 +1,7 @@
 """GRT component-trial contract validation and per-trial classification (offline only)."""
 import copy
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -10,15 +11,21 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'memory' / 'scripts'))
 import t2_component_trials as CT  # noqa: E402
 
-CONTRACT = ROOT / 'memory' / 'evaluation' / 't2_grt_component_trials_contract_DRAFT.json'
+EVALUATION = Path(os.environ.get('TEHM_TEST_EVALUATION_DIR', ROOT / 'memory/evaluation'))
+CONTRACT = EVALUATION / 't2_grt_component_trials_contract_DRAFT.json'
 
 
 def c():
     return json.loads(CONTRACT.read_text())
 
 
+@pytest.mark.usefixtures("historical_grt")
 def test_the_draft_contract_is_valid_with_its_inputs_hash_checked():
     assert CT.validate(c()) == []
+    changed = c()
+    config = changed["states"][0]["immutable"]["base_config"]
+    config[next(iter(config))] = "0" * 64
+    assert any("base_config" in err and "hash" in err for err in CT.validate(changed))
 
 
 @pytest.mark.parametrize('mutate,needle', [

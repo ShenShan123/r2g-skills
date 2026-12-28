@@ -6,6 +6,7 @@ as ReMe or ReasoningBank. The first supported launch stage is the NB baseline.
 """
 from __future__ import annotations
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -108,9 +109,34 @@ REFERENCE_HELP = (
     'Independent repair inherits nothing. Set repair arguments.decline_tool_id to dismiss this offer.')
 
 
+def read_decision_json(content):
+    """Check original provider text before extracting a goal, permission or edit.
+
+    Parsing and reserializing once with last-key-wins semantics could turn a
+    refusal into consent before the executor gets a chance to validate it.
+    """
+    def unique_object(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError('Duplicate decision field')
+        return obj
+
+    def finite_number(token):
+        value = float(token)
+        if not math.isfinite(value):
+            raise ValueError('Non-finite decision number')
+        return value
+
+    try:
+        return json.loads(content, object_pairs_hook=unique_object,
+                          parse_constant=finite_number, parse_float=finite_number)
+    except RecursionError as exc:
+        raise ValueError('Decision nesting is too deep') from exc
+
+
 def decode(content, *, reference=False):
     try:
-        value=json.loads(content)
+        value=read_decision_json(content)
     except (ValueError,TypeError):
         return None,'malformed_json'
     if not isinstance(value,dict):return None,'decision_must_be_a_JSON_object'
@@ -155,7 +181,8 @@ def decode(content, *, reference=False):
 
 def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_executions,
                       native_apply=None,component=None,require_full_acceptance=False,
-                      partial_progress_from=None,partial_policy=P,current_verdict=None,forecast_context=None,area_history=None,execution_book=None):
+                      partial_progress_from=None,partial_policy=P,current_verdict=None,forecast_context=None,area_history=None,execution_book=None,
+                      evidence_verdict=None):
     """Same knob, full-check, rollback and recovery boundaries as strict_turns."""
     sys.path.insert(0,str(H.SKILL/'knowledge'))
     import result_vector as V
@@ -184,6 +211,10 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
     entry=J.begin(H,project,sequence,component,content)
     if tracked and current_verdict and current_verdict.get('final_layout'):
         entry['pre_run_tag']=previous.get('run')
+    capture_from = current_verdict if tracked else evidence_verdict
+    if capture_from and capture_from.get('final_layout'):
+        from agent_prestate import capture
+        entry['pre_execution_receipt']=capture(project,entry,capture_from)
     original_cfg=E.effective_config((project/'constraints/config.mk').read_text()) if tracked else None
     if native_apply:
         try:stage,applied=native_apply()
@@ -201,6 +232,12 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
                                 if original_cfg.get(k)!=new_cfg.get(k)}
     allowed=E.check_config(manifest,new_cfg,
                            project=project,env=env)
+    if (row.get('effective_delta',{}).get('R2G_PIN_AVOID')=='1' and
+            (not (forecast_context or {}).get('pin_conflict')
+             or forecast_context['proof']['run']!=previous['run'])):
+        T.restore(project,state)
+        return {**row,'status':'CONSTRAINT_REJECTION','rolled_back':True,
+                'violations':[dict(kind='unbound_pin_geometry')]}
     if not allowed['ok']:
         T.restore(project,state)
         return {**row,'status':'CONSTRAINT_REJECTION','rolled_back':True,'violations':allowed['violations']}
@@ -237,10 +274,31 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
         return {**row,'status':'DUPLICATE_NOT_EXECUTED','rolled_back':True,
                 'duplicate_of':failed_executions[identity]}
     flow_env={**env,'R2G_BUDGET_COMPONENT':component,'FROM_STAGE':stage,'R2G_ACTION_ID':entry['action_id']}
+    flow_env.pop('R2G_SYNTH_PARENT',None)
+    if (tracked and stage=='synth' and manifest.get('engineer_executor')
+            and previous.get('status')=='MEASURED_SIGNOFF' and previous.get('failed_checks')
+            and set(row['effective_delta'])=={'ABC_CLOCK_PERIOD_IN_PS'}
+            and current_verdict and current_verdict.get('final_layout') and not current_verdict.get('accepted')):
+        flow_env['R2G_SYNTH_PARENT']=previous['run']
     rc=H.run(['bash',H.FLOW/'run_orfs.sh',project,H.CFG['platform']],flow_env,project/'eval_arm.log',28800)
     row.update(flow_launched=rc!=75,flow_rc=rc,applied=applied)
     if tracked:
         row['rerun_from']=stage
+    if rc==77:
+        from synth_guard import receipt, INVALID
+        try:
+            tag=receipt(project,entry['action_id'],flow_env['R2G_SYNTH_PARENT'])
+        except INVALID as error:
+            T.restore(project,state,execution_changed=True)
+            raise D.IntegrityStop('Missing or stale synthesis match') from error
+        row.update(status='SYNTH_EQUIVALENT',rolled_back=True,synthesis_run=tag,
+                   reason='Identical netlist, SDC and physical inputs. Downstream skipped. Prior state restored.')
+        J.finish(project,entry,row,stage,component)
+        T.restore(project,state)
+        if read_transition(project,current_verdict)!=(previous,prior_proof):
+            raise D.IntegrityStop('Prior signoff changed during synthesis check')
+        T.event(H,project,'synthesis_equivalent',dict(run=tag,prior=previous['run'],sequence=sequence))
+        return row
     if rc in (75,76,-9,124,137):
         row.update(status='SAFETY_OR_ACCOUNTING_STOP',rolled_back=True)
         J.finish(project,entry,row,stage,component)
@@ -262,6 +320,8 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
         row['step_assessment']=assess(previous,attempted)
         if previous.get('status')=='MEASURED_SIGNOFF':
             row['pre_setup_wns_ns']=previous.get('setup_wns')
+            if prior_proof.get('config_sha256'):
+                row['pre_config_sha256']=prior_proof['config_sha256']
         if previous.get('drc_counts') and attempted.get('drc_counts'):
             row['joint_drc_nonworse']=all(n<=previous['drc_counts'].get(rule,0)
                 for rule,n in attempted['drc_counts'].items())
@@ -293,6 +353,12 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
     row.update(comparison=comparison,target_progress=progress,verdict=verdict,status='FAILED_NATIVE' if known_native else 'UNVERIFIED' if unverified else
                'REGRESSION' if comparison['regressions'] else 'FAILED' if reject else 'RETAINED')
     row['rolled_back']=reject
+    if tracked and env.get('R2G_VERIFY_RESTORED_LAYOUT')=='1' and not unverified:
+        from stage_priority import contrast
+        feedback=contrast(project,previous,current_verdict,attempted,verdict)
+        row['stage_feedback']=feedback
+        T.event(H,project,'engineering_stage_feedback',dict(sequence=sequence,rolled_back=reject,
+                forecast=row.get('area_forecast'),feedback=feedback))
     if tracked and reject and row.get('prior_timing_delta') and attempted.get('area_violations'):
         from trial_phases import measure
         phases=measure(project,row)
@@ -307,7 +373,25 @@ def execute_candidate(H,project,env,manifest,content,usage,sequence,failed_execu
     return row
 
 
+def _check_native_state(project, env, proof):
+    """Rebind the latest live run, including inputs, before a request or an edit."""
+    live = T.partial_execution_proof(project,env=env,full_clean=proof.get('full_clean',False))
+    if not live or live != proof:
+        raise D.IntegrityStop('Active physical failure evidence changed')
+
+
 def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_refused_tool=None):
+    args=(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refused_tool)
+    if arm!='TM0' or not getattr(memory,'portfolio_policy',None):
+        return _run(*args)
+    from experience_audit import watch, VERSION as audit_version
+    with watch(lambda kind,data:T.event(H,Path(project),kind,data)) as audit:
+        report=_run(*args,audit=audit)
+        report['experience_audit']=audit_version
+        return report
+
+
+def _run(H,project,arm,env,key,initial,mark_engineer_restore,memory,prior_refused_tool,audit=None):
     if arm not in D.ARMS:
         raise ValueError('Unregistered arm')
     if arm!='NB' and memory is None:
@@ -317,6 +401,11 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
     if logic_policy is not None and logic_policy!=LOW_OVERHEAD_VERSION:
         raise D.IntegrityStop('Unregistered low-overhead prompt policy')
     cold_parity=logic_policy==LOW_OVERHEAD_VERSION
+    paired_prompt=env.get('R2G_PAIRED_PROMPT')
+    if paired_prompt is not None:
+        from compact_engineer_request import PAIRED_PROMPT
+        if paired_prompt!=PAIRED_PROMPT or arm not in ('NB','TM0'):
+            raise D.IntegrityStop('Unregistered paired prompt')
     project=Path(project)
     manifest=json.loads(Path(env['R2G_TASK_MANIFEST']).read_text())
     gateway=D.OnlineGateway(H,project,key)
@@ -342,6 +431,12 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
     delegation = getattr(memory,'engineering_delegation',None) if arm=='TM0' else None
     if delegation:
         from engineer_delegation import instruction, unpack
+    portfolio_feedback = (arm == 'TM0' and env.get('R2G_INCREMENTAL_SIGNOFF') == '1'
+                          and bool(getattr(memory, 'portfolio_policy', None)))
+    if portfolio_feedback:
+        from t2_agent_feedback import history_row, summarize
+    else:
+        history_row = F.history_row
     generation_requests = 0
     while not last.get('accepted'):
         recovered=T.recover_execution(H,project,env)
@@ -352,9 +447,13 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
             if last.get('accepted'):stop_reason='accepted_after_recovery';break
         tracked = env.get('R2G_INCREMENTAL_SIGNOFF') == '1'
         step_inputs = {'current_verdict': last} if tracked else {}
+        if not tracked and last.get('final_layout') and last.get('judged_run'):
+            step_inputs['evidence_verdict'] = last
         if generation_limit is not None and generation_requests >= generation_limit:
             stop_reason = 'registered_repair_request_cap_reached'
             break
+        if audit:
+            audit.begin(len(records)+1,last)
         # Bind one observation before any local/selector/online consumer.
         repair_state=changed_path=None
         if tracked and last.get('final_layout'):
@@ -415,21 +514,24 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                 T.event(H,project,'repair_route',{'choice':'local_experience','arm':arm,
                     'candidate':action['id'],'model_requests_used':3-gateway.remaining(),
                     'evidence_authority':'native_candidate_gates; fresh target verification required'})
+                if audit:audit.end(row)
                 records.append(row);T.event(H,project,'memory_candidate',row)
                 if not result['rolled_back'] and result.get('verdict'):last=result['verdict']
-                transcript.append({'role':'user','content':json.dumps(F.history_row(row),sort_keys=True)})
+                transcript.append({'role':'user','content':json.dumps(history_row(row),sort_keys=True)})
                 continue
         if delegation and delegation.pending:
             local=delegation.trial(execute_candidate,H,project,env,manifest,last,repair_state,len(records)+1,failed)
             if local:
+                if audit:audit.end(local)
                 records.append(local)
                 T.event(H,project,'engineering_local_candidate',local)
                 x=local['execution']
                 if not x['rolled_back'] and x.get('verdict'):last=x['verdict']
                 # Keep the evidence in the ledger and only compact feedback in conversation.
-                transcript.append({'role':'user','content':json.dumps(F.history_row(local),sort_keys=True)})
+                transcript.append({'role':'user','content':json.dumps(history_row(local),sort_keys=True)})
                 continue
         if gateway.remaining()==0:
+            if audit:audit.abort_scan()
             stop_reason='online_allowance_spent';break
         observation=H.observation(project)
         if repair_state is not None:
@@ -441,6 +543,16 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
         if transition is not None:
             observation['last_execution_transition']=transition
             T.event(H,project,'task_execution_transition',{'feedback':transition,'evidence':transition_audit})
+        native_proof=last.get('partial_execution') or (last.get('native_failure_receipt') or {}).get('proof')
+        observation.pop('engineering_physical_reference',None)
+        observation.pop('current_physical_failure',None)
+        if tracked and native_proof:
+            _check_native_state(project,env,native_proof)
+            physical,evidence=F.read_bound_failure(project,native_proof)
+            if physical.get('status')=='MEASURED_NATIVE_FAILURE' and physical.get('error') in ('DPL-0036','GRT-0116','GRT-0232','GPL-0301'):
+                observation['current_physical_failure']=physical
+                T.event(H,project,'physical_failure_feedback',{'observation':physical,'evidence':evidence,
+                        'automatic_execution':False})
         observation['task_contract']=T.public_task_contract(manifest)
         if tracked and (last.get('acceptance') or {}).get('failed') and 'A2_drc_full_deck' in last['acceptance']['failed']:
             observation['joint_repair']='Improve DRC or setup without worsening any DRC class, timing or limits. Recheck both.'
@@ -476,9 +588,17 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
         if memory is not None:
             # The method must implement this policy boundary. An old PromptMemory
             # or a stub is intentionally not accepted as a complete native adapter.
-            try:context=memory.agent_context(observation,gateway)
-            except D.OnlineAllowanceSpent:stop_reason='online_allowance_spent';break
-            exposed=bool(context or getattr(memory,'offer',None))
+            try:
+                if (tracked and arm=='TM0' and native_proof and
+                        getattr(memory,'route_history_enabled',False) is True):
+                    context=memory.agent_context(observation,gateway,records=tuple(records))
+                else:
+                    context=memory.agent_context(observation,gateway)
+            except D.OnlineAllowanceSpent:
+                if audit:audit.end(interruption='online_allowance_spent')
+                stop_reason='online_allowance_spent';break
+            exposed=bool(context or getattr(memory,'offer',None) or observation.get('engineering_physical_reference')
+                         or observation.get('public_engineering_reference'))
             if arm=='TM0' and (exposed or memory_exposed or not cold_parity):
                 observation['experience_mode']='experience_assisted' if exposed else 'no_experience'
                 if not exposed:
@@ -487,25 +607,41 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                         'Do not persist with prior cross-task advice. All common tools remain available.')
         else:
             exposed=False
+        # Summarize only after tool selection and binding, on follow-up requests.
+        if portfolio_feedback and records:
+            observation['repair_progress'] = summarize(observation, records)
         if arm=='TM0' and cold_parity:
             T.event(H,project,'memory_prompt_mode',{
                 'version':LOW_OVERHEAD_VERSION,
-                'mode':'experience_assisted' if exposed else 'withdrawn_after_exposure' if memory_exposed else 'baseline_equivalent',
+                'mode':'experience_assisted' if exposed else 'withdrawn_after_exposure' if memory_exposed else
+                       'task_feedback_only' if portfolio_feedback and records else 'baseline_equivalent',
                 'current_context_present':exposed,'prior_memory_exposure':memory_exposed,
                 'extra_model_requests':0})
         if exposed:memory_exposed=True
-        if arm=='TM0' and getattr(memory,'portfolio_policy',None) in ('portfolio-v6','portfolio-v7'):
+        economy = arm=='TM0' and getattr(memory,'portfolio_policy',None)=='portfolio-v14'
+        if economy or paired_prompt or (arm=='TM0' and getattr(memory,'portfolio_policy',None) in (
+                'portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13')):
             from compact_engineer_request import messages as compact_messages
-            messages=compact_messages(H.CFG['platform'],observation,transcript,context)
+            messages=compact_messages(H.CFG['platform'],observation,transcript,context,economy=economy,
+                bound_routing=bool(paired_prompt and manifest.get('routing_policy')=='explicit-hook-v1'
+                                   and env.get('R2G_ROUTE_POLICY')=='explicit-hook-v1'))
         else:
             messages=[{'role':'system','content':instructions(H,H.CFG['platform'],manifest)},*transcript,
                       {'role':'user','content':'Current evidence:\n'+json.dumps(observation,sort_keys=True,separators=(',',':'))+
                        ('\nSelected historical memory:\n'+context if context else '')}]
+        stdcell=manifest.get('area',{}).get('stdcell',{})
+        if stdcell.get('max_rel_increase') is None and 'soft_rel_increase' in stdcell:
+            messages[0]['content'] += (' Standard-cell area has no hard growth cap. Its soft growth target is '
+                f"{100*stdcell['soft_rel_increase']:g}% relative to initial floorplan; minimize area while "
+                'closing signoff. Exceeding this target alone is permissible. Core/die caps and all signoff checks remain mandatory.')
         reference = bool(getattr(memory,'parameterized_reference',False) and getattr(memory,'offer',None))
         # No consent API or cross-task instructions on an independent turn.
         can_delegate = bool(delegation and delegation.left and
                             (reference or not getattr(memory,'dynamic_policy',None)))
-        if can_delegate:
+        if can_delegate and economy:
+            from compact_engineer_request import delegation_help
+            messages[0]['content']+=delegation_help(delegation.left)
+        elif can_delegate:
             messages[0]['content']+=instruction(delegation.left)
             if getattr(memory,'portfolio_policy',None):
                 from portfolio_card import HELP
@@ -530,9 +666,12 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                 generation_requests += 1
                 content,usage=gateway.call(messages,project/f'agent-decision-{sequence}',
                                            purpose='planning',candidate_generating=True)
-        except D.OnlineAllowanceSpent:stop_reason='online_allowance_spent';break
+        except D.OnlineAllowanceSpent:
+            if audit:audit.end(interruption='online_allowance_spent')
+            stop_reason='online_allowance_spent';break
         if memory is not None and hasattr(memory,'consume'):
             memory.consume(messages,project/f'agent-decision-{sequence}')
+            if audit:audit.step.consumed=True
         offered=memory.offer if delegation else None
         goal=None
         payload=content
@@ -541,6 +680,8 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
             payload,goal=parse_goal(content)
         payload,consent=unpack(payload) if can_delegate else (content,0)
         decision,error=decode(payload,reference=reference)
+        if tracked and native_proof and not error and decision['operation']!='stop':
+            _check_native_state(project,env,native_proof)
         if not error and repair_state and repair_state['proof'].get('run') and decision['operation']!='stop':
             if capture(project,last)!=repair_state:
                 raise D.IntegrityStop('Active repair evidence changed during model request')
@@ -574,13 +715,14 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
                         row['declined_identity']=memory.offers[declined]['identity']
                         if offered and offered['tool_id']!=declined:memory.offer=offered
                     del args['decline_tool_id']
-        if reference and getattr(memory,'portfolio_policy',None)=='portfolio-v7' and hasattr(memory,'log_choices'):
+        if reference and getattr(memory,'portfolio_policy',None) in ('portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13','portfolio-v14') and hasattr(memory,'log_choices'):
             memory.log_choices(row,error)
         transcript.append({'role':'assistant','content':content})
         if error:
             row.update(status='REJECTED_DECISION',reason=error)
         elif decision['operation']=='stop':
             row.update(status='AGENT_STOP',reason=decision['arguments']['reason'])
+            if audit:audit.end(row)
             records.append(row);T.event(H,project,'agent_decision',row)
             stop_reason='agent_stop';break
         elif decision['operation']=='catalogue':
@@ -648,8 +790,9 @@ def run(H,project,arm,env,key,initial,mark_engineer_restore,memory=None,*,prior_
             delegation.observe_online(row,consent,offered)
         if memory is not None and hasattr(memory,'observe_decision'):
             memory.observe_decision(row)
+        if audit:audit.end(row)
         records.append(row);T.event(H,project,'agent_decision',row)
         # Preserve task-local feedback; no external-memory writeback occurs here.
-        transcript.append({'role':'user','content':json.dumps(F.history_row(row),sort_keys=True)})
+        transcript.append({'role':'user','content':json.dumps(history_row(row),sort_keys=True)})
     return {'decisions':records,'stop_reason':stop_reason or 'accepted','last':last,
             'scheduler':D.VERSION,'online_request_cap':3}

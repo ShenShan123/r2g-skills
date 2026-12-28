@@ -88,3 +88,28 @@ def test_a_cpu_set_alone_sizes_the_budget_from_the_set(tmp_path: Path) -> None:
     num_cores, omp, mkl, allowed = _run_orfs(tmp_path,
                                              ORFS_CPU_SET=",".join(map(str, cpus)))
     assert (num_cores, omp, mkl, allowed) == (str(len(cpus)),) * 4
+
+
+def test_concurrent_identical_variant_cannot_stage_in_shared_designs(tmp_path):
+    """The two flow overlays point to one shared, unmodified ORFS designs tree."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    shared = tmp_path / "canonical" / "designs"
+    stock = shared / "nangate45" / "w" / "v1"
+    stock.mkdir(parents=True)
+    for name in ("config.mk", "constraint.sdc"):
+        (stock / name).write_text("stock template\n")
+    packages = [tmp_path / "old", tmp_path / "new"]
+    for root in packages:
+        flow = root / "orfs" / "flow"
+        flow.mkdir(parents=True)
+        (flow / "designs").symlink_to(shared, target_is_directory=True)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(_run_orfs, packages))
+    for name in ("config.mk", "constraint.sdc"):
+        assert (stock / name).read_text() == "stock template\n"
+        for root in packages:
+            project = root / "proj"
+            staged = project / ".orfs-design" / "nangate45" / "w" / "v1" / name
+            assert staged.read_bytes() == (project / "constraints" / name).read_bytes()
+            assert not staged.samefile(stock / name)

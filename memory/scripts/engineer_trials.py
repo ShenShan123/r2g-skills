@@ -144,6 +144,10 @@ def trials(project,manifest,context,combos,retained,*,snapshot=None,adaptive=Fal
             continue
         why='Remapping improved setup but exceeded area and was rolled back. '
         bind=combo['_binding']
+        if bind.get('preserve'):
+            # A combined rejection is not evidence for a single-edit parent.
+            # Only bound_trials can re-apply the complete parent configuration.
+            continue
         geometry=bool(set(combo.get('limits',[])) & {'core','die'})
         profile=(bind.get('tradeoff') or {}).get('growth') or {}
         broaden=adaptive and profile.get('stage') in ('mapping_and_taps','downstream_growth')
@@ -158,7 +162,16 @@ def trials(project,manifest,context,combos,retained,*,snapshot=None,adaptive=Fal
             if adaptive and profile and facts.get('mapped_half_adders',0)>0:
                 yield from make('extract_full',why,bind)
             if facts.get('preopt_mul_operands_not_path_proof',{}).get('variable',0)>0:
-                yield from make('booth_mul',why,bind)
+                hint=context.get('product_hint') if adaptive else None
+                product=bind
+                if hint:
+                    rtl=Path(project)/'backend'/run/CANONICAL
+                    if (rtl.resolve()==rtl and rtl.is_file() and
+                            sha256((data:=rtl.read_bytes())).hexdigest()==context['proof']['hashes'].get(CANONICAL)
+                            and path_multiplier(data.decode(errors='replace'),context['path'].get('registers'))==hint):
+                        product=dict(bind,product_hint=hint,operand_sha256=context['proof']['hashes'][CANONICAL])
+                        why='After area rejection, test Booth alone on a product matching the worst path endpoints.'
+                yield from make('booth_mul',why,product)
         if balance>=0 and not geometry and not structural:
             yield from make('defer_gpl_resize',why+'GPL resizing increased area.',bind)
     # A retained and observed setup improvement, with remaining slack deficit.
@@ -169,3 +182,30 @@ def trials(project,manifest,context,combos,retained,*,snapshot=None,adaptive=Fal
             yield from make('pre_cts_setup',why+'Detailed placement also violated setup.',bind)
         if facts.get('abc_target_ps')==5000 and facts.get('mapped_with') in ('abc_area.script','abc_speed.script'):
             yield from make('abc_internal_target',why+'The last mapping target was 5000 ps.',bind)
+
+
+def path_multiplier(text, registers):
+    """Unique pre-opt product connecting the reported register families.
+    This is a structural hint, not mapped-netlist causality or execution authority.
+    """
+    if not registers or len(registers)!=2:
+        return
+    names=[re.fullmatch(r'([a-zA-Z_]\w*)(?:\[\d+\])?\$_\w+',n) for n in registers]
+    if not all(names):
+        return
+    source,sink=[m[1] for m in names]
+    hits=[]
+    for cell in re.findall(r'^  cell \$mul .*?^  end$',text,re.M|re.S):
+        widths=booth_shapes(cell)
+        if not widths:
+            continue
+        operands=re.findall(r'^    connect \\[AB] (.+)$',cell,re.M)
+        wires=[set(re.findall(r'\\(\w+)',v)) for v in operands]
+        output=re.findall(r'^    connect \\Y (\S+)$',cell,re.M)
+        if (len(output)!=1 or not all(len(w)==1 for w in wires)
+                or {source} not in wires):
+            continue
+        if re.search(r'^\s*assign \$\d+\\'+re.escape(sink)+r'\[\d+:\d+\] '
+                     +re.escape(output[0])+r'$',text,re.M):
+            hits.append(widths[0])
+    return hits[0] if len(hits)==1 else None

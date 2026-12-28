@@ -17,8 +17,9 @@ def instruction(left):
             'No permission by default. Use 0 or omit to retain control.')
 
 def unpack(content):
+    from t2_agent_runtime import read_decision_json
     try:
-        obj=json.loads(content)
+        obj=read_decision_json(content)
     except (TypeError, ValueError):
         return content,0
     args=obj.get('arguments') if isinstance(obj,dict) else None
@@ -114,13 +115,15 @@ class Delegation:
         if not self.left or last.get('accepted') or m.no_memory() or m.base.procedure_route_blocked():
             self.cancel('gate_or_cap');return
         obs,_=read_transition(project,last)
-        if (obs.get('status')!='MEASURED_SIGNOFF' or 'A6_setup' not in obs.get('failed_checks',[])
-                or not ctx or not ctx['proof'].get('run') or ctx!=capture(project,last)):
+        run=last.get('judged_run')
+        if (not run or last.get('continuation_only') or obs.get('status')!='MEASURED_SIGNOFF'
+                or obs.get('run')!=run or 'A6_setup' not in obs.get('failed_checks',[])
+                or not ctx or ctx['proof'].get('run')!=run or ctx!=capture(project,last)):
             self.cancel('no_bound_setup');return
         # Present one fresh parameterized action, never an instruction-only note.
         card=m.next_option(record=True)
         args=(card or {}).get('proposed_operation',{}).get('arguments')
-        if (not args or not args.get('set') or args.get('unset') or card.get('run_tag')!=last['judged_run']
+        if (not args or not args.get('set') or args.get('unset') or card.get('run_tag')!=run
                 or card.get('authority')!='optional_reference'):
             self.cancel('no_bound_edit');return
         move=key(args['rerun_from'],args['set'])
@@ -131,6 +134,8 @@ class Delegation:
         token=m.binding(card)
         m.offer=dict(tool_id='engineer-reference@'+token[:16],token=token,card=card,
                      identity=move,state_key=m.presentation_key(move))
+        from experience_audit import current
+        if current():current().offer(card,m.offer['tool_id'])
         self.pending-=1
         self.charge(sequence,'delegated_local')
         if getattr(m,'dynamic_policy',None):

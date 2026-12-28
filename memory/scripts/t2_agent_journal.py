@@ -49,10 +49,12 @@ def finish(project,entry,result,stage,component):
                                                     or result.get('strategy_id') or component+':agent_edit'),
          'from_stage':stage,'config_delta':changes,'cumulative_config':after,
          'verdict':'regression' if status=='REGRESSION' else
-                   'cleared' if verdict.get('accepted') else 'unverified' if status=='UNVERIFIED' else 'not_cleared',
+                   'cleared' if verdict.get('accepted') else 'unverified' if status in ('UNVERIFIED','SYNTH_EQUIVALENT') else 'not_cleared',
          'rolled_back':result['rolled_back'],'flow_rc':result.get('flow_rc'),
          'acceptance_result':verdict,'comparison':result.get('comparison'),
          'usage':result.get('usage'),'evidence_admission':'NOT_ASSERTED'}
+    if status=='SYNTH_EQUIVALENT':
+        raw['downstream_skipped']='identical_synthesis_inputs'
     if 'attempt_observation' in result:
         raw.update(attempt_observation=result['attempt_observation'],attempt_evidence=result.get('attempt_evidence'))
         if result.get('step_assessment'):

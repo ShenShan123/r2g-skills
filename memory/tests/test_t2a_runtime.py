@@ -58,7 +58,10 @@ def test_o1_complete_insights_are_loaded_into_all_three_metered_turns(ep,monkeyp
 def test_o1_accounting_uses_the_registered_online_byte_limit(size,passed):
     event={'type':'llm_request','model_reported':'deepseek-flash','request_bytes':size,
            'usage_reported':{'prompt_tokens':100,'completion_tokens':20}}
-    assert T.accounting_check([event],[])['passed'] is passed
+    event['hold_id']='h'
+    hold=dict(type='budget_hold', hold_id='h', needs={'llm_requests':1})
+    settle=dict(type='budget_settle', hold_id='h', actual=dict(llm_requests=1,tokens_in=100,tokens_out=20))
+    assert T.accounting_check([hold,settle,event],[])['passed'] is passed
 
 
 def manifest(project):

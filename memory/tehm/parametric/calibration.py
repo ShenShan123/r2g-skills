@@ -38,6 +38,16 @@ DEFAULT_MAX_REGRESSION = {
     "area_um2": 0.05, "power_w": 0.05,
     "congestion": 0.05, "drc_violations": 0.0,
 }
+# area_um2 and power_w thresholds represent relative fractional increases
+# (e.g. 0.05 == +5%) rather than raw um^2 or W deltas.
+DEFAULT_MAX_RELATIVE_REGRESSION = {
+    "area_um2": 0.05,
+    "power_w": 0.05,
+}
+_RELATIVE_DELTA_ALIASES = {
+    "area_um2": ("area_um2", "area_rel_increase", "stdcell_area_change_fraction"),
+    "power_w": ("power_w", "power_rel_increase", "power_change_fraction"),
+}
 
 
 def exact_calibration_group_key(sample: Mapping) -> str:
@@ -68,6 +78,7 @@ def calibrate_exact_groups(samples: list[Mapping], *, training_lineages=(),
                            min_samples_per_metric: int = 3,
                            max_harmful_rate: float = 0.0,
                            max_regression: Mapping | None = None,
+                           max_relative_regression: Mapping | None = None,
                            utility_contract: Mapping | None = None) -> dict:
     """Run lineage-grouped conformal calibration per exact PPA partition.
 
@@ -105,7 +116,8 @@ def calibrate_exact_groups(samples: list[Mapping], *, training_lineages=(),
             target_coverage=target_coverage, min_lineages=min_lineages,
             min_samples_per_metric=min_samples_per_metric,
             max_harmful_rate=max_harmful_rate,
-            max_regression=max_regression)
+            max_regression=max_regression,
+            max_relative_regression=max_relative_regression)
     ready = bool(reports) and not invalid and all(
         report.get("status") == "ready_for_shadow"
         for report in reports.values())
@@ -196,7 +208,7 @@ def materialize_shadow_policy(
     required_checks = {
         "lineage_firewall", "minimum_lineage_groups", "per_metric_support",
         "conformal_lineage_coverage", "harmful_rate", "positive_utility",
-        "pareto_definition_validated",
+        "pareto_definition_validated", "relative_regression_verified",
     }
     if (not isinstance(checks, Mapping) or
             not required_checks <= set(checks) or
@@ -321,6 +333,7 @@ def calibrate_lineage_grouped(
         samples: list[Mapping], *, training_lineages=(), target_coverage: float = .8,
         min_lineages: int = 3, min_samples_per_metric: int = 3,
         max_harmful_rate: float = 0.0, max_regression: Mapping | None = None,
+        max_relative_regression: Mapping | None = None,
         epsilon: float = 1e-12) -> dict:
     """Return a conformal calibration report, remaining shadow-only.
 
@@ -328,7 +341,10 @@ def calibrate_lineage_grouped(
     mappings.  All coverage and harmful rates are first computed per lineage
     and then aggregated, so one lineage with many repeats cannot dominate the
     gate.  ``predicted`` is an externally supplied point prediction; this
-    function does not train or invent one.
+    function does not train or invent one. Explicit absolute limits replace
+    defaults only on the named metrics. When both absolute and relative caps
+    are explicit for a metric, both must hold. An unscalable regression is
+    unknown, so it blocks the gate independently of the tolerated harmful rate.
     """
     if not isinstance(samples, list) or not samples:
         return _failed("insufficient_support", "no_samples")
@@ -361,12 +377,28 @@ def calibrate_lineage_grouped(
                        lineage_count=len(groups), min_lineages=min_lineages)
 
     regression = dict(DEFAULT_MAX_REGRESSION)
+    explicit_absolute_metrics: set[str] = set()
     if max_regression is not None:
         for key, value in max_regression.items():
             parsed = _finite(value)
             if parsed is None:
                 raise ValueError("max_regression must contain finite numbers")
-            regression[str(key)] = parsed
+            key_s = str(key)
+            regression[key_s] = parsed
+            explicit_absolute_metrics.add(key_s)
+    relative_regression = {k: v for k, v in DEFAULT_MAX_RELATIVE_REGRESSION.items()
+                           if k not in explicit_absolute_metrics}
+    if max_relative_regression is not None:
+        for key, value in max_relative_regression.items():
+            if key not in DEFAULT_MAX_RELATIVE_REGRESSION:
+                raise ValueError("unsupported relative regression metric")
+            parsed = _finite(value)
+            if parsed is None or parsed < 0.0:
+                raise ValueError("max_relative_regression must contain non-negative finite numbers")
+            relative_regression[key] = parsed
+    # Expose only effective absolute thresholds in the result.
+    for key in relative_regression.keys() - explicit_absolute_metrics:
+        regression.pop(key, None)
     residuals = defaultdict(list)
     for rows in groups.values():
         for sample in rows:
@@ -419,32 +451,50 @@ def calibrate_lineage_grouped(
 
     safety_rows = []
     for lineage, rows in groups.items():
-        harmful = 0
-        pareto_safe = 0
         for sample in rows:
             deltas = {metric: _finite((sample.get("observed_deltas") or {}).get(metric))
                       for metric in PHYSICAL_METRICS}
-            violating = [metric for metric, delta in deltas.items()
-                         if delta is not None and delta > regression.get(metric, math.inf)
-                         and FAVORABLE_SIGN.get(metric, 0.0) < 0]
-            # For higher-is-better metrics, a negative delta beyond the allowed
-            # regression is harmful; for lower-is-better metrics, a positive
-            # delta is harmful.
-            violating += [metric for metric, delta in deltas.items()
-                          if delta is not None and
-                          FAVORABLE_SIGN.get(metric, 0.0) > 0 and
-                          delta < regression.get(metric, -math.inf)]
+            violating = []
+            relative_used: dict[str, float] = {}
+            unscaled_metrics: list[str] = []
+            for metric, delta in deltas.items():
+                if delta is None:
+                    continue
+                if FAVORABLE_SIGN.get(metric, 0.0) < 0:
+                    if delta <= 0.0:
+                        continue
+                    if metric in relative_regression:
+                        rel_delta = _relative_delta(sample, metric, delta)
+                        if rel_delta is not None:
+                            relative_used[metric] = rel_delta
+                            if rel_delta > relative_regression[metric] + epsilon:
+                                violating.append(metric)
+                        else:
+                            # Do not miscompare raw absolute um^2/W against a
+                            # fractional threshold when no baseline is present.
+                            unscaled_metrics.append(metric)
+                    if delta > regression.get(metric, math.inf) + epsilon:
+                        violating.append(metric)
+                elif (FAVORABLE_SIGN.get(metric, 0.0) > 0 and
+                      delta < regression.get(metric, -math.inf) - epsilon):
+                    # For higher-is-better metrics, a negative delta beyond the
+                    # allowed regression is harmful.
+                    violating.append(metric)
             improved = any(delta is not None and
                            FAVORABLE_SIGN.get(metric, 0.0) * delta > epsilon
                            for metric, delta in deltas.items())
             is_harmful = bool(violating)
-            harmful += int(is_harmful)
-            pareto_safe += int(not is_harmful and improved)
-            safety_rows.append({"lineage_id": lineage,
-                                "harmful": is_harmful,
-                                "pareto_safe": bool(not is_harmful and improved),
-                                "violating_metrics": sorted(set(violating)),
-                                "improved": improved})
+            row_entry = {"lineage_id": lineage,
+                         "harmful": is_harmful,
+                         "pareto_safe": bool(not is_harmful and not unscaled_metrics and improved),
+                         "violating_metrics": sorted(set(violating)),
+                         "improved": improved}
+            if relative_used:
+                row_entry["relative_regression_deltas"] = {
+                    k: round(v, 6) for k, v in sorted(relative_used.items())}
+            if unscaled_metrics:
+                row_entry["unscaled_metrics"] = sorted(set(unscaled_metrics))
+            safety_rows.append(row_entry)
 
     lineage_rates = []
     for lineage in sorted(groups):
@@ -474,6 +524,7 @@ def calibrate_lineage_grouped(
         # safety/utility gate only; it does not make the policy promotable.
         "positive_utility": bool(positive_rows),
         "pareto_definition_validated": bool(safety_rows),
+        "relative_regression_verified": not any(row.get("unscaled_metrics") for row in safety_rows),
     }
     status = "ready_for_shadow" if all(checks.values()) else "shadow_calibration_failed"
     return {
@@ -485,13 +536,14 @@ def calibrate_lineage_grouped(
                        "min_lineages": min_lineages,
                        "min_samples_per_metric": min_samples_per_metric,
                        "max_harmful_rate": max_harmful_rate,
-                       "max_regression": regression},
+                       "max_regression": regression,
+                       "max_relative_regression": relative_regression},
         "conformal": {"method": "split_conformal_residual_lineage_grouped_v1",
                        "radii": {k: round(v, 6) for k, v in radii.items()},
                        "per_metric": per_metric},
         "safety": {"definition": {
-            "harmful": "constraint violation under max_regression",
-            "pareto_safe": "no harmful metric and at least one favorable delta",
+            "harmful": "observed breach of an absolute or relative regression cap",
+            "pareto_safe": "all regressions verified within caps and at least one favorable delta",
             "favorable_sign": FAVORABLE_SIGN},
             "harmful_rate": harmful_rate,
             "positive_utility_rate": positive_utility_rate,
@@ -549,12 +601,46 @@ def _failed(status, reason, **extra):
             "canonical_memory_mutation": "none", **extra}
 
 
+def _relative_delta(sample: Mapping, metric: str, delta: float) -> float | None:
+    """Scale an observed increase. Never prefer a stale fraction to the raw PPA."""
+    bases = []
+    for key in ("baseline", "baseline_metrics", "before_ppa"):
+        data = sample.get(key)
+        if not isinstance(data, Mapping):
+            continue
+        if metric in data:
+            bases.append(_finite(data[metric]))
+        if key == "before_ppa" and isinstance(data.get("summary"), Mapping):
+            section, field = (("area", "design_area_um2") if metric == "area_um2"
+                              else ("power", "total_power_w"))
+            nested = data["summary"].get(section)
+            if isinstance(nested, Mapping) and field in nested:
+                bases.append(_finite(nested[field]))
+    if bases:
+        if any(b is None or b <= 0 or b != bases[0] for b in bases):
+            return None
+        return _finite(delta / bases[0])
+
+    # Joined shadow logs can carry the measured fraction without its source
+    # report. Only accept a consistent positive fraction for an increase.
+    values = []
+    aliases = _RELATIVE_DELTA_ALIASES[metric]
+    for key in ("relative_deltas", "observed_relative_deltas"):
+        data = sample.get(key)
+        if isinstance(data, Mapping):
+            values.extend(_finite(data[k]) for k in aliases if k in data)
+    values.extend(_finite(sample[k]) for k in aliases if k != metric and k in sample)
+    if values and all(v is not None and v > 0 and v == values[0] for v in values):
+        return values[0]
+    return None
+
+
 def _finite(value):
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     try:
         value = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return value if math.isfinite(value) else None
 

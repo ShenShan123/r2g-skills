@@ -6,6 +6,7 @@ import subprocess
 import os
 
 sys.path.insert(0,str(Path(__file__).parents[1]/'scripts'))
+from experiment_paths import RUNS
 import t2_freepdk45_corrective as C
 
 
@@ -41,7 +42,7 @@ def test_only_explicit_bound_timeout_review_can_be_skipped(tmp_path,monkeypatch)
 
 
 def test_initial_technical_stop_guard_is_after_record_and_before_any_agent():
-    root=Path('/data1/zhangdy/tehm-experiments/t2-freepdk45-main50-adamem-20261022-r3')
+    root=RUNS / 't2-freepdk45-main50-adamem-20261022-r3'
     # Test a one-time patch against its archived INPUT, not the live output to
     # which it has already been applied. Never alter the live runtime for a test.
     text=(root/'consolidated-correction-20261023/original/nb/code/memory/scripts/t2a_batch.py').read_text()

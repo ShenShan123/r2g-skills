@@ -103,7 +103,36 @@ def test_signature_matches_written_body_and_detects_tampering(tmp_path):
         m.consume(sent,tmp_path/'payload')
 
 
-@pytest.mark.parametrize('version',['portfolio-v5','portfolio-v6','portfolio-v7'])
+def test_only_compact_a_measured_native_failure():
+    args=dict(set={'CORE_UTILIZATION':'70'},unset=[],rerun_from='floorplan')
+    request=dict(role='assistant',content=json.dumps(dict(operation='repair',arguments=args)))
+    outcome=dict(stage='route',error='GRT-0116',total_overflow=178)
+    result=dict(status='FAILED_NATIVE',flow_launched=True,rolled_back=True,rerun_from='floorplan',
+        edit=args['set'],unset=[],step_assessment={'effect':'unknown'},
+        rollback={'reason':'FAILED_NATIVE','flow_rc':2},attempt_result_before_rollback=outcome)
+    def feedback(**changes):
+        return dict(role='user',content=json.dumps(dict(execution={**result,**changes})))
+    assert compact._duplicate_request(request,feedback())
+    for bad in [dict(rolled_back=False),dict(status='UNVERIFIED'),dict(rollback={'reason':'UNKNOWN'}),
+                dict(edit={'CORE_UTILIZATION':'60'}),dict(attempt_result_before_rollback={}),
+                dict(attempt_result_before_rollback={**outcome,'total_overflow':None})]:
+        assert not compact._duplicate_request(request,feedback(**bad))
+    duplicate=request['content'].replace('"70"', '"60", "CORE_UTILIZATION":"70"')
+    assert not compact._duplicate_request(dict(request,content=duplicate),feedback())
+
+
+def test_paired_nb_uses_identical_compact_contract_without_delegation(tmp_path,monkeypatch):
+    from test_t2_agent_runtime import fake_runtime
+    host,env,sent,_=fake_runtime(tmp_path,monkeypatch,[
+        json.dumps(dict(operation='stop',arguments=dict(reason='test')))])
+    env['R2G_PAIRED_PROMPT']='compact-contract-v1'
+    monkeypatch.setattr(runtime.T,'public_task_contract',lambda *a:evidence()['task_contract'])
+    runtime.run(host,tmp_path,'NB',env,'unused',dict(accepted=False),None)
+    assert sent[0][0]['content']==compact.instructions(host.CFG['platform'])
+    assert parse(sent[0])['task_contract']==evidence()['task_contract']
+
+
+@pytest.mark.parametrize('version',['portfolio-v5','portfolio-v6','portfolio-v7','portfolio-v8','portfolio-v9','portfolio-v10','portfolio-v11','portfolio-v12','portfolio-v13','portfolio-v14'])
 def test_runtime_opt_in_preserves_delegation_instructions(tmp_path,monkeypatch,version):
     manifest=tmp_path/'manifest.json'
     manifest.write_text('{}')
@@ -132,4 +161,8 @@ def test_runtime_opt_in_preserves_delegation_instructions(tmp_path,monkeypatch,v
     prompt=sent[0][0]['content']
     assert ('Allowed edit knobs: ABC_AREA.' in prompt)==(version=='portfolio-v5')
     assert 'local_trials' in prompt and '0..7' in prompt and 'overrides' in prompt
-    assert parse(sent[0])['task_contract']==evidence()['task_contract']
+    assert (compact.delegation_help(7) in prompt)==(version=='portfolio-v14')
+    expected=evidence()['task_contract']
+    if version=='portfolio-v14':
+        expected['allowlist']['ABC_AREA']={'enum':['0','1']}
+    assert parse(sent[0])['task_contract']==expected

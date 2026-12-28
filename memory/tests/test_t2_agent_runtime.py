@@ -16,6 +16,40 @@ def test_invalid_tool_decisions_are_rejected(payload):
     assert R.decode(payload)[0] is None
 
 
+@pytest.mark.parametrize('arguments', [
+    '"local_trials":0,"local_trials":10',
+    '"local_goal":"area_recovery","local_goal":"setup_progress","local_trials":2',
+    r'"local_trials":0,"local_\u0074rials":10,"local_goal":"setup_progress"',
+    '"set":{"CORE_UTILIZATION":70,"CORE_UTILIZATION":60},"local_trials":2',
+    '"set":{"PLACE_DENSITY":NaN},"local_trials":2',
+    '"set":{"PLACE_DENSITY":Infinity},"local_trials":2',
+    '"set":{"PLACE_DENSITY":-Infinity},"local_trials":2',
+    '"set":{"PLACE_DENSITY":1e9999},"local_trials":2',
+])
+def test_ambiguous_model_json_cannot_be_normalized_into_a_grant(arguments):
+    from engineer_delegation import unpack
+    from portfolio_card import parse_goal
+    raw = '{"operation":"repair","arguments":{"rerun_from":"floorplan",' + arguments + '}}'
+    payload, goal = parse_goal(raw)
+    assert payload == raw and goal is None
+    payload, n = unpack(payload)
+    assert payload == raw and n == 0
+    assert R.decode(payload, reference=True) == (None, 'malformed_json')
+
+
+@pytest.mark.parametrize('raw', [
+    '{"operation":"stop","operation":"catalogue","arguments":{}}',
+    '{"operation":"tool","arguments":{"tool_id":"old","tool_id":"new"}}',
+    '{"operation":"repair","arguments":{"rerun_from":"cts","set":{"X":1e999}}}',
+])
+def test_malformed_raw_decision_cannot_launch_an_edit_or_catalogue(tmp_path, monkeypatch, raw):
+    h, env, calls, _ = fake_runtime(tmp_path, monkeypatch, [raw])
+    monkeypatch.setattr(R, 'execute_candidate', lambda *a, **kw: pytest.fail('invalid edit'))
+    report = R.run(h, tmp_path, 'NB', env, 'unused', {'accepted': False}, lambda p: None)
+    assert len(calls) == 3
+    assert all(d['reason'] == 'malformed_json' and d['response'] == raw for d in report['decisions'])
+
+
 def test_agent_is_offered_tools_without_old_cannot_run_tools_prompt():
     h=SimpleNamespace(executable_knobs=lambda m:['CORE_UTILIZATION','PLACE_DENSITY'])
     text=R.instructions(h,'sky130hd',{})

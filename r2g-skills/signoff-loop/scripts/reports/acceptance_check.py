@@ -15,6 +15,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "extract"))
+import timing_units
+
 VERSION = "r2g.acceptance.v1"
 
 
@@ -49,7 +52,7 @@ def evaluate(project: Path, expected_clock: float | None) -> dict:
     g = gate.get("checks") or {}
     drc, lvs, route, rcx = (_load(rep / n) for n in ("drc.json", "lvs.json", "route.json", "rcx.json"))
     ppa = _load(rep / "ppa.json")
-    t = ((ppa or {}).get("summary") or {}).get("timing") if ppa else None
+    t, units = timing_units.verified_timing(project, ppa or {})
     lvs_result = _load(project / "lvs" / "netgen_lvs_result.json") or {}
     checks = {}
 
@@ -81,19 +84,34 @@ def evaluate(project: Path, expected_clock: float | None) -> dict:
     cap, slew = _num((t or {}).get("max_cap_violations")), _num((t or {}).get("max_slew_violations"))
     put("A8_drv_limits", None if cap is None or slew is None else (cap == 0 and slew == 0),
         {"max_cap_violations": cap, "max_slew_violations": slew})
-    period = _clock_period(project / "constraints" / "constraint.sdc")
+    period = (timing_units.clock_ns(project, units) if units is not None
+              else _clock_period(project / "constraints" / "constraint.sdc"))
+    clock_detail = {"final_period": period, "expected_period": expected_clock}
+    if units is not None:
+        clock_detail["timing_units"] = {k: v for k, v in units.items() if k != "raw_timing"}
     put("A9_task_clock", None if period is None or expected_clock is None else abs(period - expected_clock) < 1e-9,
-        {"final_period": period, "expected_period": expected_clock})
+        clock_detail)
     put("A10_rcx", None if rcx is None else (rcx.get("status") == "complete" and bool(rcx.get("spef_file"))
                                              and (_num(rcx.get("net_count")) or 0) > 0),
         {"status": (rcx or {}).get("status"), "net_count": (rcx or {}).get("net_count")})
     prov = {k: gs(k) for k in ("binding", "report_binding", "artifact_digest")}
     put("A11_provenance", None if not g else all(v == "bound" for v in prov.values()), prov)
+    # An experimental ORFS launch does not confer signoff coverage. Preserve
+    # raw measurements for diagnosis, even if a stale checker stamped "clean".
+    extra = {}
+    if units is not None and units.get("platform") == "asap7":
+        missing = {"A2_drc_full_deck": "unqualified_asap7_drc_deck",
+                   "A3_lvs": "asap7_lvs_deck_unavailable",
+                   "A5_antenna": "asap7_antenna_rules_unavailable"}
+        for key, reason in missing.items():
+            put(key, None, {**checks[key]["detail"], "reason": reason})
+        extra["platform_scope"] = {"platform": "asap7", "strict_ready": False,
+                                   "unverified": missing}
     accepted = all(c["result"] == "pass" for c in checks.values())
     return {"schema": VERSION, "project": str(project), "accepted": accepted,
             "failed": sorted(k for k, c in checks.items() if c["result"] == "fail"),
             "unknown": sorted(k for k, c in checks.items() if c["result"] == "unknown"),
-            "checks": checks}
+            "checks": checks, **extra}
 
 
 def main(argv=None) -> int:

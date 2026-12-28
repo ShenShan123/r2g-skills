@@ -859,6 +859,12 @@ def evaluate(project_dir, run_dir, def_path=None):
         blockers.append("task_provenance")
 
     caveats = []
+    # An ASAP7 bring-up run can record raw measurements, but the installed
+    # DRC coverage, antenna models and LVS cannot establish a strict pass.
+    task = _load_json(os.path.join(project_dir, "manifest.json")) or {}
+    if ((run_dir and _run_identity(run_dir)[1] == "asap7")
+            or (isinstance(task, dict) and task.get("platform") == "asap7")):
+        caveats.append("asap7=unqualified_signoff")
     # Only a SUPPLIED-but-unverifiable DEF is a recorded caveat; a caller that passes no
     # DEF (legacy 2-arg evaluate) makes no binding claim, so it stays a clean pass.
     if def_path and checks["binding"]["status"] == "unknown":

@@ -57,14 +57,17 @@ def recover_stub(project,env,monkeypatch,code=2,error='DPL-0036',binding=True,fl
     return calls
 
 
-def test_known_partial_restore_allows_remaining_turns_without_extra_opportunities(ep,monkeypatch):
+@pytest.mark.parametrize('verify_layout',[False,True])
+def test_known_partial_restore_allows_remaining_turns_without_extra_opportunities(ep,monkeypatch,verify_layout):
     project,_,_=ep;env=partial_task(project)
+    if verify_layout:
+        env['R2G_VERIFY_RESTORED_LAYOUT']='1'
     state=T.snapshot_state(project,0)
     write(project/'reports/acceptance.json',{'accepted':True})  # stale rejected evidence
     T.restore(project,state,execution_changed=True)
     write(project/'reports/acceptance.json',{'accepted':True})
     write(project/'reports/drc.json',{'status':'clean','run_tag':'rejected-stale-run'})
-    calls=recover_stub(project,env,monkeypatch)
+    calls=recover_stub(project,env,monkeypatch,error='FLW-0024')
     result=T.recover_execution(H,project,env)
     assert result['execution_recovery']=='PARTIAL_VERIFIED' and result['accepted'] is False
     assert not (project/'reports/t2a-workspace-unsafe.json').exists()
@@ -80,6 +83,15 @@ def test_known_partial_restore_allows_remaining_turns_without_extra_opportunitie
     rows,_=T.strict_turns(H,project,'NB',env,'unused',SimpleNamespace(from_project=lambda *a:{}))
     assert len(rows)==3 and _spent(project,'repair_attempts')==3
     assert len([c for c,e in calls if str(c[1]).endswith('run_orfs.sh')])==1
+
+
+def test_layout_verification_refuses_different_native_failure(ep,monkeypatch):
+    project,_,_=ep;env=partial_task(project)
+    env['R2G_VERIFY_RESTORED_LAYOUT']='1'
+    T.restore(project,T.snapshot_state(project,0),execution_changed=True)
+    recover_stub(project,env,monkeypatch,error='DPL-0036')
+    assert T.recover_execution(H,project,env)['execution_recovery']=='UNVERIFIED'
+    assert (project/'reports/t2a-workspace-unsafe.json').exists()
 
 
 @pytest.mark.parametrize('error,binding,flow_record',[

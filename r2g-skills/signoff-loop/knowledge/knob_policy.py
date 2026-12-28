@@ -47,6 +47,7 @@ KNOB_ENUMS: dict[str, tuple[str, ...]] = {
     "OPENROAD_HIERARCHICAL": ("1",),
     "SWAP_ARITH_OPERATORS": ("1",),
     "R2G_FA_MODE": ("half","full"),
+    "R2G_PIN_AVOID": ("1",),
     "R2G_USE_BOOTH": ("1",),
     "SKIP_ANTENNA_REPAIR": ("0", "1"),
     "MAX_REPAIR_ANTENNAS_ITER_GRT": ("10",),

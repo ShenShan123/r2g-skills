@@ -6,6 +6,8 @@ adapts its candidates/proposals to the existing signoff strategy contract.
 """
 from __future__ import annotations
 
+from functools import lru_cache
+import importlib.util
 from pathlib import Path
 import sys
 
@@ -121,13 +123,23 @@ def signoff_strategies(*, project_dir: Path, check: str, design_id: str | None,
     return strategies
 
 
+@lru_cache(maxsize=1)
+def _executor_contract():
+    """Use this checkout's executor, even if another checkout was imported first."""
+    path = (Path(__file__).resolve().parents[1] /
+            "r2g-skills/signoff-loop/knowledge/candidate_contract.py")
+    spec = importlib.util.spec_from_file_location("_tehm_executor_contract", path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load executor contract at {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def recheck_for_rule(rule_check, query_check):
     """(fix-loop recheck, None) from a rule's recorded check, or (None, reason) when it is
     missing, unmappable or inconsistent with the check the rule was retrieved for."""
-    knowledge = Path(__file__).resolve().parents[1] / "r2g-skills/signoff-loop/knowledge"
-    if str(knowledge) not in sys.path:
-        sys.path.insert(0, str(knowledge))
-    from candidate_contract import recheck_from_evidence
+    recheck_from_evidence = _executor_contract().recheck_from_evidence
     value = recheck_from_evidence(rule_check)
     if value is None:
         return None, "recorded recheck %r cannot be mapped" % (rule_check,)
@@ -140,7 +152,7 @@ def _composition_strategies(backend, check, cfg, situation, severity) -> list[di
     """Phase G2: compositions of verified components (tehm.retrieval.compose), AFTER the
     rule strategies. Every composition is a trial (never promoted here); the knob policy
     and exclusion gates of the caller still apply."""
-    from candidate_contract import recheck_from_evidence
+    recheck_from_evidence = _executor_contract().recheck_from_evidence
     from tehm.retrieval.compose import compositions
     from tehm.retrieval.vetoes import verified_outcomes
     conn, _ = backend._open()

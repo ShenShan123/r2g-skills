@@ -19,7 +19,7 @@ import situation
 SKILL = Path(__file__).resolve().parents[1]
 
 
-def _project(tmp_path: Path, *, util="8", die_area=None, stage_status=2,
+def _project(tmp_path: Path, *, util="8", die_area=None, stage="route", stage_status=2,
              err="[ERROR GRT-0116] Global routing finished with congestion.") -> Path:
     proj = tmp_path / "chacha_core"
     (proj / "constraints").mkdir(parents=True)
@@ -32,10 +32,11 @@ def _project(tmp_path: Path, *, util="8", die_area=None, stage_status=2,
     (proj / "constraints" / "config.mk").write_text(cfg)
     run = proj / "backend" / "RUN_1"
     run.mkdir(parents=True)
+    previous = {"route": "cts", "place": "floorplan"}[stage]
     (run / "stage_log.jsonl").write_text(
-        json.dumps({"stage": "cts", "status": 0}) + "\n"
-        + json.dumps({"stage": "route", "status": stage_status}) + "\n")
-    (run / "flow.log").write_text(f"routing...\n{err}\nERROR: Stage 'route' failed\n")
+        json.dumps({"stage": previous, "status": 0}) + "\n"
+        + json.dumps({"stage": stage, "status": stage_status}) + "\n")
+    (run / "flow.log").write_text(f"{stage}...\n{err}\nERROR: Stage '{stage}' failed\n")
     return proj
 
 
@@ -134,14 +135,24 @@ def test_pin_pressure_separates_ppl0024_designs(tmp_path):
     1.5x — every other field equal, so without this band memory treated them alike."""
     msg = "[ERROR PPL-0024] Number of IO pins (721) exceeds maximum number of available " \
           "positions (394). Increase the die perimeter from 444.62um to 980.56um."
-    eth = situation.from_project(_project(tmp_path / "e", err=msg), "orfs_stage", "place")
+    eth = situation.from_project(_project(tmp_path / "e", stage="place", err=msg), "orfs_stage", "place")
     msg2 = msg.replace("444.62um to 980.56um", "698.58um to 1045.84um")
-    udp = situation.from_project(_project(tmp_path / "u", err=msg2), "orfs_stage", "place")
+    udp = situation.from_project(_project(tmp_path / "u", stage="place", err=msg2), "orfs_stage", "place")
     assert eth["error_code"] == udp["error_code"] == "PPL-0024"
     assert eth["perimeter_band"] == "1.75-2.5" and udp["perimeter_band"] == "1.25-1.75"
     assert situation.situation_id(eth) != situation.situation_id(udp)
     # other aborts carry no band
     assert situation.from_project(_project(tmp_path / "g"), "route")["perimeter_band"] is None
+
+
+def test_conflicting_stage_does_not_authorize_pin_pressure_match(tmp_path):
+    msg = "[ERROR PPL-0024] Increase the die perimeter from 444.62um to 980.56um."
+    project = _project(tmp_path, stage="route", err=msg)
+    assert situation.backend_facts(project)["error_code"] == "PPL-0024"
+    sit = situation.from_project(project, "orfs_stage", "place")
+    assert sit["violation_class"] is None
+    assert sit["error_code"] is None
+    assert sit["perimeter_band"] is None
 
 
 def test_sit_v1_snapshots_remain_readable():

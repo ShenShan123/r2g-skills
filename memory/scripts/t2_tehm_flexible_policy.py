@@ -10,7 +10,7 @@ from collections import Counter
 import hashlib
 import json
 
-from t2_tehm_execution_policy import OBSERVED_TRIAL_SOURCE, choose as exact_choose, edits, value
+from t2_tehm_execution_policy import OBSERVED_TRIAL_SOURCE, choose as exact_choose, edits, same_edits, value
 from tehm_v2.policy import moves
 
 VERSION = 'tehm-flexible-reference-v2'
@@ -74,8 +74,9 @@ def references(*, plan, situation, cfg, units, index, exclude_families, manifest
     allowed = set(manifest.get('allowlist') or {}) - set((manifest.get('immutable') or {}).get('knobs') or [])
     by_unit = {}
     for entry in index.get('entries') or []:
-        if entry.get('signature') == signature and entry.get('ip_family') not in exclude_families:
-            by_unit.setdefault(entry.get('unit_id'), []).append(entry)
+        # Keep all rows until the complete action has passed identity checks.
+        # Filtering one knob first could conceal a contradictory or excluded row.
+        by_unit.setdefault(entry.get('unit_id'), []).append(entry)
     buckets = {}; seen = set()
     outcomes = {'admitted_positive', 'harm', 'improved', 'cleared_new_failure', 'no_change',
                 'cleared_unconfirmed', 'tool_no_op'}
@@ -86,14 +87,18 @@ def references(*, plan, situation, cfg, units, index, exclude_families, manifest
         seen.add(uid)
         raw, label = unit.get('raw_row') or {}, unit.get('shared_label') or {}
         binding = label.get('binding') or {}
-        if (not unit.get('source_eligible') or label.get('signature') != signature
+        pre, post = raw.get('pre_run_tag'), raw.get('post_run_tag')
+        if (unit.get('source_eligible') is not True or label.get('signature') != signature
                 or binding.get('pre') != 'KNOWN' or binding.get('post') != 'KNOWN'
-                or not raw.get('pre_run_tag') or not raw.get('post_run_tag')):
+                or not all(isinstance(tag, str) and tag.strip() for tag in (pre, post))
+                or pre == post):
             continue
         source_situation = raw.get('situation') or {}
         if any(source_situation.get(k) != situation[k] for k in fields):
             continue
         entries = by_unit.get(uid) or []
+        if any(e.get('signature') != signature or e.get('ip_family') in exclude_families for e in entries):
+            continue
         identities = {(e.get('source_group'), e.get('ip_family')) for e in entries}
         if len(identities) != 1 or not all(next(iter(identities))):
             continue
@@ -107,11 +112,13 @@ def references(*, plan, situation, cfg, units, index, exclude_families, manifest
                 and label.get('rolled_back') == {'status': 'KNOWN', 'value': False}):
             continue
         action = edits(raw); before = raw.get('config_before') or {}
-        if not action or not set(action) <= allowed or raw.get('from_stage') not in (
-                'synth', 'floorplan', 'place', 'cts', 'route'):
+        if (not isinstance(label.get('edits'), dict) or not same_edits(action, label['edits'])
+                or not set(action) <= allowed or len(entries) != len(action)
+                or {e.get('knob') for e in entries} != set(action)
+                or raw.get('from_stage') not in ('synth', 'floorplan', 'place', 'cts', 'route')):
             continue
         actual_moves = moves(action, before)
-        if any(e.get('knob') not in actual_moves
+        if any('before' not in e or 'after' not in e
                or e.get('direction') != actual_moves[e['knob']][2]
                or value(e.get('before')) != value(actual_moves[e['knob']][0])
                or value(e.get('after')) != value(actual_moves[e['knob']][1])

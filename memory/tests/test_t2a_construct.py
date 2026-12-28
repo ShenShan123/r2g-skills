@@ -11,6 +11,7 @@ import t2a_adapters as A
 
 
 @pytest.mark.parametrize('arm', ['EXPEL', 'AWM', 'AMEM'])
+@pytest.mark.usefixtures("historical_construction")
 def test_original_mechanisms_construct_and_stop_before_overwrite(tmp_path, monkeypatch, arm):
     (tmp_path/'registration.json').write_text(json.dumps({'code':{},'amem_order':['u'],
                                                         'input_bytes_ceiling':12000,
@@ -61,6 +62,7 @@ def test_request_checkpoint_reuses_exact_answer_and_never_silently_resends(tmp_p
     with pytest.raises(RuntimeError,match='Unreconciled'):calls.ask('broken','evidence',0)
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_private_construction_snapshot_has_provider_client_dependencies(tmp_path):
     root=tmp_path/'construction'
     C.prepare(root)
@@ -77,6 +79,7 @@ def test_workflow_object_rendering_preserves_all_steps_without_regeneration():
     with pytest.raises(ValueError): C.workflow_text(None)
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_native_parse_fallback_never_completes_a_truncated_operation():
     raw='{"operations":"ADD: Verified complete insight.\\nADD: Unfinished'
     answer=C.parse_answer(raw,True)
@@ -85,6 +88,7 @@ def test_native_parse_fallback_never_completes_a_truncated_operation():
     with pytest.raises(ValueError):C.parse_answer(raw,False)
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_c6_input_ceiling_is_registered_and_private_to_construction(tmp_path, monkeypatch):
     root=tmp_path/'construction'
     C.prepare(root)
@@ -195,6 +199,7 @@ def _quota_amendment(root, requests=5000):
     return grant,budget
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_c8_quota_binding_preserves_original_budget_and_same_phase(tmp_path,monkeypatch):
     root=tmp_path/'construction';grant,budget=_quota_amendment(root)
     original=(root/'budget.json').read_bytes()
@@ -216,6 +221,7 @@ def test_c8_quota_binding_preserves_original_budget_and_same_phase(tmp_path,monk
     assert C.os.environ['R2G_PHASE_LEDGER']==str(root/'phase/resource_ledger.jsonl')
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_c8_cannot_expand_request_cap_or_hide_budget_mutation(tmp_path):
     root=tmp_path/'construction';grant,budget=_quota_amendment(root,requests=5001)
     with pytest.raises(ValueError,match='quota'):C.amend(root,'C8',grant)
@@ -241,6 +247,7 @@ def _input_amendment(root):
     return grant,budget
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_c9_accepts_new_construction_body_only_and_keeps_hard_limits(tmp_path,monkeypatch):
     root=tmp_path/'construction';grant,budget=_input_amendment(root)
     unchanged=budget.read_bytes();C.amend(root,'C9',grant)
@@ -274,6 +281,7 @@ def test_c9_accepts_new_construction_body_only_and_keeps_hard_limits(tmp_path,mo
     assert len(sent)==1 and shared.LLM_MAX_INPUT_BYTES==12000
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_c9_cannot_expand_total_quota_and_rejects_changed_authorization(tmp_path):
     root=tmp_path/'construction';grant,budget=_input_amendment(root)
     data=json.loads(grant.read_text());data['combined_tokens_cap']=17000001
@@ -295,6 +303,7 @@ def _c10_input_amendment(root):
     return grant,budget
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_c10_resumes_larger_construction_without_changing_prior_evidence(tmp_path,monkeypatch):
     root=tmp_path/'construction';grant,budget=_c10_input_amendment(root)
     prior=root/'revisions/C9/registration.json'
@@ -334,6 +343,7 @@ def test_c10_resumes_larger_construction_without_changing_prior_evidence(tmp_pat
     assert len(sent)==1 and shared.LLM_MAX_INPUT_BYTES==12000
 
 
+@pytest.mark.usefixtures("historical_construction")
 def test_c10_input_amendment_rejects_quota_changes_and_changed_authorization(tmp_path):
     root=tmp_path/'construction';grant,budget=_c10_input_amendment(root)
     data=json.loads(grant.read_text());data['combined_tokens_cap']=17000001

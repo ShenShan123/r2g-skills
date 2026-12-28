@@ -9,7 +9,7 @@ Harness: run_drc.sh is executed from a HERMETIC copy of scripts/flow/ (the real
 skill dir carries references/env.local.sh, whose unconditional exports would
 re-point ORFS_ROOT/KLAYOUT_CMD at the real toolchain). The fake ORFS flow dir
 ships a klayout.sh wrapper mirroring upstream; KLAYOUT_CMD is a stub that logs
-each invocation and writes a lyrdb with STUB_VIOLS `<value>` markers; a
+each invocation and writes a lyrdb with STUB_VIOLS `<item>` markers. A
 booby-trapped `make` sits first in PATH and records any attempt to run it.
 """
 import hashlib
@@ -70,7 +70,16 @@ done
 n="${{STUB_VIOLS:-0}}"
 {{
   echo '<report-database>'
-  for ((i=0; i<n; i++)); do echo "  <value>polygon: (0,0;1,1)</value>"; done
+  if [[ "${{STUB_NO_ITEMS:-0}}" != 1 ]]; then
+    echo '<items>'
+    for ((i=0; i<n; i++)); do
+      echo '<item><values>'
+      echo '<value>polygon: (0,0;1,1)</value>'
+      echo '<value>text: second field of the same violation</value>'
+      echo '</values></item>'
+    done
+    echo '</items>'
+  fi
   echo '</report-database>'
 }} > "$report"
 exit 0
@@ -99,6 +108,7 @@ def _run_drc(tmp_path, skill, orfs, proj, bindir, extra_env=None):
         R2G_JOURNAL_DB=str(tmp_path / "journal.sqlite"),
     )
     env.pop("R2G_ENV_FILE", None)
+    env.pop("R2G_DRC_CHECKER_PIN_FILE", None)  # Never replace the stub with a host checker.
     if extra_env:
         env.update(extra_env)
     return subprocess.run(
@@ -118,6 +128,7 @@ def test_checker_only_clean(tmp_path):
 
     result = json.loads((proj / "drc" / "drc_result.json").read_text())
     assert result["status"] == "clean"
+    assert result["violations"] == 0
     assert result["checker"] == "klayout_direct"
     assert result["run_tag"] == "RUN_A"
     gds_bytes = (proj / "backend" / "RUN_A" / "results" / "6_final.gds").read_bytes()
@@ -157,8 +168,24 @@ def test_violations_counted(tmp_path):
     assert r.returncode == 0, r.stderr
     result = json.loads((proj / "drc" / "drc_result.json").read_text())
     assert result["status"] == "violations"
+    assert (proj / "drc" / "6_drc.lyrdb").read_text().count("<value>") == 14
     assert result["violations"] == 7
     assert result["run_tag"] == "RUN_A"
+
+
+def test_missing_items_after_clean_run_cannot_reuse_zero_count(tmp_path):
+    """A successful subprocess with an incomplete database has no valid count."""
+    skill, orfs, proj, bindir, _deck = _setup(tmp_path)
+    assert _run_drc(tmp_path, skill, orfs, proj, bindir).returncode == 0
+    assert (proj / "drc" / "6_drc_count.rpt").read_text().strip() == "0"
+    _run_drc(tmp_path, skill, orfs, proj, bindir, extra_env={"STUB_NO_ITEMS": "1"})
+    for drc in (proj / "drc", proj / "backend" / "RUN_A" / "drc"):
+        result = json.loads((drc / "drc_result.json").read_text())
+        assert result["status"] == "failed"
+        assert result["reason"] == "no_count_report"
+        assert result["exit_code"] == 0
+        assert "violations" not in result
+        assert not (drc / "6_drc_count.rpt").exists()
 
 
 def test_no_deck_is_explicit_skip(tmp_path):

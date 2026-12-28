@@ -84,7 +84,7 @@ class DynamicCard(ShortCard):
         self.base.last_native_decision = None
         self.base.guidance_active = False
 
-    def local_deferral(self, decision, inputs):
+    def local_deferral(self, decision, inputs, *, inspect_only=False):
         m = self.base
         ctx = m.repair_context or {}
         risk = (m.route_state or {}).get('risk') or {}
@@ -96,7 +96,7 @@ class DynamicCard(ShortCard):
             return 'unverified_index_or_independence'
         action = decision['candidate']
         edits = action['config_edits']
-        move = key(action['rerun_from'],edits)
+        move = key(action['rerun_from'],edits,manifest=vars(self).get('manifest'))
         budget = self.engineering_delegation
         if budget.scope(move) in budget.excluded or budget.scope(move) in budget.tried:
             return 'already_tried_or_declined'
@@ -108,7 +108,8 @@ class DynamicCard(ShortCard):
         if (acceptance.get('failed') != ['A6_setup'] or acceptance.get('unknown') != []
                 or inputs['plan']['tehm_v2']['state'].get('signature') != 'setup'):
             return 'multiple_or_unknown_failures'
-        if self.execution_book.omit({'rerun_from':action['rerun_from'],'set':edits}):
+        if (self.execution_book.match(action['rerun_from'],edits) if inspect_only else
+                self.execution_book.omit({'rerun_from':action['rerun_from'],'set':edits})):
             return 'equivalent_measured_failure'
         reason = local_block(ctx,edits)
         if reason:
@@ -137,13 +138,39 @@ class DynamicCard(ShortCard):
             if len(others) >= len(remaining):
                 raise IntegrityStop('Unbound local candidate')
             remaining = others
+        from experience_audit import current
+        audit=current()
+        if audit and not self.bound_selection:
+            audit.native_plan(plan)
+            audit.signature_support(inputs)
+            if action:
+                audit.remaining_local(self,inputs,remaining,action['id'])
         decision['dynamic_deferrals'] = skipped
         return decision
 
     def native_action(self):
+        # The local gate below requires a measured setup failure. Incomplete
+        # runs can still use bound physical advice in agent_context.
+        if not self.signoff_tag():
+            from experience_audit import current
+            if current():
+                current().channels['native']='no_bound_signoff'
+            return None
         if not self.engineering_delegation.left:
+            from experience_audit import current
+            if current():current().notes.add('local_trials_spent')
             return None
         action = super().native_action()
+        from experience_audit import current
+        audit=current()
+        if audit:
+            decision=self.base.last_native_decision
+            if decision:
+                audit.native_result(decision,getattr(self.base,'local_execution_enabled',True))
+            else:
+                audit.notes.add('native_router_veto_or_abstention' if self.base.procedure_route_blocked()
+                                else 'native_not_evaluated')
+            audit.reference_ids.update((self.base.route_state or {}).get('selected_rule_ids') or [])
         if action:
             self.bound_selection = self.proof(action)
         return action
@@ -211,14 +238,18 @@ class DynamicCard(ShortCard):
             args = (o.get('proposed_operation') or {}).get('arguments')
             if args:
                 scope = budget.scope(key(args['rerun_from'],args['set']))
+                from experience_audit import current
                 if scope in budget.excluded or scope in budget.tried:
+                    if current() and current().collecting:
+                        current().engineer(o)['filter']='previously_declined' if scope in budget.excluded else 'already_tried'
                     continue
                 book=vars(self).get('execution_book')
                 if book and book.omit(args):
+                    if current() and current().collecting:current().engineer(o)['filter']='equivalent_measured_failure'
                     continue
                 if book and o.get('_binding'):
                     o={**o,'_effective_rank':True}
-                    if vars(self).get('residual'):
+                    if vars(self).get('residual') and 'stdcell_headroom_um2' in self.residual:
                         std=self.last['envelope']['area']['metrics']['stdcell']
                         o['_residual_headroom']=self.residual['stdcell_headroom_um2']/std['final']
                 if 'CORE_UTILIZATION' in args['set'] and len(args['set'])>1 and not args.get('unset'):
@@ -229,7 +260,7 @@ class DynamicCard(ShortCard):
 
     def record_route(self, route, **details):
         d = self.base.last_native_decision or {}
-        self.event('dynamic_route',dict(policy=VERSION,route=route,run=self.last.get('judged_run'),
+        self.event('dynamic_route',dict(policy=VERSION,route=route,run=self.signoff_tag(),
             local_reason=d.get('reason'),deferred=d.get('dynamic_deferrals',[]),
             remaining=self.engineering_delegation.left,write_back=False,**details))
 
@@ -251,7 +282,7 @@ class DynamicCard(ShortCard):
             affected=sorted({v['prior_sequence'] for v in book.skipped.values()})
             observation['equivalent_attempts']={'prior_steps':affected,
               'reason':'Same input and GIA mapping. ABC_AREA alone has no effect. Choose a distinct effective change.'}
-            self.event('engineering_equivalent_filtered',dict(run=self.last['judged_run'],
+            self.event('engineering_equivalent_filtered',dict(run=self.require_signoff_tag(),
                        evidence=list(book.skipped.values()),automatic_execution=False))
         if self.offer:
             from effective_actions import decision_note
@@ -261,7 +292,9 @@ class DynamicCard(ShortCard):
                 observation['decision_support']=note
                 self.event('engineering_decision_support',dict(skill=self.offer['card']['id'],
                            support=note,write_back=False))
-        self.record_route('reference' if text or self.offer else 'independent',
+        physical_run=(self.request_receipt or {}).get('physical_run')
+        self.record_route('reference' if text or self.offer or physical_run else 'independent',
+                          physical_run=physical_run,
                           skill=(self.request_receipt or {}).get('selected_skill'),
                           allow_delegation=bool(self.offer))
         return text

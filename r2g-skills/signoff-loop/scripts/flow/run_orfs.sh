@@ -15,8 +15,7 @@ set -euo pipefail
 # the shared ORFS checkout under /opt.
 
 PROJECT_DIR="${1:-}"
-PLATFORM="${2:-sky130hd}"   # asap7 is unsupported in this version (#57); sky130hd is
-                            # the reference platform: STRICT-READY and clean-able
+PLATFORM="${2:-sky130hd}"   # Product support is checked by platform_capability below.
 # Derive FLOW_VARIANT from project directory basename to isolate ORFS work dirs
 # per project config (e.g., swerv_cfg1 vs swerv_cfg2 get separate directories).
 # This prevents directory collisions when multiple configs share the same DESIGN_NAME.
@@ -208,6 +207,18 @@ if [[ ! -f "$SDC_FILE" ]]; then
   exit 1
 fi
 
+# An opt-in executor must grade its own platform on every successful stage.
+if [[ -n "${R2G_ENGINEER_EXECUTOR:-}" ]]; then
+  case "$PLATFORM:$R2G_ENGINEER_EXECUTOR" in
+    sky130hd:sky130hd-abc-cts-v1|asap7:asap7-rvt-nldm-v1) ;;
+    *) echo "ERROR: mismatched engineer executor $R2G_ENGINEER_EXECUTOR for $PLATFORM" >&2; exit 76 ;;
+  esac
+  if [[ -z "${R2G_TASK_MANIFEST:-}" || ! -f "${R2G_TEHM_ROOT:-}/scripts/engineer_executor.py" ]]; then
+    echo "ERROR: engineer executor requires a task manifest and audit script" >&2
+    exit 76
+  fi
+fi
+
 # Create a project-local design-config directory.  The ORFS checkout, platform
 # files, PDK, and template RTL are immutable inputs; only the copied config/SDC
 # and WORK_HOME outputs belong to this run.  Keeping these writes out of
@@ -225,7 +236,6 @@ DESIGN_NICKNAME=$(grep -E '^[[:space:]]*export[[:space:]]+DESIGN_NICKNAME[[:spac
 DESIGN_NICKNAME="${DESIGN_NICKNAME:-$DESIGN_NAME}"
 
 ORFS_DESIGN_DIR="$PROJECT_DIR/.orfs-design/$PLATFORM/$DESIGN_NAME/$FLOW_VARIANT"
-mkdir -p "$ORFS_DESIGN_DIR"
 
 # variables.mk honors these environment variables through ?=.  DESIGN_HOME
 # deliberately remains the canonical ORFS designs tree because stock configs
@@ -275,12 +285,15 @@ if (( ${#_missing_inputs[@]} > 0 )); then
   exit 66
 fi
 
-ORFS_DESIGN_DIR="$FLOW_DIR/designs/$PLATFORM/$DESIGN_NAME/$FLOW_VARIANT"
+# Overlay checkouts may share designs/ through a symlink. The workspace
+# lock cannot protect another project's WORK_HOME. Stage only in our project.
+if [[ "$(realpath -m "$ORFS_DESIGN_DIR")" != "$(realpath "$PROJECT_DIR")/.orfs-design/$PLATFORM/$DESIGN_NAME/$FLOW_VARIANT" ]]; then
+  echo "ERROR: invalid or redirected project-local ORFS configuration directory" >&2
+  exit 66
+fi
 mkdir -p "$ORFS_DESIGN_DIR"
-
-# Copy config.mk and constraint.sdc
-cp "$CONFIG_MK" "$ORFS_DESIGN_DIR/config.mk"
-cp "$SDC_FILE" "$ORFS_DESIGN_DIR/constraint.sdc"
+cp --remove-destination "$CONFIG_MK" "$ORFS_DESIGN_DIR/config.mk"
+cp --remove-destination "$SDC_FILE" "$ORFS_DESIGN_DIR/constraint.sdc"
 
 # Some deployed ORFS revisions carry official designs with
 # ``SYNTH_HDL_FRONTEND = slang`` but their synth_preamble.tcl still invokes
@@ -582,6 +595,18 @@ fi
 # it, and matches it against a parent run's recorded stage digest; a missing,
 # unhashable, or unattributable artifact STOPS the resume (exit 4). The decision
 # + per-stage {artifact, sha256, parent_run, verified} land in resume_meta.json.
+# The synth equivalence cache fingerprints the SKY130HD library only. ASAP7
+# always continues through all requested physical stages, including on a hit.
+_synth_guard_enabled=false
+if [[ "$PLATFORM" == sky130hd && "${R2G_ENGINEER_EXECUTOR:-}" == sky130hd-abc-cts-v1 && "${R2G_INCREMENTAL_SIGNOFF:-}" == 1 &&
+      -n "${R2G_TASK_MANIFEST:-}" && "$ORFS_STAGES_LIST" == "synth floorplan place cts route finish" ]]; then
+  [[ "${R2G_SKIP_WORKSPACE_LOCK:-0}" != 1 ]] && _synth_guard_enabled=true
+fi
+_synth_guard() {
+  python3 "$R2G_TEHM_ROOT/scripts/synth_guard.py" "$1" "$BACKEND_DIR" \
+    "$PLATFORM/$DESIGN_NICKNAME/$FLOW_VARIANT" "$FLOW_DIR" "$OPENROAD_EXE" "$YOSYS_EXE" || exit 76
+}
+
 if [[ -n "$FROM_STAGE" ]]; then
   RERUN_REASON="${R2G_RERUN_REASON:-stage-scoped resume: config edit forces clean_$FROM_STAGE; earlier stages reused}"
   _RESUME_RDIR="$WORK_HOME/results/$PLATFORM/$DESIGN_NICKNAME/$FLOW_VARIANT"
@@ -606,6 +631,9 @@ if [[ -n "$FROM_STAGE" ]]; then
     exit "$_RESUME_RC"
   fi
   if [[ "$_RESUME_NO_CLEAN" != "1" ]]; then
+    if $_synth_guard_enabled && [[ "$FROM_STAGE" == synth && -n "${R2G_SYNTH_PARENT:-}" ]]; then
+      _synth_guard prepare
+    fi
     # Clean the resumed stage AND every later stage (failure-patterns #61, 2026-10-18): cleaning
     # only clean_$FROM_STAGE left the previous flow's downstream results/logs/reports in the
     # shared ORFS workspace whenever this rerun aborted early, and the collect step below then
@@ -683,7 +711,7 @@ run_stage() {
   fi
   set -e -o pipefail
 
-  if [[ "${R2G_ENGINEER_EXECUTOR:-}" == sky130hd-abc-cts-v1 && "$STAGE_STATUS" == 0 ]]; then
+  if [[ -n "${R2G_ENGINEER_EXECUTOR:-}" && "$STAGE_STATUS" == 0 ]]; then
     local _suffix="$PLATFORM/$DESIGN_NICKNAME/$FLOW_VARIANT"
     python3 "$R2G_TEHM_ROOT/scripts/engineer_executor.py" "$BACKEND_DIR" "$stage" \
       "$WORK_HOME/logs/$_suffix" "$WORK_HOME/objects/$_suffix" || STAGE_STATUS=76
@@ -755,6 +783,13 @@ for stage in $ORFS_STAGES_LIST; do
   fi
 
   run_stage "$stage" || { MAKE_STATUS=$?; break; }
+  if $_synth_guard_enabled && [[ "$stage" == synth ]]; then
+    _synth_guard record
+    if [[ -f "$BACKEND_DIR/synth-match.json" ]]; then
+      echo "Equivalent synthesis inputs. Original workspace restored. No new signoff." | tee -a "$BACKEND_DIR/flow.log"
+      exit 77
+    fi
+  fi
 done
 
 # Detect routing failure and suggest recovery
@@ -779,7 +814,11 @@ if [[ $MAKE_STATUS -ne 0 ]]; then
       echo "HINT: Routing congestion detected. Try re-running with:" | tee -a "$BACKEND_DIR/flow.log"
       echo "  1. route_relief (learnable): fix_signoff.sh $PROJECT_DIR $PLATFORM --check route" | tee -a "$BACKEND_DIR/flow.log"
       echo "     (lowers CORE_UTILIZATION to open routing channels; deck never relaxed)" | tee -a "$BACKEND_DIR/flow.log"
-      echo "  2. Or: add export ROUTING_LAYER_ADJUSTMENT = 0.10 and resume FROM_STAGE=route" | tee -a "$BACKEND_DIR/flow.log"
+      if [[ "${R2G_ROUTE_POLICY:-}" == explicit-hook-v1 ]]; then
+        echo "  2. Capacity edits require FROM_STAGE=floorplan. Check detailed routing and DRC after any reduction of ROUTING_LAYER_ADJUSTMENT." | tee -a "$BACKEND_DIR/flow.log"
+      else
+        echo "  2. Or: add export ROUTING_LAYER_ADJUSTMENT = 0.10 and resume FROM_STAGE=route" | tee -a "$BACKEND_DIR/flow.log"
+      fi
     fi
     # Auto-suggest ROUTE_FAST when failure is on a ChipTop/BOOM-scale design
     # (large 4_cts.odb is the cheapest signal; no need to walk the netlist).
@@ -886,9 +925,13 @@ if [[ ! -d "$RESULTS_DIR" ]]; then
   REPORTS_DIR="$WORK_HOME/reports/$PLATFORM/$DESIGN_NICKNAME"
 fi
 
-# Copy results to project backend directory
-if [[ -d "$RESULTS_DIR" ]]; then
-  cp -r "$RESULTS_DIR" "$BACKEND_DIR/results" 2>/dev/null || true
+# Preserve a private snapshot even after a failed stage, for diagnosis/resume.
+# final/ shares read-only files with this RUN's results/ only. Either name
+# survives unlinking the other. Edit a separate copy, never chmod a snapshot.
+# Nested block files stay under results/ to avoid flattening duplicate names.
+if [[ -d "$RESULTS_DIR" ]] && ! python3 "$FLOW_SCRIPTS_DIR/snapshot_orfs_results.py" "$RESULTS_DIR" "$BACKEND_DIR"; then
+  echo "ERROR: could not freeze ORFS results in $BACKEND_DIR" | tee -a "$BACKEND_DIR/flow.log"
+  if [[ $MAKE_STATUS -eq 0 ]]; then MAKE_STATUS=1; fi
 fi
 
 if [[ -d "$LOGS_DIR" ]]; then
@@ -908,29 +951,8 @@ if [[ -d "$OBJECTS_DIR" ]]; then
   cp -r "$OBJECTS_DIR" "$BACKEND_DIR/objects" 2>/dev/null || true
 fi
 
-# Copy key artifacts
-GDS_FILES=$(find "$RESULTS_DIR" -name "*.gds" 2>/dev/null || true)
-DEF_FILES=$(find "$RESULTS_DIR" -name "*.def" 2>/dev/null || true)
-ODB_FILES=$(find "$RESULTS_DIR" -name "*.odb" 2>/dev/null || true)
-
-mkdir -p "$BACKEND_DIR/final"
-
-for f in $GDS_FILES; do
-  cp "$f" "$BACKEND_DIR/final/" 2>/dev/null || true
-done
-for f in $DEF_FILES; do
-  cp "$f" "$BACKEND_DIR/final/" 2>/dev/null || true
-done
-for f in $ODB_FILES; do
-  cp "$f" "$BACKEND_DIR/final/" 2>/dev/null || true
-done
-
-# HONESTY GUARD (2026-07-04 audit M7): the copies above swallow failures
-# (`|| true` keeps a partial resume usable), but a SUCCESSFUL flow whose GDS
-# never reached backend/final/ (disk full, permissions) must not report
-# success — signoff would later find no GDS and misdiagnose the design.
-# Downgrade to failure with an explicit reason; run-meta records the new status.
-if [[ $MAKE_STATUS -eq 0 ]] && ! ls "$BACKEND_DIR"/final/*.gds >/dev/null 2>&1; then
+# A nested or intermediate GDS cannot establish a successful final layout.
+if [[ $MAKE_STATUS -eq 0 && ! -s "$BACKEND_DIR/final/6_final.gds" ]]; then
   echo "ERROR: flow succeeded but expected ORFS GDS was absent or did not reach $BACKEND_DIR/final (workspace=$DESIGN_NICKNAME/$FLOW_VARIANT)" | tee -a "$BACKEND_DIR/flow.log"
   MAKE_STATUS=1
 fi

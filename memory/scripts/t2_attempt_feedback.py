@@ -4,36 +4,145 @@ These observations never assert memory admission or full-task acceptance. The
 captures distinguish completed signoff from an incomplete physical flow.
 Unsupported observations remain UNKNOWN. No extra tool or provider call.
 """
-import copy,hashlib,json,math,re
+import copy,hashlib,json,math,re,sys
 from pathlib import Path
 import t2a_runtime as T
 
+# Direct CLI entry points may have only memory/scripts on sys.path.
+_memory = str(Path(__file__).resolve().parents[1])
+if _memory not in sys.path:
+    sys.path.insert(0, _memory)
+from tehm.adapters.r2g_evidence import ROUTE_CONGESTION_CODES, native_congestion, native_failure_matches, native_placement_overflow
+
 def sha(data):return hashlib.sha256(data).hexdigest()
 def unknown(reason):return {'status':'UNKNOWN','reason':reason},{'reason':reason}
+
+
+def placement_routing_metrics(log, error):
+    """Summarize the pinned ORFS log format. Missing evidence is omitted."""
+    data = {}
+    # GPL may invoke the placer several times. A uniform density lower bound
+    # from an earlier placement is not the final effective density.
+    adjustments = re.findall(
+        r'\[WARNING GPL-0302\] Target density ([\d.]+) is too low[^\n]*\n'
+        r'\s*Automatically adjusting to uniform density ([\d.]+)\.', log)
+    if adjustments:
+        configured, floor = map(float, adjustments[-1])
+        if 0 < configured < floor <= 1:
+            data['last_density_adjustment'] = dict(requested=configured, uniform_lower_bound=floor)
+    if error == 'GPL-0301':
+        overflow = native_placement_overflow(log)
+        if overflow:
+            data['placement_overflow'] = overflow
+    congestion = native_congestion(log, error)
+    if congestion:
+        data['routing_congestion'] = congestion
+        data['routing_pass'] = 'incremental' if error == 'GRT-0232' else 'global'
+    return data
+
+
+def cts_legalization_metrics(log):
+    """Identify which legalizer call failed in the pinned ORFS CTS sequence."""
+    before, marker, _ = log.rpartition('[ERROR DPL-0036]')
+    if not marker:
+        return {}
+    clock_commands = list(re.finditer(r'^clock_tree_synthesis(?: .*|)$', before, re.M))
+    if not clock_commands:
+        return {}
+    cts = before[clock_commands[-1].end():]
+    commands = list(re.finditer(r'^(detailed_placement|repair_timing)(?: (.*)|)$', cts, re.M))
+    sequence = [cmd[1] for cmd in commands]
+    if sequence == ['detailed_placement']:
+        return {'cts_legalization':'after_clock_tree'}
+    if sequence != ['detailed_placement','repair_timing','detailed_placement']:
+        return {}
+    out = {'cts_legalization':'after_timing_repair'}
+    scope = re.search(r'(?:^|\s)-repair_tns\s+(\d+)(?:\s|$)', commands[1][2] or '')
+    if scope and int(scope[1]) <= 100:
+        out['cts_repair_tns_pct'] = int(scope[1])
+    buffers = re.findall(r'^\[INFO RSZ-0040\] Inserted (\d+) buffers?\.', cts[commands[1].end():commands[2].start()], re.M)
+    if len(buffers) == 1:
+        out['cts_repair_inserted_buffers'] = int(buffers[0])
+    return out
+
+
+def route_fraction(log, effective, manifest):
+    """Use the bound tool receipt, never the generic make default as capacity."""
+    from engineer_executor import route_receipt, asap7_contract
+    from engineer_orfs.prepare_overlay import STOCK_CAPACITY_BY_PLATFORM
+    platform=manifest.get('platform')
+    if (manifest.get('routing_policy')!='explicit-hook-v1' or
+            (platform!='sky130hd' and not asap7_contract(manifest))):
+        return None
+    try:
+        value=effective['ROUTING_LAYER_ADJUSTMENT']
+        if value.get('origin') not in ('file','command line'):
+            return None
+        observed=route_receipt(log,value,platform=platform)
+        fraction=float(STOCK_CAPACITY_BY_PLATFORM[platform] if observed is None else observed)
+        return fraction if 0 <= fraction < 1 else None
+    except (AttributeError,KeyError,TypeError,ValueError):
+        return None
+
 
 def read_bound_failure(project,proof):
     """Read an already bound proof, live or archived; never infer a run by time."""
     project=Path(project)
     try:
         if not proof or proof.get('status')!='KNOWN_INCOMPLETE':return unknown('no_bound_native_failure')
-        run=Path(proof['run_dir']);run.resolve().relative_to((project/'backend').resolve())
+        run=Path(proof['run_dir'])
+        if not run.name.startswith('RUN_') or run.resolve() != (project/'backend').resolve()/run.name:
+            return unknown('invalid_run_directory')
         flow=(run/'flow.log').read_bytes();stages=(run/'stage_log.jsonl').read_bytes()
+        manifest=(project/'manifest.json').read_bytes()
         effective=(run/'effective-config.json').read_bytes();cfg=json.loads(effective)
         if (sha(flow)!=proof['flow_log_sha256'] or sha(stages)!=proof['stage_log_sha256']
-                or sha((project/'manifest.json').read_bytes())!=proof['manifest_sha256']
+                or ('effective_config_sha256' in proof and sha(effective)!=proof['effective_config_sha256'])
+                or ('sdc_sha256' in proof and sha((project/'constraints/constraint.sdc').read_bytes())!=proof['sdc_sha256'])
+                or sha(manifest)!=proof['manifest_sha256']
                 or cfg.get('status')!='PASS' or cfg.get('errors')
                 or cfg.get('project_config_sha256')!=proof['config_sha256']
                 or cfg.get('manifest_sha256')!=proof['manifest_sha256']
                 or cfg.get('run_dir')!=str(run)):
             return unknown('changed_or_unbound_artifact')
         rows=[json.loads(l) for l in stages.splitlines() if l.strip()]
-        codes=re.findall(r'\[ERROR ([A-Z]+-\d+)\]',flow.decode(errors='replace'))
-        if not rows or rows[-1].get('status')!=2 or rows[-1].get('stage')!=proof['failed_stage'] or not codes or codes[-1]!=proof['error_code']:
+        log=flow.decode(errors='replace')
+        order=['synth','floorplan','place','cts','route','finish']
+        names=[r['stage'] for r in rows]
+        start=0 if proof.get('full_clean') else order.index(names[0])
+        if (not rows or names!=order[start:start+len(names)]
+                or any(type(r['status']) is not int or r.get('timeout') or r.get('budget_stop') for r in rows)
+                or any(r['status']!=0 for r in rows[:-1]) or rows[-1]['status']!=2
+                or names[-1]!=proof['failed_stage']
+                or not native_failure_matches(names[-1],proof['error_code'],log)):
             return unknown('failure_identity_mismatch')
         out={'status':'MEASURED_NATIVE_FAILURE','run':run.name,
              'stage':proof['failed_stage'],'error':proof['error_code']}
+        if out['error'] in ('DPL-0036','GPL-0301') or out['error'] in ROUTE_CONGESTION_CODES:
+            eff=cfg.get('effective') or {}
+            out['utilization_pct']=(eff.get('CORE_UTILIZATION') or {}).get('value','UNKNOWN')
+            if json.loads(manifest).get('platform')=='asap7' and not (eff.get('PLACE_DENSITY_LB_ADDON') or {}).get('value'):
+                density=eff.get('PLACE_DENSITY') or {}
+                if density.get('origin') in ('file','command line'):
+                    out['place_density']=density.get('value')
+            out.update(placement_routing_metrics(log,out['error']))
+            if any((eff.get(k) or {}).get('value') for k in ('DIE_AREA','CORE_AREA','FLOORPLAN_DEF','FOOTPRINT')):
+                out['fixed_floorplan']=True
+            if out['stage']=='cts' and out['error']=='DPL-0036':
+                out.update(cts_legalization_metrics(log))
+            if out['stage']=='route' and out['error'] in ROUTE_CONGESTION_CODES:
+                placer=[l for l in log.splitlines() if l.startswith('global_placement ') and '-skip_io' not in l.split()]
+                if placer:
+                    out['routability_driven'] = '-routability_driven' in placer[-1].split()
+                hooks=re.findall(r'^source\s+(\S*fastroute[^\s]*\.tcl)\s*$',log,re.M)
+                if hooks:
+                    out['routing_hook_sourced']=Path(hooks[-1]).name
+                    if 'floorplan' in names:
+                        fraction=route_fraction(log,eff,json.loads(manifest))
+                        if fraction is not None:
+                            out['routing_capacity_reduction']=fraction
         if proof['error_code']=='PDN-0185':
-            matches=set(re.findall(r'\[ERROR PDN-0185\] Insufficient width \(([0-9.eE+-]+) um\).*?total strap width ([0-9.eE+-]+) um and offset ([0-9.eE+-]+) um',flow.decode(errors='replace')))
+            matches=set(re.findall(r'\[ERROR PDN-0185\] Insufficient width \(([0-9.eE+-]+) um\).*?total strap width ([0-9.eE+-]+) um and offset ([0-9.eE+-]+) um',log))
             if len(matches)==1:
                 w,s,o=map(float,next(iter(matches)))
                 if all(math.isfinite(v) for v in [w,s,o]) and w>0 and s>0 and o>=0:
@@ -56,15 +165,21 @@ def record_attempt(project,env,row,*,action_id):
         row.update(attempt_observation=observed, attempt_evidence=evidence)
         return
     observed,evidence=capture(project,env)
+    if observed['status']=='UNKNOWN':
+        row.update(attempt_observation=observed,attempt_evidence=evidence)
+        return
     try:
         proof=evidence['proof'];run=Path(proof['run_dir'])
         ownership=(run/'r2g_action.json').read_bytes()
         matches=[p for p in (Path(project)/'backend').glob('RUN_*/r2g_action.json')
                  if json.loads(p.read_text()).get('action_id')==action_id]
-        if json.loads(ownership).get('action_id')!=action_id or len(matches)!=1:
+        owner=json.loads(ownership)
+        if (not isinstance(action_id,str) or not action_id.strip() or owner.get('action_id')!=action_id
+                or owner.get('run_tag',run.name)!=run.name or len(matches)!=1
+                or matches[0].parent.resolve()!=run.resolve()):
             observed,evidence=unknown('ambiguous_or_wrong_action_owner')
         else:evidence['action_owner_sha256']=sha(ownership)
-    except (OSError,ValueError,KeyError,TypeError):
+    except (OSError,ValueError,KeyError,TypeError,AttributeError):
         observed,evidence=unknown('action_owner_unavailable')
     row['attempt_observation']=observed
     row['attempt_evidence']=evidence
@@ -87,6 +202,8 @@ def feedback(project,env,records,current_verdict=None):
         # evidence; do not mislabel that old candidate as the latest transition.
         if row.get('status')=='CATALOGUE_RETURNED':return None,None
         execution=row.get('execution') or {}
+        if execution.get('status')=='SYNTH_EQUIVALENT':
+            return None,None
         if execution.get('flow_launched') and 'attempt_observation' in execution:
             if current_verdict and current_verdict.get('final_layout'):
                 from bound_signoff import read_transition
@@ -94,6 +211,12 @@ def feedback(project,env,records,current_verdict=None):
             else:
                 current,evidence=capture(project,env)
             public=transition_view(execution,current)
+            if (_native_attempt_summary(execution) and current.get('status')=='MEASURED_NATIVE_FAILURE'
+                    and current_verdict and current_verdict.get('execution_recovery')=='PARTIAL_VERIFIED'
+                    and current_verdict.get('continuation_only') is True
+                    and not current_verdict.get('accepted')
+                    and current.get('run')!=execution['attempt_observation'].get('run')):
+                public['native_trial_verified']=True
             return public,{'sequence':row.get('sequence'),'attempt':execution.get('attempt_evidence'),
                            'current':evidence}
     return None,None
@@ -164,11 +287,45 @@ def rollback_feedback(x):
     return report
 
 
+def _native_attempt_summary(execution):
+    """Keep a measured failure visible after later attempts replace the transition."""
+    obs = execution.get('attempt_observation') or {}
+    evidence = execution.get('attempt_evidence') or {}
+    proof = evidence.get('proof') or {}
+    receipt = (execution.get('verdict') or {}).get('native_failure_receipt') or {}
+    flow = receipt.get('flow_outcome') or {}
+    if (execution.get('status') != 'FAILED_NATIVE' or execution.get('rolled_back') is not True
+            or execution.get('flow_launched') is not True or execution.get('flow_rc') != 2
+            or obs.get('status') != 'MEASURED_NATIVE_FAILURE' or not evidence.get('action_owner_sha256')
+            or proof.get('status') != 'KNOWN_INCOMPLETE' or not proof.get('run_dir')
+            or receipt.get('proof') != proof or (receipt.get('accounting') or {}).get('passed') is not True
+            or flow.get('run_dir') != proof['run_dir'] or flow.get('rc') != 2
+            or flow.get('timeout') or flow.get('budget_stop')
+            or obs.get('run') != Path(proof['run_dir']).name
+            or not obs.get('stage') or obs['stage'] != proof.get('failed_stage')
+            or not obs.get('error') or obs['error'] != proof.get('error_code')):
+        return None
+    result = {'stage':obs['stage'], 'error':obs['error']}
+    if obs['stage']=='route' and obs['error'] in ROUTE_CONGESTION_CODES:
+        overflow = (obs.get('routing_congestion') or {}).get('total_overflow')
+        if type(overflow) is int and overflow>0:
+            result['total_overflow'] = overflow
+        if obs.get('routing_pass') in ('global','incremental'):
+            result['routing_pass'] = obs['routing_pass']
+    if (obs['stage']=='cts' and obs['error']=='DPL-0036'
+            and obs.get('cts_legalization') in ('after_clock_tree','after_timing_repair')):
+        result['cts_legalization'] = obs['cts_legalization']
+    return result
+
+
 def history_row(row):
     # Latest measured transition appears once in the next observation. Full
     # artifacts/proofs remain in the journal/ledger, not duplicated in prompts.
     compact=copy.deepcopy(row)
     execution=compact.get('execution') or {}
+    if execution.get('status')=='SYNTH_EQUIVALENT':
+        return {'sequence':row['sequence'],'execution':{k:execution[k] for k in
+                ('status','reason','effective_delta','rolled_back','flow_launched')}}
     execution.pop('attempt_observation',None);execution.pop('attempt_evidence',None)
     partial=execution.get('partial_continuation')
     if partial:
@@ -182,6 +339,9 @@ def history_row(row):
         applied = execution.get('applied') or {}
         summary = {key: execution[key] for key in ('status','rolled_back','flow_launched',
                    'step_assessment','partial_continuation','prior_timing_delta') if key in execution}
+        native = _native_attempt_summary(row['execution'])
+        if native:
+            summary['attempt_result_before_rollback'] = native
         from adaptive_repair import timing_view
         view=timing_view(row['execution'])
         if view:
