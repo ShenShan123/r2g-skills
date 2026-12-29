@@ -1,0 +1,673 @@
+{
+  "version": "course-t3-v1",
+  "split": "public",
+  "mode": "compare",
+  "upstream_commit": "71e1afc0b9a2327d008b46acd415cf3f0343a938",
+  "tehm_commit": "UNKNOWN",
+  "frozen_tehm_commit": "5d216581cc044789681576619a9f0ead66234a60",
+  "recall_version": "recall-v0.1",
+  "runtime_python": "3.12.16",
+  "source_experiences": 11,
+  "source_designs": 3,
+  "frozen_cases_sha256": "d2aebaa55cf7d4908f3af7dd1eaebaddd23663b6e9039a83937f29716068d2ec",
+  "frozen_labels_sha256": "655191db0615361e52a7e9a9b50ffc0241c3a2e656264eb9915d63b203f67453",
+  "frozen_config_sha256": "8c0320a47d9eb658bff6f1f3ad9be9d488e3cac77405ab72a722a0d4f04a7b08",
+  "filter_budget_ms_per_case": 250,
+  "direct_top1": {
+    "metrics": {
+      "cases": 12,
+      "judged_cases": 11,
+      "provided": 12,
+      "applicable_pairs": 2,
+      "inapplicable_pairs": 9,
+      "correct_provisions": 2,
+      "false_provisions": 9,
+      "missed_applicable": 0,
+      "unknown_pairs": 1,
+      "unknown_provided": 1,
+      "plugin_errors": 0,
+      "plugin_timeouts": 0,
+      "abstentions": 0,
+      "retrieval_total_ms": 0.1452,
+      "filter_total_ms": 0.0,
+      "filter_max_ms": 0.0
+    },
+    "by_family_relation": {
+      "same_family_cross_design": {
+        "cases": 7,
+        "judged_cases": 7,
+        "provided": 7,
+        "applicable_pairs": 2,
+        "inapplicable_pairs": 5,
+        "correct_provisions": 2,
+        "false_provisions": 5,
+        "missed_applicable": 0,
+        "unknown_pairs": 0,
+        "unknown_provided": 0,
+        "plugin_errors": 0,
+        "plugin_timeouts": 0,
+        "abstentions": 0,
+        "retrieval_total_ms": 0.0954,
+        "filter_total_ms": 0.0,
+        "filter_max_ms": 0.0
+      },
+      "cross_family": {
+        "cases": 4,
+        "judged_cases": 4,
+        "provided": 4,
+        "applicable_pairs": 0,
+        "inapplicable_pairs": 4,
+        "correct_provisions": 0,
+        "false_provisions": 4,
+        "missed_applicable": 0,
+        "unknown_pairs": 0,
+        "unknown_provided": 0,
+        "plugin_errors": 0,
+        "plugin_timeouts": 0,
+        "abstentions": 0,
+        "retrieval_total_ms": 0.0395,
+        "filter_total_ms": 0.0,
+        "filter_max_ms": 0.0
+      },
+      "unknown_family": {
+        "cases": 1,
+        "judged_cases": 0,
+        "provided": 1,
+        "applicable_pairs": 0,
+        "inapplicable_pairs": 0,
+        "correct_provisions": 0,
+        "false_provisions": 0,
+        "missed_applicable": 0,
+        "unknown_pairs": 1,
+        "unknown_provided": 1,
+        "plugin_errors": 0,
+        "plugin_timeouts": 0,
+        "abstentions": 0,
+        "retrieval_total_ms": 0.0103,
+        "filter_total_ms": 0.0,
+        "filter_max_ms": 0.0
+      }
+    },
+    "cases": [
+      {
+        "case_id": "P01",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 31000,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "APPLICABLE",
+        "label_reason": "Both defects duplicate an identical selection predicate and shadow an intended arm. Restore the target-specific predicate; the independent decoder-default error remains."
+      },
+      {
+        "case_id": "P02",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 12900,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "Decoder selector predicates are intact. Output patterns are missing a leading 1, including when the selected bit should differ. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P03",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 11100,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "The 1000 decode predicate is intact. Its fixed RHS literal has the wrong active-low bit. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P04",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 10100,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "The 1000 key is intact; the predicate expression repeats en in place of address bit C. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P05",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 9900,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "This combined mutation changes output literals and the address operand of one comparison. There is no duplicated identical predicate. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P06",
+        "experience_id": "E07",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 10100,
+        "target_check": "clock_event",
+        "experience_check": "clock_event",
+        "source_transition": "transition_07f8fa7b4062e816",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "APPLICABLE",
+        "label_reason": "Both state-update processes must run only on the rising edge. Restore posedge at the target clock process; a separate delay hunk remains."
+      },
+      {
+        "case_id": "P07",
+        "experience_id": "E06",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 10300,
+        "target_check": "uninitialized_output",
+        "experience_check": "uninitialized_output",
+        "source_transition": "transition_1148d9d58fb2e56c",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "The counter uses an active-high synchronous reset with the correct test, but the assignment initializing counter_out is commented out. The source action requires a different condition: A reset assignment exists but the predicate treats asserted reset as deasserted."
+      },
+      {
+        "case_id": "P08",
+        "experience_id": "E01",
+        "relation": "cross_family",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 9900,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "The overflow update is guarded by else-if and skipped when the counter-enable branch is taken; the comparison and clock edge are intact. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P09",
+        "experience_id": "E01",
+        "relation": "cross_family",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 10000,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "Reset checks and clock edge are intact. The overflow reset value, increment and overflow threshold are independently wrong. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P10",
+        "experience_id": "E01",
+        "relation": "cross_family",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 9700,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "The increment and overflow threshold are wrong; this is straight-line arithmetic plus an overflow comparison. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P11",
+        "experience_id": "E01",
+        "relation": "cross_family",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 9900,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "INAPPLICABLE",
+        "label_reason": "The correct terminal-count guard writes the wrong one-bit overflow value. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "B01",
+        "experience_id": "E01",
+        "relation": "unknown_family",
+        "similarity": 0.5,
+        "matched_keys": [
+          "obligations"
+        ],
+        "retrieval_ns": 10300,
+        "target_check": "UNKNOWN",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "direct_top1",
+        "status": "OK",
+        "filter_ns": 0,
+        "label": "UNKNOWN",
+        "label_reason": "The input withholds tests, RTL, and interface constraints. The action precondition cannot be checked."
+      }
+    ]
+  },
+  "method": {
+    "metrics": {
+      "cases": 12,
+      "judged_cases": 11,
+      "provided": 2,
+      "applicable_pairs": 2,
+      "inapplicable_pairs": 9,
+      "correct_provisions": 2,
+      "false_provisions": 0,
+      "missed_applicable": 0,
+      "unknown_pairs": 1,
+      "unknown_provided": 0,
+      "plugin_errors": 0,
+      "plugin_timeouts": 0,
+      "abstentions": 10,
+      "retrieval_total_ms": 0.4496,
+      "filter_total_ms": 645.7142,
+      "filter_max_ms": 58.3018
+    },
+    "by_family_relation": {
+      "same_family_cross_design": {
+        "cases": 7,
+        "judged_cases": 7,
+        "provided": 2,
+        "applicable_pairs": 2,
+        "inapplicable_pairs": 5,
+        "correct_provisions": 2,
+        "false_provisions": 0,
+        "missed_applicable": 0,
+        "unknown_pairs": 0,
+        "unknown_provided": 0,
+        "plugin_errors": 0,
+        "plugin_timeouts": 0,
+        "abstentions": 5,
+        "retrieval_total_ms": 0.2093,
+        "filter_total_ms": 378.2423,
+        "filter_max_ms": 58.3018
+      },
+      "cross_family": {
+        "cases": 4,
+        "judged_cases": 4,
+        "provided": 0,
+        "applicable_pairs": 0,
+        "inapplicable_pairs": 4,
+        "correct_provisions": 0,
+        "false_provisions": 0,
+        "missed_applicable": 0,
+        "unknown_pairs": 0,
+        "unknown_provided": 0,
+        "plugin_errors": 0,
+        "plugin_timeouts": 0,
+        "abstentions": 4,
+        "retrieval_total_ms": 0.2095,
+        "filter_total_ms": 213.0964,
+        "filter_max_ms": 54.8617
+      },
+      "unknown_family": {
+        "cases": 1,
+        "judged_cases": 0,
+        "provided": 0,
+        "applicable_pairs": 0,
+        "inapplicable_pairs": 0,
+        "correct_provisions": 0,
+        "false_provisions": 0,
+        "missed_applicable": 0,
+        "unknown_pairs": 1,
+        "unknown_provided": 0,
+        "plugin_errors": 0,
+        "plugin_timeouts": 0,
+        "abstentions": 1,
+        "retrieval_total_ms": 0.0308,
+        "filter_total_ms": 54.3755,
+        "filter_max_ms": 54.3755
+      }
+    },
+    "cases": [
+      {
+        "case_id": "P01",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 29300,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": true,
+        "reason": "repeated predicate: {en,A,B,C}==4'b1000",
+        "status": "OK",
+        "filter_ns": 58000200,
+        "label": "APPLICABLE",
+        "label_reason": "Both defects duplicate an identical selection predicate and shadow an intended arm. Restore the target-specific predicate; the independent decoder-default error remains."
+      },
+      {
+        "case_id": "P02",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 28100,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "distinct predicates",
+        "status": "OK",
+        "filter_ns": 51978500,
+        "label": "INAPPLICABLE",
+        "label_reason": "Decoder selector predicates are intact. Output patterns are missing a leading 1, including when the selected bit should differ. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P03",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 30600,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "distinct predicates",
+        "status": "OK",
+        "filter_ns": 52531200,
+        "label": "INAPPLICABLE",
+        "label_reason": "The 1000 decode predicate is intact. Its fixed RHS literal has the wrong active-low bit. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P04",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 32200,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "distinct predicates",
+        "status": "OK",
+        "filter_ns": 58301800,
+        "label": "INAPPLICABLE",
+        "label_reason": "The 1000 key is intact; the predicate expression repeats en in place of address bit C. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P05",
+        "experience_id": "E01",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 29300,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "distinct predicates",
+        "status": "OK",
+        "filter_ns": 51844800,
+        "label": "INAPPLICABLE",
+        "label_reason": "This combined mutation changes output literals and the address operand of one comparison. There is no duplicated identical predicate. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P06",
+        "experience_id": "E07",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 29700,
+        "target_check": "clock_event",
+        "experience_check": "clock_event",
+        "source_transition": "transition_07f8fa7b4062e816",
+        "provided": true,
+        "reason": "clock event and unexpected sensitivity",
+        "status": "OK",
+        "filter_ns": 52718500,
+        "label": "APPLICABLE",
+        "label_reason": "Both state-update processes must run only on the rising edge. Restore posedge at the target clock process; a separate delay hunk remains."
+      },
+      {
+        "case_id": "P07",
+        "experience_id": "E06",
+        "relation": "same_family_cross_design",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 30100,
+        "target_check": "uninitialized_output",
+        "experience_check": "uninitialized_output",
+        "source_transition": "transition_1148d9d58fb2e56c",
+        "provided": false,
+        "reason": "unproven reset polarity; check assignment and contract",
+        "status": "OK",
+        "filter_ns": 52867300,
+        "label": "INAPPLICABLE",
+        "label_reason": "The counter uses an active-high synchronous reset with the correct test, but the assignment initializing counter_out is commented out. The source action requires a different condition: A reset assignment exists but the predicate treats asserted reset as deasserted."
+      },
+      {
+        "case_id": "P08",
+        "experience_id": "E01",
+        "relation": "cross_family",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 118900,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "no selector evidence",
+        "status": "OK",
+        "filter_ns": 51992300,
+        "label": "INAPPLICABLE",
+        "label_reason": "The overflow update is guarded by else-if and skipped when the counter-enable branch is taken; the comparison and clock edge are intact. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P09",
+        "experience_id": "E01",
+        "relation": "cross_family",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 29500,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "no selector evidence",
+        "status": "OK",
+        "filter_ns": 54614400,
+        "label": "INAPPLICABLE",
+        "label_reason": "Reset checks and clock edge are intact. The overflow reset value, increment and overflow threshold are independently wrong. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P10",
+        "experience_id": "E01",
+        "relation": "cross_family",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 31400,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "no selector evidence",
+        "status": "OK",
+        "filter_ns": 51628000,
+        "label": "INAPPLICABLE",
+        "label_reason": "The increment and overflow threshold are wrong; this is straight-line arithmetic plus an overflow comparison. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "P11",
+        "experience_id": "E01",
+        "relation": "cross_family",
+        "similarity": 1.0,
+        "matched_keys": [
+          "check",
+          "obligations"
+        ],
+        "retrieval_ns": 29700,
+        "target_check": "wrong_output_value",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "no selector evidence",
+        "status": "OK",
+        "filter_ns": 54861700,
+        "label": "INAPPLICABLE",
+        "label_reason": "The correct terminal-count guard writes the wrong one-bit overflow value. The source action requires a different condition: Distinct selector values are collapsed into the same predicate, masking intended branches."
+      },
+      {
+        "case_id": "B01",
+        "experience_id": "E01",
+        "relation": "unknown_family",
+        "similarity": 0.5,
+        "matched_keys": [
+          "obligations"
+        ],
+        "retrieval_ns": 30800,
+        "target_check": "UNKNOWN",
+        "experience_check": "wrong_output_value",
+        "source_transition": "transition_cf9baa8a030a1644",
+        "provided": false,
+        "reason": "insufficient diagnostic",
+        "status": "OK",
+        "filter_ns": 54375500,
+        "label": "UNKNOWN",
+        "label_reason": "The input withholds tests, RTL, and interface constraints. The action precondition cannot be checked."
+      }
+    ]
+  },
+  "comparison": {
+    "false_provisions_reduced": true,
+    "correct_provisions_preserved": true,
+    "within_filter_budget": true,
+    "all_cases_completed": true,
+    "retained_correct": [
+      "P01",
+      "P06"
+    ],
+    "removed_false": [
+      "P02",
+      "P03",
+      "P04",
+      "P05",
+      "P07",
+      "P08",
+      "P09",
+      "P10",
+      "P11"
+    ],
+    "lost_correct": [],
+    "passes_benefit_rule": true
+  }
+}
