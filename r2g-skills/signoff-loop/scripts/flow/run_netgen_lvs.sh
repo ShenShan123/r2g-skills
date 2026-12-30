@@ -10,6 +10,10 @@ set -euo pipefail
 
 PROJECT_DIR="${1:-}"
 PLATFORM="${2:-sky130hd}"
+# Match RTL acquisition when the GF180 IP comes from a separate PDK tree.
+if [[ "$PLATFORM" == gf180 && -n "${R2G_GF180_PDK_ROOT:-}" ]]; then
+  export PDK_ROOT="$R2G_GF180_PDK_ROOT"
+fi
 # Derive FLOW_VARIANT from project directory basename (matching run_orfs.sh logic)
 if [[ -n "${3:-}" ]]; then
   FLOW_VARIANT="$3"
@@ -270,6 +274,30 @@ if (( ${#LVS_LIBS[@]} == 0 )); then
   done
 fi
 (( ${#LVS_LIBS[@]} )) || _powered_netlist_unavailable "no Liberty found for $PLATFORM (write_verilog needs it)"
+# GF180 always re-reads DEF with the PDK well-pin LEF. ADDITIONAL_LEFS
+# belongs to the project, not the platform. Resolve the same project pair
+# before reading the DEF, otherwise the SRAM instances are undefined.
+_gf_sram_lefs=()
+if [[ "$PLATFORM" == gf180 && -n "$DEF_FILE" ]] && grep -qE '^[[:space:]]*(override[[:space:]]+)?(export[[:space:]]+)?ADDITIONAL_LEFS[[:space:]]*[?:+]?=' "$CONFIG_MK"; then
+  _gf_views=$(python3 - "$(dirname "${BASH_SOURCE[0]}")" "$CONFIG_MK" "$FLOW_DIR/platforms/$PLATFORM" <<'PY'
+import re, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from macro_support import config_value, expand
+for key in ("ADDITIONAL_LIBS", "ADDITIONAL_LEFS"):
+    for name in dict.fromkeys(expand(config_value(Path(sys.argv[2]), key), sys.argv[3], "gf180").split()):
+        if not re.fullmatch(r"/[a-zA-Z0-9_./+-]+", name) or not Path(name).is_file():
+            raise SystemExit("Invalid GF180 project view: " + name)
+        print(key, name)
+PY
+  ) || _powered_netlist_unavailable "cannot resolve GF180 project macro views"
+  while read -r _key _view; do
+    case "$_key" in
+      ADDITIONAL_LIBS) LVS_LIBS+=("$_view") ;;
+      ADDITIONAL_LEFS) _gf_sram_lefs+=("$_view") ;;
+    esac
+  done <<< "$_gf_views"
+fi
 POWERED_NETLIST="$LVS_DIR/powered.v"
 rm -f "$POWERED_NETLIST"
 # Liberty first either way: without it openroad's write_verilog corrupts the
@@ -326,7 +354,7 @@ rm -f "$POWERED_NETLIST"
     if [[ -n "${_pdk_sc_lef:-}" && -f "${_pdk_sc_lef:-}" ]]; then
       _sc_src="$_pdk_sc_lef"
     fi
-    for _lef in $(_r2g_lef TECH_LEF) "$_sc_src" $(_r2g_lef ADDITIONAL_LEFS); do
+    for _lef in $(_r2g_lef TECH_LEF) "$_sc_src" $(_r2g_lef ADDITIONAL_LEFS) "${_gf_sram_lefs[@]}"; do
       [[ -n "$_lef" && -f "$_lef" ]] && printf 'read_lef "%s"\n' "$_lef"
     done
     printf 'read_def "%s"\n' "$DEF_FILE"

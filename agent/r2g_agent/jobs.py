@@ -250,6 +250,15 @@ class JobStore:
         with self._conn() as c:
             return c.execute("SELECT 1 FROM job_cancellations WHERE job_id=?", (jid,)).fetchone() is not None
 
+    def should_stop(self, jid: str) -> bool:
+        """Poll once per worker per second without decoding the whole batch."""
+        with self._conn() as c:
+            return c.execute("""
+                SELECT 1 FROM jobs WHERE id=?
+                AND NOT EXISTS (SELECT 1 FROM job_cancellations WHERE job_id=?)
+                AND NOT EXISTS (SELECT 1 FROM deletions WHERE kind='job' AND target=?)
+            """, (jid, jid, jid)).fetchone() is None
+
     def claim_job(self, jid: str, frm: tuple = ("running", "pending", "cancelling"), to: str = "finalizing") -> bool:
         """Atomically move a job from one of `frm` to `to`. True only for the one
         caller that made the change -- so two processes never both close a job."""
@@ -263,9 +272,32 @@ class JobStore:
         that changed it (two servers on one R2G_HOME never both resume it)."""
         with self._lock, self._conn(write=True) as c:
             cur = c.execute("UPDATE designs SET detail=json_set(COALESCE(detail,'{}'), '$.owner', ?), updated=? "
-                            "WHERE job_id=? AND name=? AND json_extract(COALESCE(detail,'{}'), '$.owner') IS ?",
+                            "WHERE job_id=? AND name=? AND status IN ('pending','running') "
+                            "AND json_extract(COALESCE(detail,'{}'), '$.owner') IS ?",
                             (new_owner, time.time(), jid, name, old_owner))
             return cur.rowcount == 1
+
+    def claim_structural55(self, jid: str, name: str, owner: str, seconds: float) -> bool:
+        """Reserve a structural trial once, including across worker restarts.
+
+        Only the reservation is transactional. A crash before the final receipt
+        leaves an unknown cost and cannot grant a second allowance.
+        """
+        now = time.time()
+        with self._lock, self._conn(write=True) as c:
+            return c.execute("""
+                UPDATE designs SET detail=json_set(detail,'$.structural55_started',
+                    json_object('at',?,'limit_s',?)), updated=?
+                WHERE job_id=? AND name=? AND status='running'
+                  AND json_extract(detail,'$.owner')=?
+                  AND json_type(detail,'$.structural55_started') IS NULL
+                  AND json_type(detail,'$.structural55') IS NULL
+                  AND NOT COALESCE(json_extract(detail,'$.resumed_after_start'),0)
+                  AND NOT COALESCE(json_extract(detail,'$.restarts'),0)
+                  AND NOT COALESCE(json_extract(detail,'$.graceful_stop'),0)
+                  AND NOT EXISTS(SELECT 1 FROM job_cancellations WHERE job_id=?)
+                  AND NOT EXISTS(SELECT 1 FROM deletions WHERE kind='job' AND target=?)
+                """, (now, seconds, now, jid, name, owner, jid, jid)).rowcount == 1
 
     def mark_owner_stopped(self, owner: str) -> None:
         """Flag this process's running designs as stopped by a clean shutdown."""
@@ -301,6 +333,12 @@ class JobStore:
         where, args = self._job_filter(status, q)
         with self._conn() as c:
             return c.execute("SELECT COUNT(*) FROM jobs" + where, args).fetchone()[0]
+
+    def active_job_ids(self) -> list[str]:
+        """Snapshot recovery work without a UI page limit or per-job summaries."""
+        where, args = self._job_filter("active", None)
+        with self._conn() as c:
+            return [row[0] for row in c.execute("SELECT id FROM jobs" + where + " ORDER BY created DESC", args)]
 
     def jobs(self, limit: int = 50, offset: int = 0, status: str | None = None, q: str | None = None) -> list[dict]:
         where, args = self._job_filter(status, q)

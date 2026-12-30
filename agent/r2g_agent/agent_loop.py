@@ -148,6 +148,7 @@ def _run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_
     messages.append({"role": "user", "content": user_text})
     title = user_text[:40]
     diagnosis_cache = {}
+    diagnosis_budget = tools.DiagnosisTurnBudget.from_env()
 
     def stopped(text: str = "", thinking: str = ""):
         messages.append({"role": "assistant", "content": (text + "\n\n" if text else "") + STOPPED_NOTE,
@@ -173,7 +174,12 @@ def _run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_
         # what the model is sent is a shortened view; the stored conversation stays whole (context.py)
         if context.plan(messages):
             sessions.save(sid, messages, title)
-        stream = adapter.stream(context.view(messages), tools.specs(), system_prompt())
+        prompt = system_prompt()
+        if diagnosis_budget is not None:
+            prompt += (f"\nThis turn also has a shared limit of {diagnosis_budget.limit} diagnosis sub-agent "
+                       "model calls across all jobs, pages and modes. Check dispatch.turn_budget.remaining. "
+                       "When exhausted, use local evidence and report unresolved designs without retrying.")
+        stream = adapter.stream(context.view(messages), tools.specs(), prompt)
         try:
             for ev in stream:
                 if sessions.is_deleting(sid):
@@ -225,15 +231,28 @@ def _run_turn(adapter, sessions: SessionStore, sid: str, user_text: str, should_
             stop_token = tools.CURRENT_STOP.set(should_stop)
             ad_token = tools.CURRENT_ADAPTER.set(adapter)
             diag_token = tools.DIAG_CACHE.set(diagnosis_cache)
+            budget_token = tools.DIAG_TURN_BUDGET.set(diagnosis_budget)
+            start_calls = diagnosis_budget.spent if diagnosis_budget is not None else 0
+            recorded = 0
 
             def _sub_usage(payload, _step=step):
                 # a sub-agent's model call goes into this session's cost ledger like any other
+                nonlocal recorded
                 sessions.record_usage(sid, uuid.uuid4().hex, {**payload, "step": _step + 1})
+                recorded += 1
             us_token = tools.CURRENT_USAGE.set(_sub_usage)
             try:
                 result = tools.call(c["name"], c["arguments"])
+                if diagnosis_budget is not None and c["name"] == "diagnose_failures" and "error" in result:
+                    # A worker can fail after opening a stream but before
+                    # returning its counters. Never infer tokens from a failed batch.
+                    attempted = diagnosis_budget.spent - start_calls
+                    for _ in range(attempted - recorded):
+                        _sub_usage(dict(subagent=c["name"], usage_reported=False, stream_complete=False))
+                    result.update(subagent_model_calls=attempted, dispatch={"turn_budget": diagnosis_budget.report()})
             finally:
                 tools.CURRENT_USAGE.reset(us_token)
+                tools.DIAG_TURN_BUDGET.reset(budget_token)
                 tools.DIAG_CACHE.reset(diag_token)
                 tools.CURRENT_ADAPTER.reset(ad_token)
                 tools.CURRENT_STOP.reset(stop_token)

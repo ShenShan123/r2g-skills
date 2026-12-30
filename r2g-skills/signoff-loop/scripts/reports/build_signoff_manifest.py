@@ -119,7 +119,7 @@ def build(project_dir):
                  "sha256": _sha256(p) if os.path.isfile(p) else None}
         if isinstance(doc, dict):
             for key in ("status", "total_violations", "mismatch_count", "tier",
-                        "wns", "wns_ns", "drc_mode"):
+                        "wns", "wns_ns", "time_unit_ns", "drc_mode"):
                 if key in doc:
                     entry[key] = doc[key]
             tag = _run_tag(doc)
@@ -179,6 +179,12 @@ def build(project_dir):
         "qualified": not missing,
         "missing": missing,
     }
+
+    # Keep the original clock and slack for the period matcher. The legacy
+    # wns_ns alias may be in ps. Carry its scale through to human reports.
+    scale = tc.get("time_unit_ns")
+    if type(scale) in (int, float) and scale in (0.001, 1.0):
+        constraint["final_timing_unit_ns"] = scale
 
     # --- end-to-end source/task provenance ---------------------------------
     # A promoted rtl-acquire project carries metadata.json. Physical cleanliness

@@ -8,6 +8,7 @@
           [--period NS --util U --die UM --params FILE]   override r2g's measured defaults
   r2g params                 the default flow parameters and their ranges
   r2g status [JOB]
+  r2g rsi --help            experiment controls, offline audit and rollback
   r2g ui [--port N] [--host H]
   r2g chat                  terminal chat with the agent
   r2g mcp                   MCP server on stdio
@@ -239,6 +240,13 @@ def cmd_mcp(a) -> int:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(prog="r2g", description="r2g agent %s" % __version__)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    # Register the research subcommands only when the caller requested them.
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv[:1] == ["rsi"]:
+        from .rsi_develop import add_cli
+        add_cli(sub)
+    else:
+        sub.add_parser("rsi", help="自进化状态、版本撤回、开发与离线审计")
     c = sub.add_parser("config", help="设置模型与算力")
     c.add_argument("--provider"); c.add_argument("--model"); c.add_argument("--base-url")
     c.add_argument("--key-env"); c.add_argument("--set-key", action="store_true")

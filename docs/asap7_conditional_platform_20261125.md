@@ -48,8 +48,9 @@ not change signoff: without Calibre every ASAP7 check reads `skipped`.
 - Honesty rules: DRC `clean` needs both rule groups complete, zero results and 334 rule checks executed;
   LVS `clean` only on `LVS completed. CORRECT.`; missing apparatus or no licence seat → `skipped`;
   budget expiry → `timeout`; a layout that changed during the check → `failed`.
-- One Calibre process at a time per host by default (`R2G_CALIBRE_MAX_JOBS`), a failed licence checkout
-  is retried.
+- The original runner limited Calibre to one job at a time. As of Round 35 the caller controls
+  concurrency by default. Set `R2G_CALIBRE_MAX_JOBS` to a positive integer for a shared local limit.
+  Failed licence checkouts are retried in both modes.
 - The old scaffold `extract_calibre_drc.py` and its test are removed (superseded).
 
 **Flow.** `run_orfs.sh` replaces the fixed refusal with the probe (exit 65 names the missing items),
@@ -364,7 +365,7 @@ The four `_env.sh` copies are untouched and byte-identical (md5 `e86cde3d…`). 
 4. **Timing units in reports** (section 10, last row).
 5. **Licence probe.** It tests reachability, not that a seat is free. A failed checkout is retried
    (5 × 120 s) and then read as `skipped`.
-6. **Calibre concurrency.** One process at a time per host by default. The lab runner runs three.
+6. **Calibre concurrency.** The qualification above used one process at a time. The lab runner used three.
 7. **Removed.** `scripts/extract/extract_calibre_drc.py` and `tests/test_extract_calibre_drc.py`.
 8. **Not ingested.** The skill-level validation runs were not ingested into the repository's
    `knowledge.sqlite` (the copy on 203 is a scratch checkout). The agent instance ingested its jobs into

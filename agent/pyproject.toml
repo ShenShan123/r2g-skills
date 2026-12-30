@@ -30,3 +30,5 @@ r2g_agent = ["examples/*/*", "web/dist/**/*", "prompts/*.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Repository-side development utilities are siblings of the agent package.
+pythonpath = [".", ".."]

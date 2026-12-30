@@ -21,10 +21,12 @@ import stat
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
 
+import calibre_signoff as signoff
 import platform_capability as pc
 
 SKILL = Path(__file__).resolve().parents[1]
@@ -384,7 +386,8 @@ def stub(tmp_path):
                MGLS_LICENSE_FILE="1@localhost", ASAP7_CALIBRE_DRC_DECK=str(decks / "drc.rul"),
                ASAP7_CALIBRE_LVS_DECK=str(decks / "lvs.rul"), R2G_CALIBRE_LOCK_DIR=str(tmp_path / "seats"),
                R2G_CALIBRE_LICENCE_RETRIES="1", R2G_CALIBRE_LICENCE_WAIT_S="0")
-    for k in ("ASAP7_PDK_DIR", "CALIBRE_DRC_RULES", "ASAP7_LVS_CELL_CDL", "R2G_CALIBRE_DRC_KEEP_GOING"):
+    for k in ("ASAP7_PDK_DIR", "CALIBRE_DRC_RULES", "ASAP7_LVS_CELL_CDL", "R2G_CALIBRE_DRC_KEEP_GOING",
+              "R2G_CALIBRE_MAX_JOBS"):
         env.pop(k, None)
 
     def run(kind, mode="clean", timeout="60", **extra):
@@ -400,6 +403,42 @@ def stub(tmp_path):
     return run
 
 
+@pytest.mark.parametrize("value", [None, "", "0"])
+def test_calibre_no_default_seat_limit(monkeypatch, tmp_path, value):
+    seats = tmp_path / "seats"
+    monkeypatch.setenv("R2G_CALIBRE_LOCK_DIR", str(seats))
+    if value is None:
+        monkeypatch.delenv("R2G_CALIBRE_MAX_JOBS", raising=False)
+    else:
+        monkeypatch.setenv("R2G_CALIBRE_MAX_JOBS", value)
+    with signoff.Seat() as slot:
+        assert slot.fd is None and not seats.exists()
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+def test_calibre_explicit_limit_waits_then_releases(monkeypatch, tmp_path, limit):
+    def no_slots_left(_):
+        raise TimeoutError("no slots left")
+
+    monkeypatch.setenv("R2G_CALIBRE_LOCK_DIR", str(tmp_path))
+    monkeypatch.setenv("R2G_CALIBRE_MAX_JOBS", str(limit))
+    monkeypatch.setattr(signoff.time, "sleep", no_slots_left)
+    with ExitStack() as stack:
+        for _ in range(limit):
+            assert stack.enter_context(signoff.Seat()).fd is not None
+        with pytest.raises(TimeoutError, match="no slots left"), signoff.Seat():
+            pytest.fail("extra seat acquired")
+    with signoff.Seat() as slot:
+        assert slot.fd is not None
+
+
+@pytest.mark.parametrize("value", ["-1", "abc"])
+def test_calibre_invalid_limit_fails_explicitly(monkeypatch, value):
+    monkeypatch.setenv("R2G_CALIBRE_MAX_JOBS", value)
+    with pytest.raises(ValueError, match="R2G_CALIBRE_MAX_JOBS"), signoff.Seat():
+        pytest.fail("invalid limit accepted")
+
+
 def test_drc_clean_needs_the_whole_deck(stub):
     res, r = stub("drc")
     assert r.returncode == 0, r.stderr
@@ -413,6 +452,14 @@ def test_drc_violations_are_reported_per_rule_and_the_slow_check_is_skipped(stub
     assert res["status"] == "violations" and res["total_violations"] == 8
     assert {k: v["count"] for k, v in res["categories"].items()} == {"M1.S.6": 6, "V0.M1.AUX.3": 2}
     assert "B" not in res["groups"] and res["slow_check_skipped_after_violations"] is True
+
+
+def test_drc_explicit_full_check_preserves_group_a_violations(stub):
+    res, _ = stub("drc", "a_dirty", R2G_CALIBRE_DRC_KEEP_GOING="1", R2G_CALIBRE_MAX_JOBS="2")
+    assert res["status"] == "violations" and res["total_violations"] == 8
+    assert res["rules_executed"] == 334 and res["groups"]["B"]["complete"]
+    assert not res["slow_check_skipped_after_violations"]
+    assert (stub.tmp / "seats/seat0").exists()
 
 
 def test_drc_with_an_unfinished_slow_check_is_never_clean(stub):

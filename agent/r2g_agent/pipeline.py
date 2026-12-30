@@ -31,11 +31,12 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from pathlib import Path
 
 from . import collection as acquisition
 from . import backend, diagnosis, frontend, housekeeping, knowledge, platforms, profile
-from . import project as proj
+from . import process_memory, project as proj
 from .jobs import CANCELLED, CANCELLING, FAILED, PASSED, RUNNING, JobStore
 from .processes import stop_orphan as stop_execution
 from .paths import defgraph_scripts, r2g_home, repo_root, signoff_scripts, skills_dir, tools_dir
@@ -198,6 +199,49 @@ def latest_run(project: Path) -> Path | None:
     return runs[-1] if runs else None
 
 
+def _macro_retry_completed(project: Path, repair: dict, top: str) -> bool:
+    """A successful make can mean stale placement, or an incomplete stage list."""
+    run = latest_run(project)
+    if not run or run.name == repair["parent"] or run.is_symlink():
+        return False
+    try:
+        state = json.loads((run / "run-meta.json").read_bytes())
+        resume = json.loads((run / "resume_meta.json").read_bytes())
+        floor = resume["parent_lineage"]["floorplan"]
+        stages = [json.loads(t) for t in (run / "stage_log.jsonl").read_text().splitlines()]
+        log = (run / "flow.log").read_text(errors="replace")
+        densities = re.findall(r"Placement target density:\s+([0-9.]+)", log)
+        layout = run / "final/6_final.gds"
+        return bool(state["run_tag"] == run.name and state["make_status"] == 0
+                    and state["platform"] == "sky130hd" and state["design_name"] == top
+                    and state["finish_completed"] is True and resume["from_stage"] == "place"
+                    and resume["no_clean"] is False and resume["enforced"] is True
+                    and floor["parent_run"] == repair["parent"] and floor["verified"] is True
+                    and floor["source"] == "recorded" and floor["sha256"] == floor["parent_sha256"]
+                    and [(x["stage"], x["status"]) for x in stages] ==
+                    [(n, 0) for n in ("place", "cts", "route", "finish")]
+                    and densities and 0 < float(densities[-1]) < repair["previous_target"]
+                    and not layout.is_symlink() and layout.is_file() and layout.stat().st_size > 0)
+    except (TypeError, KeyError, OSError, ValueError):
+        return False
+
+
+def abstract_masters(project: Path, meta: dict) -> list[str]:
+    """Recheck instantiated cells after synthesis. Unknown counts fail closed."""
+    from . import rtl_search
+    abstract = {k for k, model in meta["macros"].items() if not model.get("gds")}
+    run = latest_run(project)
+    if abstract and run and meta.get("top"):
+        try:
+            census = rtl_search.filters_mod().netlist_census(
+                run / "results/1_2_yosys.v", meta["top"], meta["macros"])
+            if census["cells"] > 0:
+                abstract.intersection_update(census["macros"])
+        except (OSError, ValueError):
+            pass
+    return sorted(abstract)
+
+
 def read_json(p: Path) -> dict:
     try:
         return json.loads(p.read_text())
@@ -234,6 +278,13 @@ def signoff_verdict(project: Path) -> dict:
     # macro standing alone is not the design's (run_drc.sh, macro_interior), and
     # LVS compares the macro by its pins (run_netgen_lvs.sh, blackboxed_macros).
     notes = []
+    meta = read_json(project / "metadata.json")
+    if isinstance(meta, dict) and meta.get("platform") == "nangate45":
+        masters = ((meta.get("sizing") or {}).get("macros") or {}).get("masters") or {}
+        abstract = [m for m in masters if m in (meta.get("macros") or {})
+                    and not meta["macros"][m].get("gds")]
+        if abstract:
+            notes.append("含 %d 种无 GDS 的抽象硬宏，检查范围不含其内部电路和版图" % len(abstract))
     mi = drc.get("macro_interior") or {}
     if mi.get("status") == "baseline_failed":
         notes.append("硬宏自身的 DRC 基线没有跑成，违例数含硬宏内部的标记")
@@ -252,15 +303,54 @@ class DesignBudgetExpired(Exception):
     pass
 
 
+def _budget_end(detail):
+    """Queued time is free only before the first slot has started."""
+    if detail.get("minutes_per_design") and detail.get("slot_started") is not None:
+        return detail["slot_started"] + detail["minutes_per_design"] * 60
+    return None
+
+
+def _check_budget(end):
+    if end is not None and time.time() >= end:
+        raise DesignBudgetExpired()
+
+
 class Pipeline:
     """Runs designs of a job on a thread pool; one subprocess tree per stage."""
 
+    worker_policy = None
+    _recorder = None
+    _rsi50 = None
+    _structural55 = None
+    _control70 = None
+
     def __init__(self, store: JobStore, workers: int = 2, cores_per_design: int = 8,
                  ingest: bool = True, stage_timeout: int = 6 * 3600, min_free_gb: float = 50,
-                 keep_intermediate: bool = False):
+                 keep_intermediate: bool = False, retain_orfs: bool = False):
         self.store = store
+        self._ledger_root = os.environ.get("R2G_RSI_LEDGER39")
+        # Experimental subclasses retain their original worker policies.
+        if type(self) is Pipeline and os.environ.get("R2G_RSI_MODE", "off") != "off":
+            from .harness_runtime50 import Runtime
+            self._rsi50 = Runtime()
+            self.worker_policy = self._rsi50.policy
+            self._ledger_root = self._ledger_root or str(self._rsi50.root)
+        if type(self) is Pipeline and os.environ.get("R2G_STRUCTURAL_MODE", "off") != "off":
+            from .harness_structural55 import operator
+            from .rsi_evidence import digest
+            self._structural55 = operator(os.environ)
+            if self._structural55["key"] == "control70":
+                from .harness_control70 import Controller
+                self._control70 = Controller(self._structural55)
+            self.worker_policy = "rsi55-" + digest([self.worker_policy, self._structural55])
+        if self._ledger_root:
+            from . import harness_ledger39
+            self._recorder = harness_ledger39
         self.min_free_gb = min_free_gb
         self.keep_intermediate = keep_intermediate
+        # Isolated, paired research jobs can replay a checked CTS from the
+        # original variant. Production cleanup remains the default.
+        self.retain_orfs = bool(keep_intermediate and retain_orfs)
         # the real limit is the machine-wide slots (self.workers, changeable while
         # running); the pool only needs enough threads to hold that many plus waiters
         self.pool = ThreadPoolExecutor(max_workers=max(32, workers * 2))
@@ -298,6 +388,8 @@ class Pipeline:
             designs.append({"name": name, "detail": {"source": str(s["path"]), "top": s.get("top"),
                                                      "requested_top": s.get("top")}})
         spec = {"platform": platform, "output": output, "sources": sources, "params": params or {}}
+        if self.worker_policy is not None:
+            spec["worker_policy"] = self.worker_policy
         from . import rtl_search
         fspec = rtl_search.filter_spec(filters)   # a bad filter is refused here, not per design
         if fspec.active:
@@ -358,8 +450,16 @@ class Pipeline:
         return result
 
     def _check_cancel(self, jid: str) -> None:
-        if jid in self._cancel or self.store.cancel_requested(jid) or self.store.deletion('job', jid) or not self.store.job(jid):
+        if jid in self._cancel or self.store.should_stop(jid):
             raise Cancelled()
+
+    def _expire_design(self, jid, name, stage, update=None):
+        msg = "单个设计运行时间达到上限"
+        expired = dict(update or {}, budget_expired=True, failed_stage=stage, reason=msg)
+        if self.store.set_design(jid, name, status=FAILED, detail=expired):
+            self.store.event(jid, name, stage, "fail", msg)
+        elif self.store.cancel_requested(jid):
+            self.store.set_design(jid, name, status=CANCELLED)
 
     def _check_cancel_while_running(self, jid: str) -> None:
         # Losing a bookkeeping read must not kill a healthy EDA subprocess.
@@ -497,17 +597,18 @@ class Pipeline:
         terminal command): nothing is adopted -- the next web server will -- and
         nothing is marked failed."""
         touched = []
-        for j in self.store.jobs(5000):
-            if j["status"] not in (RUNNING, "pending", "finalizing", CANCELLING):
-                continue
-            jid = j["id"]
+        for jid in self.store.active_job_ids():
             full = self.store.job(jid)
+            if full and full.get("spec", {}).get("worker_policy") != self.worker_policy:
+                continue
+            if not full or full["status"] not in (RUNNING, "pending", "finalizing", CANCELLING):
+                continue
             act = [d for d in full["designs"] if d["status"] in (RUNNING, "pending")]
             if any(owner_alive((d.get("detail") or {}).get("owner")) for d in act):
                 continue            # another live process owns this job and will close it
-            if j["status"] == "finalizing":
+            if full["status"] == "finalizing":
                 # its closer died mid-package: let one runtime take it back
-                if time.time() - (j.get("updated") or 0) > 600 and self.store.claim_job(jid, ("finalizing",), RUNNING):
+                if time.time() - (full.get("updated") or 0) > 600 and self.store.claim_job(jid, ("finalizing",), RUNNING):
                     self.finalize_if_done(jid)
                 continue
             if not act:
@@ -524,25 +625,22 @@ class Pipeline:
                 det = d.get("detail") or {}
                 if not self.store.claim_design(jid, d["name"], det.get("owner"), OWNER):
                     continue
-                if self.store.cancel_requested(jid):
-                    safe = d["status"] == "pending" or stop_execution(
-                        det.get("pgid"), d["project"], self.stop_grace,
-                        expected_start=det.get("process_start"), execution_id=det.get("execution_id"))
-                    if safe:
-                        self.store.set_design(jid, d["name"], status=CANCELLED)
-                    else:
-                        self.store.event(jid, d["name"], "job", "warn", "停止尚未确认，保留执行记录供核对")
-                    continue
-                if d["status"] == RUNNING and det.get("pgid"):
-                    # the dead server's stage, found by its execution marker too: GNU `timeout`
-                    # puts the ORFS make tree in its own process group, so stopping only the
-                    # recorded group left it running, still holding the run_orfs.sh workspace
-                    # lock, and the restarted design failed at once with "another run holds
-                    # the ORFS workspace" (kill -9 test, 2026-11-25)
+                cancelling = self.store.cancel_requested(jid)
+                if d["status"] == RUNNING and (cancelling or det.get("pgid") or det.get("execution_id")):
+                    # GNU timeout can leave a detached ORFS tree. Never fall
+                    # back to a weaker argv match after an identity check
+                    # fails, or restart a writer on top of an unconfirmed one.
                     if not stop_execution(det.get("pgid"), d["project"], self.stop_grace,
                                           expected_start=det.get("process_start"),
                                           execution_id=det.get("execution_id")):
-                        stop_orphan(det.get("pgid"), d["project"])
+                        # Leave the original record available for reinspection
+                        # even when this server stays alive.
+                        self.store.claim_design(jid, d["name"], OWNER, det.get("owner") or "")
+                        self.store.event(jid, d["name"], "job", "warn", "停止尚未确认，保留执行记录供核对")
+                        continue
+                if cancelling:
+                    self.store.set_design(jid, d["name"], status=CANCELLED)
+                    continue
                 if not det.get("source") or not d.get("project"):
                     self.store.set_design(jid, d["name"], status=FAILED,
                                           detail={"failed_stage": d["stage"], "reason": "记录不完整，无法恢复（可重新提交）"})
@@ -557,11 +655,30 @@ class Pipeline:
                     self.store.event(jid, d["name"], d["stage"], "fail", msg)
                     continue
                 update = {"restarts": restarts, "graceful_stop": None}
-                if det.get("slot_started"):
+                if d["status"] == RUNNING:
+                    # Non-acquisition designs have no slot timer. Their old
+                    # branch evidence is still ineligible after a restart.
+                    update["resumed_after_start"] = True
+                if "structural55_started" in det or "structural55" in det:
+                    # Rebuilding from RTL invalidates any prior applied flag.
+                    # Keep the first receipt for accounting across later crashes.
+                    if "structural55_previous" not in det:
+                        update["structural55_previous"] = det.get("structural55") or {
+                            "status": "interrupted", "seconds": None}
+                    update["structural55"] = {"status": "skipped", "applied": False,
+                                              "reason": "restarted"}
+                if det.get("slot_started") is not None:
                     # Preserve the original deadline. Wall time after recovery
                     # includes downtime even after an orderly shutdown.
                     update["resumed_after_start"] = True
-                self.store.set_design(jid, d["name"], status="pending", stage="prepare", detail=update)
+                    end = _budget_end(det)
+                    if end is not None and time.time() >= end:
+                        self._expire_design(jid, d["name"], d["stage"], update)
+                        continue
+                if not self.store.set_design(jid, d["name"], status="pending", stage="prepare", detail=update):
+                    if self.store.cancel_requested(jid):
+                        self.store.set_design(jid, d["name"], status=CANCELLED)
+                    continue
                 self.store.event(jid, d["name"], "prepare", "warn",
                                  "服务重启后从头重新运行" if d["status"] == RUNNING else "服务重启后继续排队")
                 top = det["requested_top"] if "requested_top" in det else det.get("top")
@@ -579,15 +696,18 @@ class Pipeline:
     def _flow_cores(self, cells: int) -> int:
         return self.cores if self.fixed_cores or cells >= 5000 else min(self.cores, 4)
 
+    def _check_design_budget(self, jid, name):
+        detail = (self.store.design(jid, name) or {}).get("detail") or {}
+        end = _budget_end(detail)
+        if self._control70:
+            end = self._control70.cutoff(jid, name, end)
+        _check_budget(end)
+        return end
+
     def _sh(self, jid: str, name: str, stage: str, cmd: list[str], project: Path,
             env: dict | None = None, timeout: int | None = None) -> int:
         self._check_cancel(jid)
-        detail = (self.store.design(jid, name) or {}).get("detail", {})
-        budget_end = None
-        if detail.get("minutes_per_design") and detail.get("slot_started"):
-            budget_end = detail["slot_started"] + detail["minutes_per_design"] * 60
-            if time.time() >= budget_end:
-                raise DesignBudgetExpired()
+        budget_end = self._check_design_budget(jid, name)
         logdir = project / "agent_logs"
         logdir.mkdir(parents=True, exist_ok=True)
         e = dict(os.environ)
@@ -596,10 +716,20 @@ class Pipeline:
         if self.ingest:
             e.update(knowledge.env())
         e.update(env or {})
+        if self._recorder:
+            e.pop("R2G_RSI_LEDGER39", None)
+        for k in tuple(k for k in e if k.startswith("R2G_STRUCTURAL_")):
+            e.pop(k, None)
+        if self._rsi50:
+            for k in ("R2G_RSI_HOME", "R2G_RSI_MODE", "R2G_RSI_FAMILIES", "R2G_RSI_BUDGET_S",
+                      "R2G_RSI_CHALLENGE59", "R2G_RSI_PROPOSER"):
+                e.pop(k, None)
         if stage in ('flow', 'repair'):
             e.update(R2G_STAGE_VIEW_PYTHON=sys.executable, R2G_STAGE_VIEW_PHASE=stage)
         invocation = uuid.uuid4().hex
         e["EDACODE_EXECUTION_ID"] = invocation
+        # A recipe cannot authorize itself to relax an operator's memory limit.
+        memory_limit = process_memory.limit_mib(os.environ.get(process_memory.ENV))
         if e.get("R2G_ORFS_AUDIT_FILE"):
             # Children include signoff restaging and repair wrappers, not just
             # the pipeline's explicit run_orfs invocations.
@@ -614,8 +744,13 @@ class Pipeline:
             log.write(("\n$ %s\n" % " ".join(cmd)).encode())
             log.flush()
             self._check_cancel(jid)
-            p = subprocess.Popen(cmd, cwd=repo_root(), env=e, stdout=log, stderr=subprocess.STDOUT,
-                                 start_new_session=True)
+            _check_budget(budget_end)
+            if self._recorder or self._control70:
+                observed_start = time.monotonic()
+                rc = None
+            spawn = self._control70.process if self._control70 else subprocess.Popen
+            p = spawn(cmd, cwd=repo_root(), env=e, stdout=log, stderr=subprocess.STDOUT,
+                      start_new_session=True)
             with self._lock:
                 self._procs[(jid, name)] = p
             # the stage's process group, so a restarted server can stop it if this
@@ -638,8 +773,7 @@ class Pipeline:
                     remaining = deadline - time.monotonic()
                     if budget_end is not None:
                         remaining = min(remaining, budget_end - time.time())
-                        if time.time() >= budget_end:
-                            raise DesignBudgetExpired()
+                        _check_budget(budget_end)
                     if remaining <= 0:
                         rc = 124
                         break
@@ -647,36 +781,76 @@ class Pipeline:
                         rc = p.wait(timeout=min(1.0, remaining))
                         break
                     except subprocess.TimeoutExpired:
-                        pass
+                        if memory_limit is not None:
+                            hit = process_memory.excess(p.pid, start, memory_limit)
+                            if hit:
+                                hit.update(stage=stage, execution_id=invocation, timestamp=time.time())
+                                with (logdir / 'memory_limit.jsonl').open('a') as audit:
+                                    audit.write(json.dumps(hit) + '\n')
+                                raise process_memory.ProcessMemoryExceeded(
+                                    "阶段 %s 中的进程占用 %.1f MiB，超过 %d MiB 限制"
+                                    % (stage, hit['rss_bytes']/2**20, memory_limit))
             finally:
                 prior_error = sys.exc_info()[0]
+                # A shell killed with a running checker may contribute only its
+                # own CPU time to wait4. Research workers record a second bound.
+                observer = getattr(self, "_interruption_observer", None)
+                sample = None
+                if observer is not None and getattr(p, "returncode", None) is None:
+                    try:
+                        sample = process_memory.interrupted_cpu(p.pid, start)
+                    except Exception:
+                        # Accounting must never prevent process tree cleanup.
+                        sample = None
                 # Includes setsid() children in the bounded EDA checker. A TERM
                 # delivered to the shell alone is not proof that tools stopped.
                 stopped = stop_execution(p.pid, str(project), self.stop_grace,
                                          expected_start=start, execution_id=invocation)
                 with self._lock:
                     self._procs.pop((jid, name), None)
+                if stopped:
+                    # Only wait4 credits a killed child to RUSAGE_CHILDREN.
+                    # Sample before the next action can inherit this bill.
+                    p.wait()
+                    if sample is not None:
+                        observer(invocation, sample)
+                if self._recorder:
+                    elapsed = time.monotonic()-observed_start
+                    self._recorder.observe_command(invocation, stage, cmd, elapsed, rc)
+                    if self._rsi50:
+                        self._rsi50.command(stage, elapsed)
+                if self._control70 and stopped:
+                    self._control70.charge(jid, name, stage, invocation,
+                                           time.monotonic()-observed_start, p.cpu_s, rc, stopped)
                 if not stopped:
-                    with (logdir / 'process_cleanup.jsonl').open('a') as diagnostic:
-                        diagnostic.write(json.dumps({'stage': stage, 'pgid': p.pid,
-                                                     'execution_id': invocation,
-                                                     'returncode': p.poll(),
-                                                     'prior_error': prior_error.__name__ if prior_error else None,
-                                                     'timestamp': time.time()}) + '\n')
+                    try:
+                        with (logdir / 'process_cleanup.jsonl').open('a') as diagnostic:
+                            diagnostic.write(json.dumps({'stage': stage, 'pgid': p.pid,
+                                                         'execution_id': invocation,
+                                                         'returncode': p.poll(),
+                                                         'prior_error': prior_error.__name__ if prior_error else None,
+                                                         'timestamp': time.time()}) + '\n')
+                    except OSError as exc:
+                        # Even a full disk cannot authorize deleting live files.
+                        raise StopUnconfirmed("无法确认子进程已停止，诊断记录写入失败") from exc
                     raise StopUnconfirmed("无法确认子进程已停止，未标记为已取消")
-                p.wait()
         if self._shutting_down:
             raise ShuttingDown()
         self._check_cancel(jid)
+        _check_budget(budget_end)
         return rc
 
     def _stage(self, jid: str, name: str, stage: str, msg: str | None = None) -> None:
         self._check_cancel(jid)
+        self._check_design_budget(jid, name)
         self.store.set_design(jid, name, stage=stage, status=RUNNING)
         self._check_cancel(jid)
         self.store.event(jid, name, stage, "start", msg or STAGE_LABEL[stage])
+        if self._recorder:
+            self._recorder.observe_stage(stage)
 
     def _ok(self, jid, name, stage, msg, data=None):
+        self._check_design_budget(jid, name)
         self._capture_view(jid, name, stage)
         self.store.event(jid, name, stage, "ok", msg, data)
 
@@ -708,6 +882,7 @@ class Pipeline:
         retry treat it as set aside, not broken. (The designs table has no status
         of its own for it; `failed` + detail.filtered is the encoding.)"""
         self._check_cancel(jid)
+        self._check_design_budget(jid, name)
         unknown = all(r["verdict"] == "unknown" for r in reasons)
         text = "；".join(filter_reason_text(r, measured, fspec) for r in reasons)
         where = "综合前" if stage == "prepare" else "布局布线前"
@@ -720,16 +895,23 @@ class Pipeline:
             "filtered": {"stage": stage, "reasons": reasons, "measured": measured,
                          "unverified": unknown}})
 
-    def _fail(self, jid, name, stage, msg, data=None):
+    def _fail(self, jid, name, stage, msg, data=None, *, ingest_from=None):
         self._check_cancel(jid)
         self._capture_view(jid, name, stage)
         self.store.event(jid, name, stage, "fail", msg, data)
+        if ingest_from is not None:
+            # The watcher may package, release a delivery slot or delete a
+            # terminal design. Ingest still owns a subprocess in its workspace.
+            self._ingest(jid, name, ingest_from)
         self.store.set_design(jid, name, status=FAILED, detail={"failed_stage": stage, "reason": msg})
 
     def _run_design(self, jid: str, name: str, src: Path, top: str | None, pdir: Path,
                     platform: str, output: str = "graph") -> None:
         from .lifecycle import resource_lock
         with resource_lock('job', jid):
+            if self._recorder:
+                with self._recorder.observing(self._ledger_root, self, jid, name, pdir, platform, output, top):
+                    return self._run_design_locked(jid, name, src, top, pdir, platform, output)
             self._run_design_locked(jid, name, src, top, pdir, platform, output)
 
     def _run_design_locked(self, jid: str, name: str, src: Path, top: str | None, pdir: Path,
@@ -738,12 +920,14 @@ class Pipeline:
             if self._shutting_down:
                 raise ShuttingDown()
             self._check_cancel(jid)
+            _check_budget(end)
 
         def waiting():
             self.store.event(jid, name, "prepare", "start",
                              "排队中：本机已有 %d 个设计在跑（上限 %d，网页、命令行、MCP 共用）"
                              % (housekeeping.slots_in_use(self.workers), self.workers))
         try:
+            end = self._check_design_budget(jid, name)
             housekeeping.wait_for_disk(lambda: self.min_free_gb, should_stop=stop, poll=20,
                                        on_wait=lambda free: self.store.event(
                                            jid, name, "prepare", "warn",
@@ -755,12 +939,22 @@ class Pipeline:
                     stop()
                     detail = self.store.design(jid, name)["detail"]
                     if detail.get("acquisition_key"):
-                        started = detail.get("slot_started") or time.time()
-                        self.store.set_design(jid, name, detail={"slot_started": started})
-                        if acquisition.fingerprint(src, top) != detail["acquisition_key"]:
+                        if detail.get("slot_started") is None:
+                            detail["slot_started"] = time.time()
+                            self.store.set_design(jid, name, detail={"slot_started": detail["slot_started"]})
+                        end = _budget_end(detail)
+                        stop()
+                        fingerprint = acquisition.fingerprint(src, top)
+                        stop()
+                        if fingerprint != detail["acquisition_key"]:
                             self._fail(jid, name, "prepare", "候选源码已变更，跳过本次尝试")
                             return
-                    self._run_design_inner(jid, name, src, top, pdir, platform, output)
+                    if self._rsi50:
+                        with self._rsi50.observe(self, jid, name, pdir, platform, output):
+                            self._run_design_inner(jid, name, src, top, pdir, platform, output)
+                    else:
+                        self._run_design_inner(jid, name, src, top, pdir, platform, output)
+                    end = None  # cleanup after a terminal verdict is outside the design budget
                     stop()
                     if not self.keep_intermediate and self.store.design(jid, name)["status"] == PASSED:
                         freed = housekeeping.slim_passed(pdir)
@@ -772,20 +966,16 @@ class Pipeline:
                     raise
                 finally:
                     # the ORFS checkout's per-variant dirs duplicate backend/RUN_*
-                    freed = housekeeping.drop_orfs_copies(pdir) if safe_cleanup else 0
+                    freed = housekeeping.drop_orfs_copies(pdir) if safe_cleanup and not self.retain_orfs else 0
                     if freed:
                         self.store.event(jid, name, "job", "info",
                                          "已清理 ORFS 目录中的重复中间文件 %.1f MB" % (freed / 1e6))
         except ShuttingDown:
             return
         except DesignBudgetExpired:
-            if self.store.cancel_requested(jid):
-                self.store.set_design(jid, name, status=CANCELLED)
-            else:
-                stage = self.store.design(jid, name)["stage"]
-                self.store.set_design(jid, name, status=FAILED, detail={
-                    "budget_expired": True, "failed_stage": stage, "reason": "单个设计运行时间达到上限"})
-                self.store.event(jid, name, stage, "fail", "单个设计运行时间达到上限")
+            self._expire_design(jid, name, self.store.design(jid, name)["stage"])
+        except process_memory.ProcessMemoryExceeded as exc:
+            self._fail(jid, name, self.store.design(jid, name)["stage"], str(exc))
         except Cancelled:
             self.store.set_design(jid, name, status=CANCELLED)
             self.store.event(jid, name, "job", "cancel", "已取消")
@@ -866,8 +1056,7 @@ class Pipeline:
                     msg += "：缺少数据文件 %s" % "、".join(m["reference"] for m in meta["missing_data_files"])
                 self._fail(jid, name, "synth", msg, {"log_tail": self._tail(pdir, "synth"),
                                                      "frontend_tried": tried,
-                                                     "frontend_blocked": blocked})
-                self._ingest(jid, name, pdir)
+                                                     "frontend_blocked": blocked}, ingest_from=pdir)
                 return
             tried += [h["id"] for h in hits]
             for h in hits:
@@ -886,8 +1075,7 @@ class Pipeline:
                     except (OSError, ValueError) as exc:
                         self._fail(jid, name, "synth", str(exc), {
                             "recipe": h["id"], "frontend_tried": tried,
-                            "log_tail": self._tail(pdir, "frontend")})
-                        self._ingest(jid, name, pdir)
+                            "log_tail": self._tail(pdir, "frontend")}, ingest_from=pdir)
                         return
                     fx_file = "frontend/slang.tcl"
                 else:
@@ -900,6 +1088,13 @@ class Pipeline:
             self.store.set_design(jid, name, detail={"frontend_fixes": meta["frontend_fixes"]})
         # the flow synthesizes again from scratch, so a name-only hook added here
         # takes effect there; ports and logic are untouched (see CASE_RENAME_RECIPE)
+        if os.environ.get("R2G_REQUIRE_ACYCLIC_SYNTH") == "1":
+            loops = process_memory.loop_warnings(run)
+            if loops != 0:
+                msg = ("缺少最终综合日志，无法核查组合环" if loops is None
+                       else "综合报告包含组合环告警，请确认是否需要专用时序约束")
+                self._fail(jid, name, "synth", msg, {"loop_warnings": loops})
+                return
         clash = frontend.case_collisions(run / "results" / "1_2_yosys.v", meta["top"])
         if clash and "case_rename" not in meta.get("synth_hooks", []):
             meta = proj.add_synth_hooks(pdir, ["case_rename"])
@@ -983,8 +1178,17 @@ class Pipeline:
         for _ in range(2):
             if rc == 0:
                 break
-            repair = backend.candidate(pdir, platform, self._run_log_text(latest_run(pdir)))
+            run = latest_run(pdir)
+            repair = backend.candidate(pdir, platform, self._run_log_text(run), run=run)
+            if (repair is None and rc == 124 and platform == "sky130hd"
+                    and os.environ.get("R2G_MACRO_ROUTE_RECOVERY") == "1"):
+                deadline = self._check_design_budget(jid, name)
+                if deadline:
+                    repair = backend.macro_spread(pdir, run, remaining=deadline - time.time())
             if repair is None:
+                break
+            if repair["recipe"] == "macro_spread":
+                rc = self._retry_macro_placement(jid, name, pdir, platform, cores, repair)
                 break
             backend.apply(pdir, repair)
             meta = json.loads((pdir / 'metadata.json').read_text())
@@ -999,13 +1203,23 @@ class Pipeline:
             rc = 0
         if rc != 0:
             self._fail(jid, name, "flow", "布局布线失败（rc=%s）：%s" % (rc, self._last_error(pdir)),
-                       {"log_tail": self._tail(pdir, "flow")})
-            self._ingest(jid, name, pdir)
+                       {"log_tail": self._tail(pdir, "flow")}, ingest_from=pdir)
             return
         self._ok(jid, name, "flow", "布局布线完成")
         # signoff
         self._stage(jid, name, "signoff")
-        self._sh(jid, name, "signoff", ["bash", str(tools_dir() / "run_signoff.sh"), str(pdir), platform], pdir,
+        if platform == "asap7" and meta.get("macros"):
+            # The platform's fake memories have timing and obstruction views
+            # only. Do not buy a Calibre run that cannot certify this layout.
+            abstract = abstract_masters(pdir, meta)
+            if abstract:
+                scope = dict(abstract_masters=abstract, stage="implementation_only",
+                             signoff_supported=False, reason="missing_macro_gds")
+                self.store.set_design(jid, name, detail={"macro_scope": scope})
+                self._fail(jid, name, "signoff",
+                           "ASAP7 抽象硬宏缺少 GDS，仅保留布局布线结果，无法完成物理签核", scope)
+                return
+        signoff_rc = self._sh(jid, name, "signoff", ["bash", str(tools_dir() / "run_signoff.sh"), str(pdir), platform], pdir,
                  env={"DRC_TIMEOUT": str(DRC_TIMEOUT_S), "LVS_TIMEOUT": str(DRC_TIMEOUT_S),
                       "NETGEN_TIMEOUT": str(DRC_TIMEOUT_S),
                       "R2G_POWERED_NETLIST_TIMEOUT": str(DRC_TIMEOUT_S)}, timeout=3 * DRC_TIMEOUT_S + 3600)
@@ -1013,26 +1227,23 @@ class Pipeline:
         self.store.set_design(jid, name, detail={"signoff": v})
         (self._ok if v["dual_clean"] else self._fail_soft)(
             jid, name, "signoff", "DRC %s（%s 处），LVS %s" % (v["drc"], v["drc_violations"] or 0, v["lvs"]), v)
-        # repair
-        if not v["dual_clean"]:
-            self._stage(jid, name, "repair", "自动修复：诊断 → 修改 → 重跑 → 重新签核")
-            self._sh(jid, name, "repair", ["bash", S + "/flow/fix_signoff.sh", str(pdir), platform,
-                                           "--check", "both", "--max-iters", str(REPAIR_MAX_ITERS)], pdir,
-                     env={"DRC_TIMEOUT": str(DRC_TIMEOUT_S), "LVS_TIMEOUT": str(DRC_TIMEOUT_S),
-                          "NETGEN_TIMEOUT": str(DRC_TIMEOUT_S),
-                          "R2G_POWERED_NETLIST_TIMEOUT": str(DRC_TIMEOUT_S)},
-                     timeout=REPAIR_MAX_ITERS * (self.stage_timeout + 3 * DRC_TIMEOUT_S + 3600))
-            v = signoff_verdict(pdir)
-            fixes = [json.loads(l) for l in (pdir / "reports" / "fix_log.jsonl").read_text().splitlines()
-                     if l.strip()] if (pdir / "reports" / "fix_log.jsonl").is_file() else []
-            self.store.set_design(jid, name, detail={"signoff": v, "repair": fixes[-5:]})
-            if not v["dual_clean"]:
-                self._fail(jid, name, "repair", "修复后仍未双清：DRC %s，LVS %s" % (v["drc"], v["lvs"]), v)
-                self._ingest(jid, name, pdir)
+        controlled = self._control70 and platform == "asap7" and not meta.get("macros")
+        with self._control70.window(jid, name) if controlled else nullcontext():
+            if self._rsi50:
+                self._rsi50.before_repair()
+            if (self._structural55 and platform == "asap7" and not meta.get("macros")
+                    and (signoff_rc == 0 or signoff_rc == 4 and os.getenv("R2G_SIGNOFF_STRICT_EXIT") == "1")):
+                from .harness_structural55 import after_signoff
+                v = after_signoff(self, jid, name, pdir, v, self._structural55)
+            if not self._repair_after_signoff(jid, name, pdir, platform, v):
                 return
-            self._ok(jid, name, "repair", "修复成功，DRC/LVS 均已清零", v)
+            if self._rsi50:
+                self._rsi50.after_signoff()
+            if controlled:
+                self._check_design_budget(jid, name)
         self._ingest(jid, name, pdir)
         if output == "signoff":
+            self._check_design_budget(jid, name)
             self.store.set_design(jid, name, status=PASSED, stage="done", detail={"output": "signoff"})
             self.store.event(jid, name, "done", "ok", "完成：DRC/LVS 签核通过（仅签核，不生成数据集）")
             return
@@ -1041,6 +1252,7 @@ class Pipeline:
             if n_ok is None:
                 return
             self._preview(jid, name, pdir)
+            self._check_design_budget(jid, name)
             self.store.set_design(jid, name, status=PASSED, stage="done",
                                   detail={"verify": {"passed": n_ok, "total": n_all}, "output": "image"})
             self.store.event(jid, name, "done", "ok", "完成：签核通过，图像数据集已校验")
@@ -1076,9 +1288,43 @@ class Pipeline:
         self._ok(jid, name, "verify", "数据集校验通过：%d/%d 项" % (n_ok, len(res)),
                  {"checks": len(res)})
         self._preview(jid, name, pdir)
+        self._check_design_budget(jid, name)
         self.store.set_design(jid, name, status=PASSED, stage="done",
                               detail={"verify": {"passed": n_ok, "total": len(res)}})
         self.store.event(jid, name, "done", "ok", "完成：签核通过，数据集已校验")
+
+    def _repair_after_signoff(self, jid, name, pdir, platform, v, *, defer_verdict=False):
+        """Defer publication when a timing worker can still roll back this layout."""
+        S = str(signoff_scripts())
+        if not v["dual_clean"]:
+            self._stage(jid, name, "repair", "自动修复：诊断 → 修改 → 重跑 → 重新签核")
+            rc = self._sh(jid, name, "repair", ["bash", S + "/flow/fix_signoff.sh", str(pdir), platform,
+                                           "--check", "both", "--max-iters", str(REPAIR_MAX_ITERS)], pdir,
+                     env={"DRC_TIMEOUT": str(DRC_TIMEOUT_S), "LVS_TIMEOUT": str(DRC_TIMEOUT_S),
+                          "NETGEN_TIMEOUT": str(DRC_TIMEOUT_S),
+                          "R2G_POWERED_NETLIST_TIMEOUT": str(DRC_TIMEOUT_S)},
+                     timeout=REPAIR_MAX_ITERS * (self.stage_timeout + 3 * DRC_TIMEOUT_S + 3600))
+            v = signoff_verdict(pdir)
+            if rc != 0 and v["dual_clean"]:
+                # Previous clean reports can survive a failed staged rerun.
+                # Preserve the process error without ingesting a false success.
+                error = dict(v, dual_clean=False, repair_exit=rc)
+                self.store.set_design(jid, name, detail={"signoff": error})
+                self._fail(jid, name, "repair", "修复流程异常退出，未采用遗留的签核结果", error)
+                return False
+            fixes = [json.loads(l) for l in (pdir / "reports" / "fix_log.jsonl").read_text().splitlines()
+                     if l.strip()] if (pdir / "reports" / "fix_log.jsonl").is_file() else []
+            detail = {"repair": fixes[-5:]}
+            if not defer_verdict:
+                detail["signoff"] = v
+            self.store.set_design(jid, name, detail=detail)
+            if not v["dual_clean"]:
+                self._fail(jid, name, "repair", "修复后仍未双清：DRC %s，LVS %s" % (v["drc"], v["lvs"]),
+                           v, ingest_from=pdir)
+                return False
+            if not defer_verdict:
+                self._ok(jid, name, "repair", "修复成功，DRC/LVS 均已清零", v)
+        return True
 
     def _preview(self, jid, name, pdir: Path) -> None:
         """Layout picture for the UI (best effort, never decides anything)."""
@@ -1110,6 +1356,39 @@ class Pipeline:
                  % (v["passed"], v["total"], "×".join(map(str, rep.get("shape") or [])),
                     len(rep.get("features") or []), len(rep.get("labels") or [])), rep)
         return v["passed"], v["total"]
+
+    def _retry_macro_placement(self, jid, name, pdir, platform, cores, repair):
+        """Keep the original geometry and restore its configuration on a failed retry."""
+        from . import backend
+        cfg = pdir / "constraints/config.mk"
+        meta = pdir / "metadata.json"
+        original = cfg.read_bytes()
+        previous = meta.read_bytes()
+        restore = True
+        try:
+            backend.apply(pdir, repair)
+            row = json.loads(previous)
+            row.setdefault("flow_fixes", []).append(repair)
+            meta.write_text(json.dumps(row, indent=2))
+            self._stage(jid, name, "flow", repair["detail"])
+            script = signoff_scripts() / "flow/run_orfs.sh"
+            rc = self._sh(jid, name, "flow", ["bash", str(script), str(pdir), platform], pdir,
+                          env={"FROM_STAGE": "place", "NUM_CORES": str(cores), "OMP_NUM_THREADS": str(cores),
+                               "ORFS_STAGES": "synth floorplan place cts route finish",
+                               "R2G_RESUME_NO_CLEAN": "0", "R2G_RESUME_LINEAGE_ENFORCE": "1"})
+            if rc == 0 and not _macro_retry_completed(pdir, repair, row["top"]):
+                return 1
+            if rc == 0:
+                self.store.set_design(jid, name, detail={"flow_fixes": row["flow_fixes"]})
+                restore = False
+            return rc
+        except StopUnconfirmed:
+            restore = False
+            raise
+        finally:
+            if restore:
+                cfg.write_bytes(original)
+                meta.write_bytes(previous)
 
     def _repair_failed_route(self, jid, name, pdir, platform, cores) -> bool:
         """One ordinary, promoted SKY130 area recipe, followed by normal signoff.
@@ -1182,13 +1461,15 @@ class Pipeline:
 
     def _ingest(self, jid, name, pdir: Path) -> None:
         """Every flow -- clean, failed or partial -- goes into the knowledge store."""
+        if self._recorder:
+            self._recorder.observe_stage("ingest")
         if not self.ingest:
             return
         ing = skills_dir() / "signoff-loop" / "knowledge" / "ingest_run.py"
         try:
             rc = self._sh(jid, name, "ingest", ["python3", str(ing), str(pdir), "--db",
                                                 knowledge.env()["R2G_KNOWLEDGE_DB"]], pdir, timeout=600)
-        except (Cancelled, ShuttingDown, DesignBudgetExpired):
+        except (Cancelled, ShuttingDown, DesignBudgetExpired, StopUnconfirmed):
             raise
         except Exception as e:                                    # noqa: BLE001
             rc, err = -1, str(e)
@@ -1198,7 +1479,12 @@ class Pipeline:
         if rc != 0:
             self._fail_soft(jid, name, "ingest", "未能写入知识库（rc=%s）：%s" % (rc, err[-300:]))
             return
-        ok, msg = knowledge.learn()
+        end = self._check_design_budget(jid, name)
+        try:
+            ok, msg = knowledge.learn(deadline=end) if end is not None else knowledge.learn()
+        except knowledge.LearningDeadlineExpired as exc:
+            raise DesignBudgetExpired() from exc
+        _check_budget(end)
         if not ok:
             self._fail_soft(jid, name, "ingest", "已写入知识库，但重新学习修复经验失败：%s" % msg[-300:])
 

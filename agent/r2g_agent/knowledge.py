@@ -22,11 +22,14 @@ who wants to contribute exports a bundle (`knowledge_sync.py export`) by hand.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from .paths import r2g_home, skills_dir
@@ -70,20 +73,77 @@ def _sha(p: Path) -> str:
     return h.hexdigest()
 
 
-def _run(script: str, *args: str) -> subprocess.CompletedProcess:
+class LearningDeadlineExpired(TimeoutError):
+    """The design's remaining time was spent waiting or rebuilding feedback."""
+
+
+def _remaining(deadline: float) -> float:
+    remaining = deadline - time.time()
+    if not remaining > 0:
+        raise LearningDeadlineExpired()
+    return remaining
+
+
+def _run(script: str, *args: str, deadline: float | None = None,
+         heuristics: Path | None = None) -> subprocess.CompletedProcess:
     e = dict(os.environ)
     e.update(env())
-    return subprocess.run(["python3", str(shipped_dir() / script), *args], cwd=shipped_dir(),
-                          env=e, capture_output=True, text=True, timeout=1800)
+    if heuristics is not None:
+        e["R2G_HEURISTICS_PATH"] = str(heuristics)
+    timeout = 1800 if deadline is None else min(1800, _remaining(deadline))
+    try:
+        return subprocess.run(["python3", str(shipped_dir() / script), *args], cwd=shipped_dir(),
+                              env=e, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired as exc:
+        if deadline is not None and (timeout < 1800 or time.time() >= deadline):
+            raise LearningDeadlineExpired() from exc
+        raise
 
 
-def learn() -> tuple[bool, str]:
-    """Rebuild the user's heuristics.json from the user's store."""
+def learn(*, deadline: float | None = None) -> tuple[bool, str]:
+    """Rebuild feedback under the design's original wall-clock deadline, if set."""
     p = paths()
-    with _LOCK:
-        r = _run("learn_heuristics.py", "--db", str(p["db"]), "--out", str(p["heuristics"]))
-    lines = (r.stdout + r.stderr).strip().splitlines()
-    return r.returncode == 0, lines[-1] if lines else ""
+    target = p["heuristics"]
+    # Staging changes --out, so also enforce the learner's shipped-file
+    # protection on the final destination.
+    if (os.environ.get("R2G_ALLOW_SHIPPED_STORE_WRITE") != "1"
+            and target.resolve() in {f.resolve() for f in shipped_store()}):
+        return False, "refusing to overwrite shipped evidence"
+    wait = -1 if deadline is None else min(threading.TIMEOUT_MAX, _remaining(deadline))
+    if not _LOCK.acquire(timeout=wait):
+        raise LearningDeadlineExpired()
+    try:
+        if deadline is not None:
+            _remaining(deadline)
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".learn-") as work:
+            # The learner reads the previous version for the candidate diff,
+            # then writes --out BEFORE completing its lifecycle bookkeeping.
+            staged = Path(work) / target.name
+            if target.exists():
+                shutil.copyfile(target, staged)
+            r = _run("learn_heuristics.py", "--db", str(p["db"]), "--out", str(staged),
+                     deadline=deadline, heuristics=staged)
+            if deadline is not None:
+                _remaining(deadline)
+            lines = (r.stdout + r.stderr).strip().splitlines()
+            message = lines[-1].replace(str(staged), str(target)) if lines else ""
+            if r.returncode:
+                return False, message
+            try:
+                data = json.loads(staged.read_bytes())
+            except (OSError, ValueError) as exc:
+                return False, f"invalid heuristics: {exc}"
+            if (not isinstance(data, dict) or data.get("schema_version") != 3
+                    or type(data.get("generation")) is not int or data["generation"] < 1
+                    or type(data.get("source_run_count")) is not int or data["source_run_count"] < 0
+                    or any(not isinstance(data.get(k), dict) for k in ("families", "platforms", "symptoms", "recipes"))):
+                return False, "incomplete heuristics"
+            if deadline is not None:
+                _remaining(deadline)
+            os.replace(staged, target)
+            return True, message
+    finally:
+        _LOCK.release()
 
 
 def ensure() -> dict:

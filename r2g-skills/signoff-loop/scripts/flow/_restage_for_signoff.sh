@@ -80,6 +80,12 @@ source "$(dirname "${BASH_SOURCE[0]}")/_backend_run.sh"
 R2G_BACKEND_RUN="$(r2g_pick_backend_run "$PROJECT_DIR" || true)"
 
 if [[ -z "$R2G_BACKEND_RUN" ]]; then
+  # A failed or partial backend must not be checked against an unowned
+  # workspace GDS. Retain workspace-only support for projects without RUNs.
+  if compgen -G "$PROJECT_DIR/backend/RUN_*" >/dev/null; then
+    echo "ERROR: no completed backend layout for $DESIGN_NAME; refusing scratch signoff" >&2
+    exit 1
+  fi
   echo "WARNING: no backend RUN dir contains a final GDS for $DESIGN_NAME ($PROJECT_DIR)" >&2
 fi
 
@@ -157,24 +163,28 @@ fi
 # than every stage result; then stages 1→6 strictly increasing, with each
 # numbered log stamped at the SAME epoch as its matching numbered results
 # (equal mtimes read as up-to-date). No blanket newest rule.
+# On short runs the original SDC is an absolute (unstaged) prerequisite.
+# A clock_period.txt dated 80 s ago may predate that unchanged SDC and
+# force synthesis during a route-only ECO. Keep one-second stage spacing
+# without touching any project inputs or moving targets into the future.
 _r2g_now=$(date +%s)
 if [[ -d "$ORFS_DESIGN_DIR" ]]; then
-  find "$ORFS_DESIGN_DIR" -maxdepth 1 -type f -exec touch -d "@$((_r2g_now - 120))" {} + 2>/dev/null || true
+  find "$ORFS_DESIGN_DIR" -maxdepth 1 -type f -exec touch -d "@$((_r2g_now - 12))" {} + 2>/dev/null || true
 fi
 for _r2g_dir in "$ORFS_OBJECTS_DIR" "$ORFS_LOGS_DIR"; do
   if [[ -d "$_r2g_dir" ]]; then
-    find "$_r2g_dir" -type f -exec touch -d "@$((_r2g_now - 100))" {} + 2>/dev/null || true
+    find "$_r2g_dir" -type f -exec touch -d "@$((_r2g_now - 10))" {} + 2>/dev/null || true
   fi
 done
 if [[ -d "$ORFS_RESULTS_DIR" ]]; then
   # Non-stage-prefixed results are true inputs (clock_period.txt is in
   # YOSYS_DEPENDENCIES): newer than the design dir / SDC, older than stage 1.
   find "$ORFS_RESULTS_DIR" -type f ! -name "[1-6]_*" \
-    -exec touch -d "@$((_r2g_now - 80))" {} + 2>/dev/null || true
+    -exec touch -d "@$((_r2g_now - 8))" {} + 2>/dev/null || true
 fi
-_r2g_epoch=$((_r2g_now - 70))
+_r2g_epoch=$((_r2g_now - 7))
 for _r2g_stage in 1 2 3 4 5 6; do
-  _r2g_epoch=$((_r2g_epoch + 10))
+  _r2g_epoch=$((_r2g_epoch + 1))
   if [[ -d "$ORFS_RESULTS_DIR" ]]; then
     find "$ORFS_RESULTS_DIR" -type f -name "${_r2g_stage}_*" \
       -exec touch -d "@$_r2g_epoch" {} + 2>/dev/null || true

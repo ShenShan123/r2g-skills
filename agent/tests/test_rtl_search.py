@@ -29,6 +29,26 @@ def test_designs_in_marks_missing_modules(tmp_path):
     assert list(ds)[0] == "rtl"                               # self-contained first
 
 
+@pytest.mark.parametrize("stmt", [
+    "always_comb\n    case (a) 1'b1: y = 1; default: y = 0; endcase",
+    "always_comb if (a) y = 1; else y = 0;",
+    "always_latch if (a) y <= 1;",
+])
+def test_sv_processes_are_not_missing_modules(tmp_path, stmt):
+    path = tmp_path / "datapath.sv"
+    text = "module datapath(input logic a, output logic y);\n" + stmt + "\n"
+    def scan():
+        row, = rtl_search.designs_in(tmp_path, limit=None, filters={"macros": "none"}, platform="asap7")
+        return row
+    _w(path, text + "endmodule\n")
+    row = scan()
+    assert row["selectable"] and row["self_contained"] and not row["missing_modules"]
+    _w(path, text + "always_comb_helper u(.a(a));\nmissing_alu u2();\nendmodule\n")
+    row = scan()
+    assert not row["selectable"] and not row["self_contained"]
+    assert row["missing_modules"] == ["always_comb_helper", "missing_alu"]
+
+
 @pytest.mark.parametrize("text,name", [("MIT License\n\nCopyright", "MIT"),
                                        ("Apache License\nVersion 2.0", "Apache-2.0"),
                                        ("GNU LESSER GENERAL PUBLIC LICENSE", "LGPL"),

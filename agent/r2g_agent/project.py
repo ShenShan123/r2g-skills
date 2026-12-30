@@ -70,6 +70,8 @@ if {{[llength [all_outputs]] > 0}} {{
 _MODULE_RE = re.compile(r"\bmodule\s+(?:(?:automatic|static)\s+)?([A-Za-z_][\w$]*)")
 _INST_RE = re.compile(r"^\s*([A-Za-z_][\w$]*)\s+(?:#\s*\(.*?\)\s*)?([A-Za-z_][\w$]*)\s*(?:\[[^;\]]+\]\s*)?\(", re.M | re.S)
 _KEYWORDS = {"module", "input", "output", "inout", "wire", "reg", "logic", "assign", "always",
+             # A SystemVerilog process followed by "case (" or "if (" resembles an instance.
+             "always_comb", "always_latch", "always_ff",
              "if", "else", "case", "for", "function", "task", "begin", "end", "initial",
              "generate", "localparam", "parameter", "integer", "genvar", "return"}
 
@@ -262,8 +264,14 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
         copied.append(dst)
         original_paths[dst] = f
     if listed:
-        keep = {rtl / _flow_path(f.relative_to(base)) for f in listed}
-        sources, fixes, missing = frontend.fix_sources(copied, base, rtl, only=keep, original_paths=original_paths)
+        # Files were staged in discovery order. Restore the manifest order
+        # before filtering, keeping auxiliary includes available for lookup.
+        order = {}
+        for f in listed:
+            order.setdefault(rtl / _flow_path(f.relative_to(base)), len(order))
+        staged = sorted(copied, key=lambda p: order.get(p, len(order)))
+        sources, fixes, missing = frontend.fix_sources(
+            staged, base, rtl, only=set(order), original_paths=original_paths)
         for f in listed:
             if f.suffix.lower() not in (".v", ".sv", ".vh", ".svh"):
                 fixes.append({"recipe": "header_not_source", "file": str(f.relative_to(base)),
@@ -273,10 +281,12 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
         # without becoming a synthesis input. Explicit manifests win.
         from . import rtl_search
         rules = rtl_search.filters_mod()
-        hdl = {p for p in copied if p.suffix.lower() in (".v", ".sv")}
-        keep = {p for p in hdl if not rules.driver_file(original_paths[p], keep_top=top)}
+        # An auto-detected driver cannot impose manifest ordering or turn
+        # a design unit it includes for simulation into a synthesis header.
+        synthesis = [p for p in copied if p.suffix.lower() not in (".v", ".sv")
+                     or not rules.driver_file(original_paths[p], keep_top=top)]
         sources, fixes, missing = frontend.fix_sources(
-            copied, base, rtl, only=keep if keep != hdl else None, original_paths=original_paths)
+            synthesis, base, rtl, original_paths=original_paths)
     if not sources:
         raise ValueError("no compilable Verilog/SystemVerilog source under %s" % src)
     inc_dirs = sorted({str(p.parent) for p in copied} | ({str(rtl)} if path_map else set()) |
@@ -289,6 +299,9 @@ def create(src: Path, project: Path, platform: str, top: str | None = None,
         from . import rtl_search
         sources, cut = rtl_search.filters_mod().without_macro_models(
             sources, rtl_search.macro_catalog(platform), list(macros))
+        if platform == "gf180":
+            from .macro_power37 import normalize
+            fixes.extend(normalize(rtl, sources, macros, top=top))
         for c in cut:
             fixes.append({"recipe": "macro_model_not_synthesized", "file": Path(c["file"]).name,
                           "detail": "硬宏 %s 的仿真模型不参与综合，改用硬宏本身" % "、".join(c["macros"])})
@@ -350,6 +363,34 @@ def macro_halo(platform: str) -> tuple[float, float]:
     return 10.0, 10.0
 
 
+def _asap7_macro_grid(project: Path, meta: dict, masters: dict) -> Path:
+    """Only use the ORFS M4→M5 bridge for surviving abstract M4 RAMs."""
+    roots = set()
+    for name in masters:
+        model = meta["macros"][name]
+        if model.get("gds") or not re.fullmatch(r"(?:fakeram7?|fakeregfile)_\d+x\d+", name):
+            raise ValueError("Unknown ASAP7 macro grid: " + name)
+        lef = Path(model["lef"])
+        text = lef.read_text()
+        for port, use in (("VDD", "POWER"), ("VSS", "GROUND")):
+            pin = re.search(r"(?ms)^\s*PIN\s+" + port + r"\s*$(.*?)^\s*END\s+" + port + r"\s*$", text)
+            if (not pin or not re.search(r"\bUSE\s+" + use + r"\s*;", pin[1]) or
+                    set(re.findall(r"\bLAYER\s+(\w+)", pin[1])) != {"M4"}):
+                raise ValueError("Unsupported ASAP7 supply pin: " + name + "/" + port)
+        roots.add(lef.parent.parent)
+    if len(roots) != 1:
+        raise ValueError("Inconsistent ASAP7 macro platforms")
+    source = roots.pop() / "openRoad/pdn/grid_strategy-M1-M2-M5-M6.tcl"
+    raw = source.read_bytes()
+    if not re.search(rb"add_pdn_connect[^\n]*-layers\s+\{M4\s+M5\}", raw):
+        raise ValueError("ASAP7 macro grid lacks M4/M5 connections")
+    path = project / "constraints/asap7_macro_pdn.tcl"
+    path.write_bytes(raw)
+    meta["macro_pdn"] = {"recipe": "asap7_ram_m4_m5", "source": str(source),
+                         "sha256": hashlib.sha256(raw).hexdigest()}
+    return path
+
+
 def _write_config(project: Path, meta: dict, sizing: dict | None) -> None:
     p = platforms.get(meta["platform"])
     lines = [
@@ -364,7 +405,6 @@ def _write_config(project: Path, meta: dict, sizing: dict | None) -> None:
     if meta["platform"] == "gf180":
         # These are apparatus corrections, identical for every design and rerun.
         # Copy into the project so exported jobs remain reproducible.
-        import hashlib
         from .paths import signoff_scripts
         apparatus = signoff_scripts() / "flow/platforms/gf180"
         provenance = json.loads((apparatus / "provenance.json").read_text())
@@ -372,6 +412,22 @@ def _write_config(project: Path, meta: dict, sizing: dict | None) -> None:
             raw = (apparatus / filename).read_bytes()
             if hashlib.sha256(raw).hexdigest() != provenance["files"][filename]["sha256"]:
                 raise ValueError("GF180 apparatus hash mismatch: " + filename)
+            if knob == "PDN_TCL" and meta.get("macros"):
+                if not all(re.fullmatch(r"gf180mcu_fd_ip_sram__sram(?:64|128|256|512)x8m8wm1", m)
+                           and model.get("gds") for m, model in meta["macros"].items()):
+                    raise ValueError("Unknown GF180 macro power grid")
+                # The base grid handles standard cells. The fixed GF180 SRAM
+                # supplies are on Metal3 and must reach the common Metal4 mesh.
+                raw += b"""
+foreach r2g_inst [[ord::get_db_block] getInsts] {
+  if {[$r2g_inst isBlock]} {
+    define_pdn_grid -name r2g_sram -voltage_domains {CORE} -macro -default -grid_over_boundary
+    add_pdn_connect -grid r2g_sram -layers {Metal3 Metal4}
+    break
+  }
+}
+"""
+                meta["macro_pdn"] = {"recipe": "gf180_sram_m3_m4", "sha256": hashlib.sha256(raw).hexdigest()}
             dest = project / "constraints" / ("gf180_" + filename)
             dest.write_bytes(raw)
             lines.append("export %s = %s" % (knob, dest))
@@ -389,6 +445,9 @@ def _write_config(project: Path, meta: dict, sizing: dict | None) -> None:
         if abstract:
             # an abstract macro (LEF + liberty, no layout) is an empty cell in the final GDS
             lines.append("export GDS_ALLOW_EMPTY = %s" % "|".join(re.escape(n) for n in abstract))
+            if meta["platform"] == "asap7" and sizing and sizing.get("macros"):
+                grid = _asap7_macro_grid(project, meta, sizing["macros"]["masters"])
+                lines.append(f"export PDN_TCL = {grid}")
     if meta.get("defines"):
         lines.append("export VERILOG_DEFINES = %s" % " ".join("-D" + d for d in meta["defines"]))
     # not set by the frozen baseline the defaults come from; only on request

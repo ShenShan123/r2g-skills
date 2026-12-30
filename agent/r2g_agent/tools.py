@@ -16,9 +16,11 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from contextvars import ContextVar
 from pathlib import Path
+from types import SimpleNamespace
 
 from .collection import SCHEMA as COLLECTION_SCHEMA
 from . import diagnosis, knowledge, platforms
@@ -40,6 +42,7 @@ CURRENT_SESSION = ContextVar('r2g_session', default=None)
 CURRENT_STOP = ContextVar('r2g_stop', default=None)       # the turn's should_stop(), for tools that wait
 CURRENT_ADAPTER = ContextVar('r2g_adapter', default=None)  # the turn's model, for tools that run sub-agents
 DIAG_CACHE = ContextVar('r2g_diagnosis_cache', default=None)  # local to one user turn
+DIAG_TURN_BUDGET = ContextVar('r2g_diagnosis_turn_budget', default=None)
 CURRENT_USAGE = ContextVar('r2g_usage', default=None)      # callback(payload): record a sub-agent model call
 REGISTRY: dict[str, dict] = {}
 
@@ -402,6 +405,49 @@ def wait_for_job(job_id: str, timeout_s: int = 120) -> dict:
     return out
 
 
+class DiagnosisTurnBudget:
+    """An optional cap shared by every diagnosis tool call within one chat turn."""
+
+    @classmethod
+    def from_env(cls):
+        raw = os.environ.get("R2G_DIAG_TURN_LIMIT", "").strip()
+        if not raw:
+            return None
+        try:
+            limit = int(raw) if raw.isascii() and raw.isdecimal() else None
+        except ValueError:
+            limit = None
+        return cls(limit)
+
+    def __init__(self, limit):
+        self.limit = limit if limit is not None else 0
+        self.invalid = limit is None
+        self.spent = 0
+        self._lock = threading.Lock()
+
+    @property
+    def remaining(self):
+        return self.limit - self.spent
+
+    def wrap(self, adapter):
+        def stream(*args, **kwargs):
+            # Worker threads share this adapter. Charge actual attempts, including
+            # provider failures, before opening the stream. Don't serialize the I/O.
+            with self._lock:
+                if not self.remaining:
+                    raise RuntimeError("diagnosis turn budget exhausted")
+                self.spent += 1
+            return adapter.stream(*args, **kwargs)
+
+        return SimpleNamespace(stream=stream, rsi_executor_id=getattr(adapter, "rsi_executor_id", None))
+
+    def report(self):
+        out = dict(limit=self.limit, spent=self.spent, remaining=self.remaining, exhausted=not self.remaining)
+        if self.invalid:
+            out["config_error"] = "R2G_DIAG_TURN_LIMIT must be a non-negative integer"
+        return out
+
+
 @tool("Triage failed designs in batches. auto uses confirmed final check records first, then read-only "
       "sub-agents for ambiguous failures. records uses no model. deep investigates specific designs via logs. "
       "For one local overview of all failures set max_model_calls=0 and omit designs, max_designs and cursor. "
@@ -447,6 +493,11 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
     found, pending = {}, []
     stop = CURRENT_STOP.get()
     observations = subagents.Observations(sys.modules[__name__])
+    host = getattr(getattr(RT, "pipeline", None), "_rsi50", None)
+    adaptive = mode == "auto" and os.environ.get("R2G_RSI_CONTEXT",
+                "1" if getattr(host, "mode", None) == "auto" else "0") == "1"
+    budget = DIAG_TURN_BUDGET.get()
+    can_call = max_model_calls != 0 and (budget is None or budget.remaining > 0)
     cache = DIAG_CACHE.get() if mode == "auto" else None
     # Cache validation reads both the record's events and its log. Only do
     # that work for designs whose verdict could actually be reused.
@@ -479,6 +530,10 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
         if not v and mode == "auto" and row.get("stage") in ("flow", "synth", "graph", "repair"):
             log = observations.call("read_log", dict(job_id=job_id, design=d, stage=row["stage"], lines=80))
             v = subagents.from_log(row, log.get("log_tail"))
+            if adaptive and not v and not log.get("error"):
+                v = subagents.from_flow_error(row, log.get("log_tail"))
+        if adaptive and not v and (d in cached_designs or can_call):
+            observations.prepare(job_id, row, (j.get("spec") or {}).get("platform"))
         if not v and d in cached_designs:
             cached = cache.get(observations.cache_key(job_id, d))
             if cached:
@@ -492,7 +547,7 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
             pending.append(d)
     adapter = CURRENT_ADAPTER.get()
     if not local_scan:
-        pending = subagents.diverse_order(pending, failed)
+        pending = subagents.diverse_order(pending, failed, observations.plans)
     limit = subagents.MAX_STEPS * len(pending)
     if mode == "records":
         limit = 0
@@ -500,15 +555,26 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
         limit = min(limit, max_model_calls)
     elif mode == "auto" and len(pending) > 1:
         limit = min(limit, 3 * len(pending))
+    if budget is not None:
+        # Keep the requested page limit in the cursor, even when the turn
+        # balance shrinks. Pass the effective cap also for a single design.
+        limit = min(limit, budget.remaining)
     if pending and limit:
         if adapter is None and not found:
             return {"error": "diagnose_failures needs the chat's model for unresolved designs; "
                              "use mode=records or design_detail / read_log"}
         if adapter is not None:
-            grouped = mode != "deep" and os.environ.get("R2G_DIAG_GROUPED") == "1"
+            # Advisory examples belong only to the requested design. Never
+            # propagate a model's interpretation of them to other designs.
+            grouped = not adaptive and mode != "deep" and os.environ.get("R2G_DIAG_GROUPED") == "1"
             run = subagents.diagnose_grouped if grouped else subagents.diagnose_many
-            options = {"workers": workers, "max_model_calls": limit} if len(pending) > 1 or max_model_calls is not None else {}
-            for v in run(subagents.lighter(adapter), observations, job_id, pending, should_stop=stop, **options):
+            options = {}
+            if budget is not None or len(pending) > 1 or max_model_calls is not None:
+                options.update(workers=workers, max_model_calls=limit)
+            reader = subagents.lighter(adapter)
+            if budget is not None:
+                reader = budget.wrap(reader)
+            for v in run(reader, observations, job_id, pending, should_stop=stop, **options):
                 if v.pop("_reusable", False) and cache is not None:
                     cache[observations.cache_key(job_id, v["design"])] = {
                         k: value for k, value in v.items() if k not in ("usage", "seconds", "model_calls")}
@@ -517,6 +583,21 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
     verdicts = [v for v in attempts if not v.get("deferred") and not v.get("error")]
     completed = {v["design"] for v in verdicts}
     spent = sum(v.get("model_calls", 0) for v in attempts)
+    telemetry = {}
+    if budget is not None:
+        telemetry["turn_budget"] = budget.report()
+    if adaptive:
+        usage = [u for v in attempts for u in v.get("usage", [])]
+        complete = len(usage) == spent and all(
+            u.get("usage_reported") and u.get("stream_complete") and type(u.get("total_tokens")) is int
+            for u in usage)
+        telemetry["rsi"] = {
+            "message_chars": sum(u["rsi_message_chars"] for u in usage),
+            "total_tokens": sum(u["total_tokens"] for u in usage) if complete else None,
+            "with_examples": sum(bool(u["rsi_examples"]) for u in usage),
+            "calls_by_route": {r: sum(u["rsi_route"] == r for u in usage)
+                               for r in sorted({u["rsi_route"] for u in usage})},
+        }
     sink = CURRENT_USAGE.get()
     for v in attempts:
         for u in v.pop("usage", []):
@@ -534,7 +615,7 @@ def diagnose_failures(job_id: str, designs: list | None = None, max_designs: int
             "incomplete": {v["design"]: v["error"] for v in attempts if v.get("error")},
             "unconfirmed": [v["design"] for v in verdicts if not v.get("grounded")],
             "subagent_model_calls": spent,
-            "dispatch": {"local": sum(v["source"] in ("record", "log") for v in verdicts),
+            "dispatch": {**telemetry, "local": sum(v["source"] in ("record", "log") for v in verdicts),
                          "reused": sum(v["source"] == "turn_cache" for v in verdicts),
                          "pending_initially": len(pending), "model_call_limit": limit,
                          "workers": min(workers, len(pending), limit),

@@ -237,58 +237,94 @@ _layout_digest() {  # sha256 of the newest backend 6_final.def ("" when none)
 # reconcile an interrupted restore to the COMPLETE old state on the next entry
 # (never a mixed state). The rejected run's artifacts stay on disk under
 # backend/ for learning and audit — only the ACTIVE pointer moves back.
-_ACCEPTED_DIR="$REPORTS/.rv_accepted"
 _ROLLBACK_MARK="$REPORTS/.rv_rollback_pending"
-# Terminal signoff evidence. fix_log.jsonl is deliberately EXCLUDED: the repair
-# ledger is append-only history and must record the rejected attempt.
-_BUNDLE_REPORTS=(drc.json lvs.json route.json ppa.json timing_check.json
-                 rcx.json signoff_manifest.json signoff_gate.json)
 
-_snapshot_accepted_bundle() {
-  rm -rf "$_ACCEPTED_DIR" 2>/dev/null || true
-  mkdir -p "$_ACCEPTED_DIR" 2>/dev/null || return 0
-  local f
-  for f in "${_BUNDLE_REPORTS[@]}"; do
-    [[ -f "$REPORTS/$f" ]] && cp -f "$REPORTS/$f" "$_ACCEPTED_DIR/$f" 2>/dev/null || true
-  done
-  if [[ -f "$PROJECT_DIR/backend/.r2g_signoff_run" ]]; then
-    cp -f "$PROJECT_DIR/backend/.r2g_signoff_run" "$_ACCEPTED_DIR/.r2g_signoff_run" 2>/dev/null || true
-  fi
-  # Manifest of what the snapshot owns, so restore knows which files must be
-  # DELETED (a report the rejected run created that the accepted run never had).
-  ( cd "$_ACCEPTED_DIR" 2>/dev/null && ls -A ) > "$_ACCEPTED_DIR.manifest" 2>/dev/null || true
+_accepted_bundle() {
+  # A failed copy is NOT evidence of absence. Record every path, including
+  # those deliberately absent, and verify all copies before replacing files.
+  # fix_log.jsonl is append-only history and must survive rejected attempts.
+  python3 - "$PROJECT_DIR" "$1" <<'PYEOF'
+from contextlib import ExitStack
+from hashlib import sha256
+import json
+from pathlib import Path
+import shutil
+import stat
+import sys
+import tempfile
+
+project = Path(sys.argv[1])
+reports = project / "reports"
+saved = reports / ".rv_accepted"
+pending = reports / ".rv_rollback_pending"
+names = ("drc", "lvs", "route", "ppa", "timing_check", "rcx", "signoff_manifest",
+         "signoff_gate", "fmax_search")
+paths = [reports / (name + ".json") for name in names]
+paths += [project / "constraints/config.mk", project / "constraints/constraint.sdc",
+          project / "backend/.r2g_signoff_run"]
+
+
+def digest(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"Expected a regular file: {path}")
+    return sha256(path.read_bytes()).hexdigest()
+
+
+if sys.argv[2] == "snapshot":
+    with tempfile.TemporaryDirectory(dir=reports) as tmp:
+        inventory = {p.name: digest(p) for p in paths}
+        for p in paths:
+            if inventory[p.name] is not None:
+                shutil.copy2(p, Path(tmp) / p.name)
+        (Path(tmp) / "inventory.json").write_text(json.dumps(inventory))
+        if saved.exists():
+            shutil.rmtree(saved)
+        Path(tmp).rename(saved)
+else:
+    pending.touch()
+    inventory = json.loads((saved / "inventory.json").read_text())
+    if set(inventory) != {p.name for p in paths}:
+        raise ValueError("Incomplete signoff snapshot")
+    # Stage on each target filesystem. Even a full disk leaves the active
+    # files untouched and the marker in place for the next invocation.
+    with ExitStack() as stack:
+        staged = {}
+        for p in paths:
+            src = saved / p.name
+            expected = inventory[p.name]
+            if digest(src) != expected:
+                raise ValueError(f"Damaged signoff snapshot: {src}")
+            if digest(p) == expected:
+                continue
+            if expected is None:
+                staged[p] = None
+            else:
+                p.parent.mkdir(exist_ok=True)
+                tmp = stack.enter_context(tempfile.TemporaryDirectory(dir=p.parent))
+                staged[p] = Path(tmp) / p.name
+                shutil.copy2(src, staged[p])
+        for p, copy in staged.items():
+            if copy is None:
+                p.unlink(missing_ok=True)
+            else:
+                copy.replace(p)
+    pending.unlink()
+PYEOF
 }
 
-_restore_accepted_bundle() {  # returns 1 when there is no snapshot to restore
-  [[ -d "$_ACCEPTED_DIR" ]] || return 1
-  : > "$_ROLLBACK_MARK"            # crash marker: a partial restore is completable
-  local f
-  for f in "${_BUNDLE_REPORTS[@]}"; do
-    if [[ -f "$_ACCEPTED_DIR/$f" ]]; then
-      cp -f "$_ACCEPTED_DIR/$f" "$REPORTS/$f.rvtmp" 2>/dev/null && \
-        mv -f "$REPORTS/$f.rvtmp" "$REPORTS/$f" 2>/dev/null || true
-    else
-      # The accepted state had no such report — the rejected run created it.
-      rm -f "$REPORTS/$f" 2>/dev/null || true
-    fi
-  done
-  if [[ -f "$_ACCEPTED_DIR/.r2g_signoff_run" ]]; then
-    mkdir -p "$PROJECT_DIR/backend" 2>/dev/null || true
-    cp -f "$_ACCEPTED_DIR/.r2g_signoff_run" "$PROJECT_DIR/backend/.r2g_signoff_run.rvtmp" 2>/dev/null && \
-      mv -f "$PROJECT_DIR/backend/.r2g_signoff_run.rvtmp" "$PROJECT_DIR/backend/.r2g_signoff_run" 2>/dev/null || true
-  else
-    rm -f "$PROJECT_DIR/backend/.r2g_signoff_run" 2>/dev/null || true
-  fi
-  rm -f "$_ROLLBACK_MARK" 2>/dev/null || true
-  return 0
+_restore_accepted_bundle() {
+  # fix_one is called under "|| true". Abort explicitly on a partial restore.
+  _accepted_bundle restore || { echo "ERROR: signoff rollback incomplete" >&2; exit 1; }
 }
 
 _reconcile_pending_rollback() {
-  # An interruption between the marker and its removal left a MIXED bundle.
-  # Re-running the restore is idempotent and converges to the complete old state.
   if [[ -f "$_ROLLBACK_MARK" ]]; then
     echo "[fix] reconciling an interrupted rollback to the last accepted evidence bundle"
-    _restore_accepted_bundle || rm -f "$_ROLLBACK_MARK" 2>/dev/null || true
+    _restore_accepted_bundle
   fi
 }
 
@@ -388,7 +424,7 @@ except Exception: global_regs=[]
 rep=os.path.join(proj,"reports",check+".json")
 try: report=json.load(open(rep))
 except Exception: report={}
-status=report.get("status")
+status=None if verdict.startswith("rerun_failed_rc") else report.get("status")
 # Symptom predicates describe the BEFORE-fix violation we set out to repair, so
 # prefer the snapshot fix_one captured from the pre-fix report (R2G_LOG_PREDICATES).
 # Only fall back to deriving from the CURRENT report (post-fix at log time) when the
@@ -575,7 +611,7 @@ except Exception: print("")' "$antenna_marker")"
       echo "[$check] stop: $rerun ${recheck:-}"; return 0
     fi
     echo "[$check] iter $it: applying $sid (rerun_from=${rerun:-none})"
-    local rv_pre="$REPORTS/.rv_pre.json" cfg_backup="$REPORTS/.rv_cfg_backup.mk" global_regs="[]"
+    local rv_pre="$REPORTS/.rv_pre.json" global_regs="[]"
     if [[ -n "$rerun" ]]; then
       # RMD3-P0-01 (failure-patterns.md #58): snapshot the ACCEPTED config and the
       # global result vector BEFORE the fix edit/reflow. A reflow can regress
@@ -583,12 +619,11 @@ except Exception: print("")' "$antenna_marker")"
       # DRC 10->8 was recorded 'applied' while route went 0->32 and LVS broke) —
       # the pre snapshot is what lets the comparator prove it and the revert
       # restore the last accepted state.
-      cp -f "$PROJECT_DIR/constraints/config.mk" "$cfg_backup" 2>/dev/null || true
       _capture_vector "$rv_pre" "$check"
       # RMD-HO-P1-04: the config edit is only PART of the accepted state. Snapshot
       # the whole evidence bundle (reports + the active-run pointer) so a rejected
       # repair can be rolled back transactionally, not just textually.
-      _snapshot_accepted_bundle
+      _accepted_bundle snapshot || { echo "ERROR: signoff snapshot failed" >&2; exit 1; }
     fi
     local apply_out cfg_delta="{}"
     # R2G_FIX_RANK_FIRST rides through to --apply too: the apply-time lifecycle
@@ -600,6 +635,7 @@ except Exception: print("")' "$antenna_marker")"
           ${R2G_FIX_RANK_FIRST:+--rank-first "$R2G_FIX_RANK_FIRST"} \
           ${R2G_AB_TREATMENT:+--ab-treatment "$R2G_AB_TREATMENT"} --apply "$sid")"; then
       echo "[$check] apply '$sid' failed; aborting" >&2
+      if [[ -n "$rerun" ]]; then _restore_accepted_bundle; fi
       _log_iter "$check" "$it" "$sid" "$before" "$before" "apply_failed" "$rerun" "$before_vclass" "$before_cats" "{}"; return 1
     fi
     cfg_delta="$(python3 -c 'import json,sys
@@ -638,9 +674,13 @@ except Exception: print("{}")' <<<"$apply_out")"
         FROM_STAGE="$rerun" R2G_RERUN_REASON="$rerun_reason" "$RUN_ORFS" "$PROJECT_DIR" "$PLATFORM" "$FLOW_VARIANT" || rc=$?
       fi
       if [[ $rc -ne 0 ]]; then
-        echo "[$check] run_orfs failed (rc=$rc); aborting this check" >&2
-        _log_iter "$check" "$it" "$sid" "$before" "$before" "rerun_failed_rc$rc" "$rerun" "$before_vclass" "$before_cats" "{}"
-        return 1
+        echo "[$check] run_orfs failed (rc=$rc); stopping before any further signoff" >&2
+        _log_iter "$check" "$it" "$sid" "$before" "" "rerun_failed_rc$rc" "$rerun" "$before_vclass" "$before_cats" "$cfg_delta"
+        _restore_accepted_bundle
+        # The caller tolerates residuals with 'fix_one ... || true'. A failed
+        # build has NO candidate: never run another checker, refresh stale STA
+        # or stamp a new signoff manifest from the parent layout.
+        exit "$rc"
       fi
       post_layout="$(_layout_digest)"
     fi
@@ -699,13 +739,12 @@ except Exception: print("{}")' <<<"$apply_out")"
       # together, so the next diagnose/repair/ingest starts from the accepted
       # state instead of the one we just refused. failure-patterns.md #58/#59.
       verdict="regression"
-      [[ -f "$cfg_backup" ]] && cp -f "$cfg_backup" "$PROJECT_DIR/constraints/config.mk"
       # Transactional rollback (RMD-HO-P1-04): config, project-level reports AND
       # backend/.r2g_signoff_run return to the accepted run together. Without the
       # last two, the restored config described one run while every downstream
       # consumer read the REJECTED run's evidence.
-      bundle_restored=0
-      _restore_accepted_bundle && bundle_restored=1
+      _restore_accepted_bundle
+      bundle_restored=1
       # The target check's own count belongs to the restored baseline again.
       after_rollback="$(_count "$report")"
       python3 - "$REPORTS" "$it" "$sid" "$global_regs" "$bundle_restored" <<'PYEOF' 2>/dev/null || true

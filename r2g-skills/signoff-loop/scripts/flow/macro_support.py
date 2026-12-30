@@ -103,6 +103,18 @@ def macro_table(config_mk: Path, platform_dir: str, platform: str) -> list[dict]
     return rows
 
 
+def platform_view(platform_dir: str, platform: str, key: str) -> Path:
+    cfg = Path(platform_dir) / "config.mk"
+    value = expand(config_value(cfg, key), platform_dir, platform).strip()
+    if platform == "gf180":
+        for option in ("METAL_OPTION", "KVALUE", "TRACK_OPTION"):
+            setting = os.environ.get(option, config_value(cfg, option))
+            if not re.fullmatch(r"[A-Za-z0-9_]+", setting):
+                return Path()
+            value = value.replace("$(" + option + ")", setting)
+    return Path(value)
+
+
 def routing_layer_map(platform_dir: str, platform: str) -> dict[str, str]:
     """{LEF routing layer: "layer/datatype"} as the platform's own DEF-to-GDS
     step writes it: the KLayout tech's layer map, keyed by the layer name plus
@@ -113,8 +125,8 @@ def routing_layer_map(platform_dir: str, platform: str) -> dict[str, str]:
     rectangles on the largest platform SRAM. Empty when the platform files do
     not say."""
     cfg = Path(platform_dir) / "config.mk"
-    lyt = Path(expand(config_value(cfg, "KLAYOUT_TECH_FILE"), platform_dir, platform).strip())
-    tlef = Path(expand(config_value(cfg, "TECH_LEF"), platform_dir, platform).strip())
+    lyt = platform_view(platform_dir, platform, "KLAYOUT_TECH_FILE")
+    tlef = platform_view(platform_dir, platform, "TECH_LEF")
     if not (lyt.is_file() and tlef.is_file()):
         return {}
     routing = [m.group(1) for m in re.finditer(
@@ -134,6 +146,10 @@ def routing_layer_map(platform_dir: str, platform: str) -> dict[str, str]:
     for body in re.findall(r"<layer-map>(.*?)</layer-map>", text, flags=re.S):
         for name, layer, dt in re.findall(r"'([^':]+?)\s*:\s*(\d+)/(\d+)'", body):
             entries.setdefault(name.strip(), f"{layer}/{dt}")
+    if platform == "gf180" and not suffix:
+        # The GF180 technology maps signal and special routes explicitly.
+        return {name: entries[name + ".NET"] for name in routing if name + ".NET" in entries
+                and entries[name + ".NET"] == entries.get(name + ".SPNET")}
     return {name: entries[name + suffix] for name in routing if name + suffix in entries}
 
 
@@ -853,6 +869,8 @@ def main(argv=None) -> int:
             res = build_pdn(a.template, lefs, a.out,
                             expand(config_value(a.config, "POST_PDN_TCL"), a.platform_dir, platform).strip())
     else:
+        if platform == "gf180" and "$(" in str(a.template):
+            a.template = platform_view(a.platform_dir, platform, "KLAYOUT_TECH_FILE")
         if not a.template.is_file():
             res = {"changed": False, "reason": f"tech file not found: {a.template}", "out": ""}
         else:

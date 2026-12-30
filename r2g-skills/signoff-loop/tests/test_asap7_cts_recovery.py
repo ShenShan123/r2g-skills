@@ -50,6 +50,35 @@ def make_run(path: Path, name: str, stages, stamp: float, signature: str = "") -
 FAILED_AT_CTS = [("synth", PASS), ("floorplan", PASS), ("place", PASS), ("cts", 2)]
 
 
+@pytest.mark.parametrize("log", ["flow.log", "logs/4_1_cts.log"])
+def test_critical_nondefault_rule_recovers_only_this_cts(tmp_path, log):
+    entry, config = make_project(tmp_path)
+    run = make_run(tmp_path, "RUN_001", FAILED_AT_CTS, 1.)
+    file = run / log
+    file.parent.mkdir(exist_ok=True)
+    file.write_text("[CRITICAL ODB-0445] No undo_updateField support for type dbTechNonDefaultRule\n")
+    sig = E._cts_abort_signature(entry, run)
+    assert sig == "ODB-0445"
+    assert E._apply_cts_recovery(entry, sig, run) == "cts_no_ndr"
+    assert config.read_text().endswith(" -apply_ndr none\n")
+    assert E._apply_cts_recovery(entry, sig, run) is None
+    assert config.read_text().count("-apply_ndr none") == 1
+
+
+@pytest.mark.parametrize("line", [
+    "[CRITICAL ODB-0445] No undo_updateField support for type dbInst",
+    "[CRITICAL ODB-0445] unrelated database error",
+    "example: [CRITICAL ODB-0445] No undo_updateField support for type dbTechNonDefaultRule",
+    "[WARNING ODB-0445] No undo_updateField support for type dbTechNonDefaultRule",
+    "[CRITICAL ODB-0445] No undo_updateField support for type dbTechNonDefaultRuleExtra",
+])
+def test_critical_other_diagnostics_do_not_trigger_no_ndr(tmp_path, line):
+    entry, _ = make_project(tmp_path)
+    run = make_run(tmp_path, "RUN_001", FAILED_AT_CTS, 1.)
+    (run / "flow.log").write_text(line+"\n")
+    assert E._cts_abort_signature(entry, run) is None
+
+
 def retry_case(tmp_path, retry_stages, *, extra_runs=()):
     """Run the REAL process_one: RUN_001 aborts at CTS with RSZ-0060, the recovery is applied, the retry writes
     RUN_002 with `retry_stages` (plus optional later runs, e.g. a signoff reflow). Returns (fix_log row, verdict)."""

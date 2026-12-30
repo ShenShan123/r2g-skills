@@ -1,8 +1,7 @@
 """Frontend repairs: the RTL-side fixes that got designs through synthesis.
 
-Recipes validated dual-clean on the nangate45 repair arm
-(2026-10-21/22) before it was moved here. Two run when the project is
-created, because they are facts about the file set, not guesses:
+The original header and memory recipes were validated on the nangate45
+repair arm (2026-10-21/22). Project creation handles these source repairs:
 
   header_not_source   a .v/.sv that another file `include`s is a header; compiling
                       it on its own put its loose statements outside any module
@@ -14,6 +13,9 @@ created, because they are facts about the file set, not guesses:
                       into the project and the literal rewritten to its absolute
                       path. A data file that is not in the upload is reported,
                       never invented.
+
+  sv_package_order    In discovered source lists, move self-contained
+                      SystemVerilog packages before their first users.
 
 The supported synthesis hook runs after a matching failure, then synthesis is
 re-run once. It is a yosys script sourced from
@@ -183,10 +185,95 @@ def memory_parameter_references(texts: dict[Path, str]) -> dict[Path, list[tuple
     return result
 
 
+_PACKAGE = re.compile(r"\bpackage\s+(?:(?:automatic|static)\s+)?([a-zA-Z_][\w$]*)\s*;")
+_SCOPE = re.compile(r"(?<![\w$`])([a-zA-Z_][\w$]*)\s*::")
+_COMMENT_OR_STRING = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"', re.S)
+
+
+def _package_refs(text: str) -> dict:
+    """Use only unconditional, literal references as reasons to move a file."""
+    if "`" not in text:
+        return dict.fromkeys(_SCOPE.findall(text))
+    depth = 0
+    literals = []
+    for line in text.splitlines():
+        if "`" not in line:
+            if not depth:
+                literals.append(line)
+            continue
+        # Do not join a name and :: across a directive or infer dependencies
+        # from a macro body. Leave multiline preprocessing to the compiler.
+        literals.append(";")
+        if line.rstrip().endswith("\\"):
+            break
+        for directive in re.findall(r"`(ifdef|ifndef|elsif|else|endif)\b", line):
+            if directive in ("ifdef", "ifndef"):
+                depth += 1
+            elif not depth:
+                return {}
+            elif directive == "endif":
+                depth -= 1
+    return dict.fromkeys(_SCOPE.findall("\n".join(literals)))
+
+
+def _package_order(sources: list[Path], texts: dict[Path, str]) -> list[Path]:
+    """Move providers only, leaving the order of all other files unchanged.
+
+    An explicit package declaration is required. A filename suffix is not
+    evidence. Mixed units and preprocessed packages may have order-sensitive
+    side effects, so leave those to the compiler. Do not break cycles by guess.
+    """
+    if len(sources) < 2 or len(texts) != len(sources) or not any("::" in t for t in texts.values()):
+        return sources
+    providers = {}
+    seen = set()
+    refs = {}
+    for src in sources:
+        text = _COMMENT_OR_STRING.sub(" ", texts[src]).strip()
+        refs[src] = _package_refs(text)
+        for name in _PACKAGE.findall(text):
+            if name in seen:
+                return sources
+            seen.add(name)
+        unit = _PACKAGE.match(text)
+        if (unit and "`" not in text and text.count("endpackage") == 1
+                and re.search(r"\bendpackage\s*(?::\s*" + re.escape(unit[1]) + r")?\s*$", text)):
+            providers[unit[1]] = src
+    if not providers:
+        return sources
+
+    # A depth-first walk pulls in a package (and its own dependencies) only
+    # when first needed, unlike moving every package to the front.
+    result, done, active = [], set(), set()
+    for src in sources:
+        stack = [(src, False)]
+        while stack:
+            path, ready = stack.pop()
+            if path in done:
+                continue
+            if ready:
+                active.remove(path)
+                done.add(path)
+                result.append(path)
+            elif path in active:
+                return sources
+            else:
+                # A package pulled forward must bring its dependencies too.
+                # Mixed units, conditional declarations and external scopes
+                # have no safe move here, including in a transitive chain.
+                if path != src and any(name not in providers for name in refs[path]):
+                    return sources
+                active.add(path)
+                stack.append((path, True))
+                stack.extend((providers[name], False) for name in reversed(refs[path])
+                             if name in providers and providers[name] != path)
+    return result
+
+
 def fix_sources(copied: list[Path], src_root: Path, rtl_root: Path,
                 only: set[Path] | None = None,
                 original_paths: dict[Path, Path] | None = None) -> tuple[list[Path], list[dict], list[dict]]:
-    """Apply the two create-time recipes to the project's copies.
+    """Apply the create-time recipes to the project's copies.
 
     `copied` are the project copies, laid out under `rtl_root` as the originals
     are under `src_root`; `only`, when given, is the manifest's source list (the
@@ -204,6 +291,15 @@ def fix_sources(copied: list[Path], src_root: Path, rtl_root: Path,
                       "detail": "被其他文件 `include 的头文件，不再单独编译" if h in inc
                       else "没有模块声明的代码片段（只能粘贴进模块里用），不单独编译"})
     texts = {f: f.read_bytes().decode('utf-8', errors='surrogateescape') for f in sources}
+    if only is None:
+        ordered = _package_order(sources, texts)
+        if ordered != sources:
+            positions = {f: i for i, f in enumerate(sources)}
+            for i, f in enumerate(ordered):
+                if i < positions[f]:
+                    fixes.append({"recipe": "sv_package_order", "file": str(f.relative_to(rtl_root)),
+                                  "detail": "在使用它的源文件之前编译 SystemVerilog 包"})
+            sources = ordered
     parameter_refs = memory_parameter_references(texts)
     for f in sources:
         # Source fixes change only path literals. Preserve non-UTF-8 comment

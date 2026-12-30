@@ -260,6 +260,35 @@ unreadable or malformed policy fails closed. With the variable unset, normal aut
 behavior is unchanged. This contract protects fixed experimental objectives such as die
 footprint and clock constraints while still allowing pre-registered repair actions.
 
+#### Optional mixed ASAP7 trial
+
+Generate the policy on the worker from the checkout that will run the job. It
+contains absolute paths. Scope the variables to an isolated development run.
+
+```bash
+policy=$(mktemp)
+PYTHONPATH=agent python -m r2g_agent.harness_policy35 > "$policy" || exit 1
+export R2G_REPAIR_ACTION_POLICY_FILE="$policy"
+export R2G_CALIBRE_DRC_KEEP_GOING=0
+```
+
+With positive upper-metal and V1 counts, the planner can try one preregistered
+combination from synthesis. M1.S.2 selects the XOR cell LEF and GATE.S.3 adds
+the gap hook at zero padding. Incomplete counts, incompatible LEFs, existing
+hooks or excluded components block the combination. The policy authorizes a
+trial only. It does not promote the recipe or change the clock or rule deck.
+
+When the first 333 checks already fail, the runner can defer ACTIVE.AUX.3.
+The reported count is then a lower bound. A passing layout still needs all
+334 checks and a matching clean LVS. The opt-in timing pipeline can reject
+a regressing candidate from its routed STA and power reports before Calibre.
+It requires full signoff before accepting a timing change. A failed backend
+run cannot supply the layout for a new signoff.
+
+Use `R2G_CALIBRE_MAX_JOBS=2` to limit a batch to two concurrent Calibre jobs.
+Unset or zero leaves concurrency to the scheduler and available licenses.
+Limit the number of designs separately at dispatch.
+
 ### route — backend-abort relief (`--check route`, 2026-06-17)
 
 A **route-stage abort** (`orfs_status=fail` at `route`) is the backend analogue of a signoff DRC

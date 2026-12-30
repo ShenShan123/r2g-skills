@@ -78,6 +78,23 @@ def failure_fields(detail: dict) -> dict:
     return out
 
 
+def diagnosis_tail(log: str, limit: int = 1800) -> str:
+    """One contiguous excerpt around the last explicit failure, or the tail.
+
+    Preserve literal text for quote verification. A long shutdown banner
+    must not hide the error. Subsequent read_log calls retain their full view.
+    """
+    if len(log) <= limit:
+        return log
+    last = None
+    for match in LOG_ERROR.finditer(log):
+        last = match
+    if last is None or last.start() >= len(log) - limit:
+        return log[-limit:]
+    start = max(0, last.start() - min(200, limit // 4))
+    return log[start:start + limit]
+
+
 def _local_scan_body(obj: dict, limit: int, encode) -> str:
     # Direct API callers retain all verdicts. The chat needs totals, one
     # concrete example per cause and names to investigate, not 700 copies

@@ -1292,12 +1292,16 @@ def _cts_abort_signature(entry: dict, run: Path | None = None) -> str | None:
     text = ""
     for f in [run / "flow.log", *run.glob("**/4_1_cts.log")]:
         try:
-            text += f.read_text(errors="ignore")[-200000:]
+            text += f.read_text(errors="ignore")[-200000:] + "\n"
         except OSError:
             pass
     for sig in ("RSZ-0060", "ODB-0445"):
         if re.search(r"\[ERROR %s\]" % sig, text):
             return sig
+    # Newer OpenDB builds use CRITICAL for the undo failure. Other object
+    # types also use ODB-0445 and cannot be repaired by removing clock NDR.
+    if "[CRITICAL ODB-0445] No undo_updateField support for type dbTechNonDefaultRule" in text.splitlines():
+        return "ODB-0445"
     return None
 
 
@@ -3272,26 +3276,37 @@ def _read_mk_value(cfg: Path, key: str) -> str | None:
     return m.group(1).strip() if m else None
 
 
-def _sdc_clock_period(dst: Path) -> str | None:
-    try:
-        text = (dst / "constraints" / "constraint.sdc").read_text(encoding="utf-8")
-    except OSError:
+def _sdc_clock_period(text: str) -> str | None:
+    """Diagnostic for literal clocks and the R2G and corpus Tcl templates."""
+    m = re.search(r"(?m)^[ \t]*create_clock\b[^\n]*-period[ \t]+(\S+)", text)
+    if not m:
         return None
-    m = re.search(r"create_clock[^\n]*-period\s+([0-9.]+)", text)
-    return m.group(1) if m else None
+    token = m.group(1)
+    if token in ("$_per", "$clk_period"):
+        values = re.findall(rf"(?m)^[ \t]*set[ \t]+{token[1:]}[ \t]+(\S+)", text)
+        return values[0] if len(values) == 1 else None
+    return token
 
 
 def _arm_spec(dst: Path) -> dict:
     cfg = dst / "constraints" / "config.mk"
     spec = {k: _read_mk_value(cfg, k) for k in _SPEC_KNOBS}
-    spec["SDC_PERIOD"] = _sdc_clock_period(dst)
+    # A signoff pair starts from two copies of one SDC. Comparing a single
+    # literal period misses edits to later clocks, uncertainty or Tcl expressions.
+    # Keep exact content equality independent of our best-effort diagnostic.
+    try:
+        raw = (dst / "constraints" / "constraint.sdc").read_bytes()
+    except OSError:
+        raw = None
+    spec["SDC_PERIOD"] = _sdc_clock_period(raw.decode(errors="replace")) if raw is not None else None
+    spec["SDC_CONTENT"] = hashlib.sha256(raw).hexdigest() if raw is not None else None
     return spec
 
 
 def _arm_spec_mismatch(a_path: str, b_path: str, check: str) -> str | None:
     """Spec-equality / causal-isolation guard (P0-11/P0-12, 2026-07-15). A SIGNOFF A/B
     trial (drc/lvs/route/both) must change ONLY the tested recipe knob — the design SPEC
-    (clock period, die/core area) must be IDENTICAL in both arms. Otherwise arm B can win
+    (SDC, clock period, die/core area) must be IDENTICAL in both arms. Otherwise arm B can win
     by making the design task EASIER (relaxing the clock / enlarging the die = reward
     hacking) or by carrying an unrelated edit A lacks. Timing/place/synth recipes
     legitimately move a spec knob, so they are EXEMPT. Returns a mismatch reason (the
@@ -3361,7 +3376,7 @@ def _parse_mk_knobs(text: str) -> dict:
 
 def _arm_baseline_divergence(a_path: str, b_path: str, check: str) -> str | None:
     """Full-config causal-isolation guard (2026-07-16 agent-logic issue 3). The
-    P0-11 spec guard compares only CLOCK_PERIOD/DIE_AREA/CORE_AREA + SDC period, so
+    P0-11 spec guard compares only CLOCK_PERIOD/DIE_AREA/CORE_AREA + SDC, so
     an UNRELATED knob smuggled into one arm's config (PLACE_DENSITY_LB_ADDON,
     ABC_AREA, a disabled check...) was credited to the tested recipe. Invariant: the
     HUMAN-AUTHORED baseline region (config.mk minus the marked auto-block) must be
@@ -3794,17 +3809,21 @@ def judge_finished_trials(led: Ledger, conn) -> None:
             veto = _ab_no_contrast(pair["A"][0]["project_path"],
                                    pair["B"][0]["project_path"],
                                    samples["A"], samples["B"])
+        if not veto:
+            # A later repeat can relax the clock independently of repeat zero.
+            # Preserve this veto on ties too, for subsequent reconciliation.
+            for entry in batch[1:]:
+                veto = _arm_spec_mismatch(batch[0]["project_path"], entry["project_path"], _check_eff)
+                if veto:
+                    break
         if verdict in ("win", "loss") and not veto:
-            veto = _arm_spec_mismatch(pair["A"][0]["project_path"],
-                                      pair["B"][0]["project_path"], arm_check)
             # Full-config causal isolation (2026-07-16 issue 3): any knob delta in
             # the arms' HUMAN-AUTHORED baseline region (outside the fix auto-block)
             # is contamination no matter which arm carries it — a decisive verdict
             # either way is confounded, so both directions are vetoed.
-            if not veto:
-                veto = _arm_baseline_divergence(pair["A"][0]["project_path"],
-                                                pair["B"][0]["project_path"],
-                                                arm_check)
+            veto = _arm_baseline_divergence(pair["A"][0]["project_path"],
+                                            pair["B"][0]["project_path"],
+                                            _check_eff)
         if verdict == "win" and not veto and not win_veto:
             veto = _ab_new_drc_regression(conn, arm_a_run_id, arm_b_run_id)
         if verdict == "win" and not veto and not win_veto:

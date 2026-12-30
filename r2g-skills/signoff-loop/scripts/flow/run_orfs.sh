@@ -120,6 +120,56 @@ _r2g_new_backend_dir() {  # base -> echoes "<dir>\t<RUN_TAG>" for a freshly-CREA
   done
   return 1
 }
+
+# ORFS extracts the first '-period' token literally. For the agent's SDC
+# that token is $_per, so make's shell writes an empty clock_period.txt.
+# Read the current project SDC on every staging pass, including old projects
+# and branches which edit the clock after sizing. Never evaluate Tcl here.
+_r2g_stage_abc_clock() {
+  local staged_config="$1" project_sdc="$2" platform="$3"
+  [[ ! -v ABC_CLOCK_PERIOD_IN_PS ]] || return 0
+  grep -Eq '^[[:blank:]]*set[[:blank:]]+_per[[:blank:]]' "$project_sdc" || return 0
+  python3 - "$staged_config" "$project_sdc" "$platform" <<'PY'
+from decimal import Decimal
+from pathlib import Path
+import re
+import sys
+
+config, sdc, platform = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+# Match project.SDC_TEMPLATE only. Leave custom and multi-clock SDCs to ORFS.
+scale = {"asap7": 1, "nangate45": 1000, "sky130hd": 1000, "gf180": 1000}.get(platform)
+cfg = config.read_text(errors="replace")
+
+
+def assigned(key):
+    return re.findall(r"(?m)^[ \t]*(?:override[ \t]+)?(?:export[ \t]+)?" + key +
+                      r"[ \t]*[:?+]?=[ \t]*(.*?)[ \t]*$", cfg)
+
+
+if (not scale or assigned("PLATFORM") != [platform] or assigned("SDC_FILE") != [str(sdc)]
+        or assigned("ABC_CLOCK_PERIOD_IN_PS")):
+    sys.exit(0)
+text = sdc.read_text(errors="replace")
+# Match command positions so a top named 'source' or 'create_clock' also works.
+commands = re.findall(r"(?m)(?:^|[;{\[])[ \t]*(create_clock|create_generated_clock|set_units|source)\b", text)
+if commands != ["create_clock", "create_clock"]:
+    sys.exit(0)
+if re.findall(r"(?m)^[ \t]*(create_clock\b.*)$", text) != [
+    "create_clock -name core_clk -period $_per [lindex $cand 0]",
+    "create_clock -name virtual_clk -period $_per",
+]:
+    sys.exit(0)
+values = re.findall(r"(?m)^[ \t]*set[ \t]+_per[ \t]+(.*?)[ \t]*$", text)
+if len(values) != 1 or not re.fullmatch(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]{1,3})?", values[0]):
+    sys.exit(0)
+period = Decimal(values[0]) * scale
+if period > 0:
+    # This is only the disposable copy. Project/recipe and make overrides win.
+    with config.open("a") as out:
+        out.write(f"\nexport ABC_CLOCK_PERIOD_IN_PS ?= {period.normalize():f}\n")
+PY
+}
+
 # The workspace lock helpers are shared with the signoff checkers, which restage
 # into the same workspace (_restage_for_signoff.sh).
 # shellcheck source=/dev/null
@@ -301,6 +351,7 @@ mkdir -p "$ORFS_DESIGN_DIR"
 # Copy config.mk and constraint.sdc
 cp "$CONFIG_MK" "$ORFS_DESIGN_DIR/config.mk"
 cp "$SDC_FILE" "$ORFS_DESIGN_DIR/constraint.sdc"
+_r2g_stage_abc_clock "$ORFS_DESIGN_DIR/config.mk" "$SDC_FILE" "$PLATFORM"
 
 # Ensure RTL path in config.mk is absolute
 # (The config.mk should already use absolute paths, but let's verify)
@@ -335,6 +386,12 @@ cd "$FLOW_DIR"
 # Prevent env collision: ORFS Makefile uses SCRIPTS_DIR internally
 unset SCRIPTS_DIR 2>/dev/null || true
 
+# A new attempt can replace part of a restaged workspace before failing.
+# Invalidate the fast-path markers so a retry of the parent restores its files.
+for _tree in results logs reports objects; do
+  rm -f "$FLOW_DIR/$_tree/$PLATFORM/$DESIGN_NAME/$FLOW_VARIANT/.r2g_restaged"
+done
+
 if [[ -z "$FROM_STAGE" ]]; then
   echo "Cleaning previous ORFS state for variant=$FLOW_VARIANT ..."
   make DESIGN_CONFIG="$ORFS_DESIGN_DIR/config.mk" FLOW_VARIANT="$FLOW_VARIANT" clean_all 2>&1 | tail -5 || echo "WARNING: clean_all returned non-zero (may be first run)" >&2
@@ -365,7 +422,7 @@ if [[ "${R2G_GDS_PLACEMENT_BLK:-drop}" != "keep" ]] \
   _PLAT_LYT=$(grep -E '^[[:space:]]*export[[:space:]]+KLAYOUT_TECH_FILE' "$_PLAT_DIR/config.mk" 2>/dev/null \
     | head -1 | sed 's/.*=[[:space:]]*//' \
     | sed -e "s|\$(PLATFORM_DIR)|$_PLAT_DIR|g" -e "s|\$(PLATFORM)|$PLATFORM|g" | tr -d ' ' || true)
-  if [[ -n "$_PLAT_LYT" && -f "$_PLAT_LYT" ]]; then
+  if [[ -n "$_PLAT_LYT" && ( -f "$_PLAT_LYT" || "$PLATFORM" == gf180 ) ]]; then
     _R2G_LYT="$PROJECT_DIR/constraints/r2g_klayout_tech.lyt"
     _LYT_RES=$(python3 "$(dirname "${BASH_SOURCE[0]}")/macro_support.py" lyt \
       --config "$CONFIG_MK" --platform-dir "$_PLAT_DIR" --platform "$PLATFORM" \
@@ -670,12 +727,44 @@ fi
 _R2G_ORFS_COMMIT="$(git -C "$ORFS_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 _R2G_TOOLCHAIN_FP="orfs=$ORFS_ROOT@$_R2G_ORFS_COMMIT openroad=${OPENROAD_EXE:-} yosys=${YOSYS_EXE:-}"
 
+# A failed finish must never publish a layout or parasitics. Keep only a
+# diagnostic line if this finish wrote the SPEF and reported a parse error.
+_spef_stamp() {
+  if [[ -e "$1" || -L "$1" ]]; then
+    stat -c '%d:%i:%s:%y' "$1"
+  else
+    echo "absent"
+  fi
+}
+
+_record_failed_spef() {
+  local source="$1" previous="$2" offset="$3" evidence
+  [[ -n "$previous" && -f "$source" && ! -L "$source" && -s "$source" ]] || return 0
+  local stamp
+  stamp=$(_spef_stamp "$source") || return 1
+  [[ "$stamp" != "$previous" ]] || return 0
+  tail -c "+$((offset+1))" "$BACKEND_DIR/flow.log" |
+    grep -E '\[ERROR STA-1670\].*6_final\.spef.*syntax error' >/dev/null || return 0
+  evidence=$(LC_ALL=C grep -am1 -E '(^|[^\\])\[\\?-[0-9]+\]' "$source") || return 0
+  mkdir -p "$BACKEND_DIR/diagnostics" &&
+    printf '%s\n' "$evidence" > "$BACKEND_DIR/diagnostics/spef-index.txt"
+}
+
 run_stage() {
   local stage="$1"
   echo ""
   echo "=== Running ORFS stage: $stage ==="
   local stage_start
   stage_start=$(date +%s)
+
+  local base="$FLOW_DIR/results/$PLATFORM/$DESIGN_NAME" previous="" flat="" offset=0
+  if [[ "$stage" == finish ]]; then
+    previous=$(_spef_stamp "$base/$FLOW_VARIANT/6_final.spef") || previous=""
+    flat=$(_spef_stamp "$base/6_final.spef") || flat=""
+    if [[ -e "$BACKEND_DIR/flow.log" ]]; then
+      offset=$(stat -c %s "$BACKEND_DIR/flow.log") || offset=""
+    fi
+  fi
 
   local STAGE_STATUS=0
   set +e +o pipefail
@@ -740,6 +829,11 @@ run_stage() {
   fi
 
   if [[ $STAGE_STATUS -ne 0 ]]; then
+    if [[ "$stage" == finish && -n "$offset" ]]; then
+      [[ "$_rdir" != "$base" ]] || previous="$flat"
+      _record_failed_spef "$_rdir/6_final.spef" "$previous" "$offset" ||
+        echo "WARNING: unable to record failed SPEF diagnostic" >&2
+    fi
     echo "ERROR: Stage '$stage' failed (exit code $STAGE_STATUS) after ${stage_elapsed}s" | tee -a "$BACKEND_DIR/flow.log"
     if [[ $STAGE_STATUS -eq 124 || $STAGE_STATUS -eq 137 ]]; then
       echo "  (timed out after ${ORFS_TIMEOUT}s, exit code $STAGE_STATUS)" | tee -a "$BACKEND_DIR/flow.log"
@@ -752,6 +846,7 @@ run_stage() {
 
 # Run stages
 MAKE_STATUS=0
+FINISH_COMPLETED=false
 SKIP_STAGES=true
 if [[ -z "$FROM_STAGE" ]]; then
   SKIP_STAGES=false
@@ -770,6 +865,7 @@ for stage in $ORFS_STAGES_LIST; do
   fi
 
   run_stage "$stage" || { MAKE_STATUS=$?; break; }
+  if [[ "$stage" == finish ]]; then FINISH_COMPLETED=true; fi
 done
 
 # Detect routing failure and suggest recovery
@@ -901,18 +997,24 @@ if [[ ! -d "$RESULTS_DIR" ]]; then
   REPORTS_DIR="$FLOW_DIR/reports/$PLATFORM/$DESIGN_NAME"
 fi
 
-# Copy results to project backend directory
-if [[ -d "$RESULTS_DIR" ]]; then
-  cp -r "$RESULTS_DIR" "$BACKEND_DIR/results" 2>/dev/null || true
-fi
-
-if [[ -d "$LOGS_DIR" ]]; then
-  cp -r "$LOGS_DIR" "$BACKEND_DIR/logs" 2>/dev/null || true
-fi
-
-if [[ -d "$REPORTS_DIR" ]]; then
-  cp -r "$REPORTS_DIR" "$BACKEND_DIR/reports_orfs" 2>/dev/null || true
-fi
+# A resumed make can fail at place with the parent's 6_final.* still in
+# scratch. Keep checkpoints and diagnostics, but never publish inherited
+# finish results, STA or signoff output under a new, unfinished RUN tag.
+# Filter on the way in: another reader must not see a stale GDS even briefly.
+_archive_stage_tree() {
+  local src="$1" dst="$2"
+  [[ -d "$src" ]] || return 0
+  if [[ $MAKE_STATUS -eq 0 && "$FINISH_COMPLETED" == true ]]; then
+    cp -r "$src" "$dst"
+  else
+    mkdir -p "$dst" || return 1
+    find "$src" -mindepth 1 -maxdepth 1 ! -name '6_*' ! -name '*.gds' \
+      ! -name '.r2g_restaged' -exec cp -r -t "$dst" -- {} +
+  fi
+}
+_archive_stage_tree "$RESULTS_DIR" "$BACKEND_DIR/results" 2>/dev/null || true
+_archive_stage_tree "$LOGS_DIR" "$BACKEND_DIR/logs" 2>/dev/null || true
+_archive_stage_tree "$REPORTS_DIR" "$BACKEND_DIR/reports_orfs" 2>/dev/null || true
 
 # Preserve objects/ too (pilot P1-2, 2026-07-21): ORFS stage rules also depend on
 # objects/ (merged libs, klayout .lyt, ABC scripts). A later signoff restage that
@@ -923,10 +1025,14 @@ if [[ -d "$OBJECTS_DIR" ]]; then
   cp -r "$OBJECTS_DIR" "$BACKEND_DIR/objects" 2>/dev/null || true
 fi
 
-# Copy key artifacts
-GDS_FILES=$(find "$RESULTS_DIR" -name "*.gds" 2>/dev/null || true)
-DEF_FILES=$(find "$RESULTS_DIR" -name "*.def" 2>/dev/null || true)
-ODB_FILES=$(find "$RESULTS_DIR" -name "*.odb" 2>/dev/null || true)
+# Copy key artifacts. A partial run must not flatten an old layout into final/.
+_archive_source="$RESULTS_DIR"
+if [[ $MAKE_STATUS -ne 0 || "$FINISH_COMPLETED" != true ]]; then
+  _archive_source="$BACKEND_DIR/results"
+fi
+GDS_FILES=$(find "$_archive_source" -maxdepth 1 -name "*.gds" 2>/dev/null || true)
+DEF_FILES=$(find "$_archive_source" -maxdepth 1 -name "*.def" 2>/dev/null || true)
+ODB_FILES=$(find "$_archive_source" -maxdepth 1 -name "*.odb" 2>/dev/null || true)
 
 mkdir -p "$BACKEND_DIR/final"
 
@@ -960,6 +1066,7 @@ cat > "$BACKEND_DIR/run-meta.json" <<METAEOF
   "config_mk": "$CONFIG_MK",
   "sdc_file": "$SDC_FILE",
   "make_status": $MAKE_STATUS,
+  "finish_completed": $FINISH_COMPLETED,
   "orfs_results": "$RESULTS_DIR",
   "orfs_logs": "$LOGS_DIR"
 }

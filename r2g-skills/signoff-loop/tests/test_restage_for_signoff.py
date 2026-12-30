@@ -161,6 +161,7 @@ def test_stamp_order_frozen_layout(tmp_path):
 
     sdc_like = m(design / "config.mk")
     clock_period = m(res / "clock_period.txt")
+    assert time.time() - 30 <= clock_period <= time.time(), "short job would rebuild synthesis"
     mem_json = m(res / "mem.json")
     yosys_rtlil = m(res / "1_1_yosys_canonicalize.rtlil")
     fill = m(res / "6_1_fill.odb")

@@ -18,7 +18,9 @@ asap7), so they are converted to that unit before tiering; on ns platforms the f
 nothing changes. Before 2026-12-08 asap7 was tiered in ps against ns thresholds, so every miss
 over 5 ps read `severe` (failure-patterns.md "ASAP7 Fmax ... ps").
 
-Writes structured result to reports/timing_check.json.
+Writes reports/timing_check.json. Top-level values, including the historical
+wns_ns and clock_period_ns aliases, stay in the platform unit for SDC edits.
+Use normalized_ns for display or comparison across technologies.
 
 Exit codes:
   0 — proceed (clean or minor auto-fixable)
@@ -41,10 +43,57 @@ def read_platform(project: Path) -> str:
     if not config_file.exists():
         return ''
     for line in config_file.read_text(encoding='utf-8', errors='ignore').splitlines():
-        m = re.match(r'\s*export\s+PLATFORM\s*[:?]?=\s*(\S+)', line)
+        m = re.match(r'\s*(?:export\s+)?PLATFORM\s*[:?]?=\s*(\S+)', line)
         if m:
             return m.group(1)
     return ''
+
+
+def finite(value):
+    """JSON number, excluding booleans and non-finite or overflowing values."""
+    return type(value) in (int, float) and -sys.float_info.max <= value <= sys.float_info.max
+
+
+def time_scale(project, *sources):
+    """Return ns per raw STA unit. Never infer the unit from slack magnitude."""
+    platform = read_platform(project).lower()
+    scale = _PLATFORM_TIME_UNIT_NS.get(platform, 1.0) if platform else None
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        if 'time_unit_ns' in source:
+            declared = source['time_unit_ns']
+            if not finite(declared) or declared not in (0.001, 1.0):
+                return None
+            if scale is not None and declared != scale:
+                return None
+            scale = declared
+        if 'time_unit' in source:
+            unit = source['time_unit']
+            if unit not in ('ps', 'ns'):
+                return None
+            factor = 0.001 if unit == 'ps' else 1.0
+            if scale is not None and scale != factor:
+                return None
+            scale = factor
+    return scale if scale is not None else 1.0  # Legacy, unitless ns reports.
+
+
+def normalized_ns(value, scale):
+    """Only raw fields enter this conversion. OpenSTA sentinels are not times."""
+    if scale is None or not finite(value) or abs(value) > 1e30:
+        return None
+    return value * scale
+
+
+def format_time(value, unit):
+    if not finite(value):
+        return 'N/A'
+    if value > 1e30:
+        return 'unconstrained'
+    # Preserve the sign of a near-zero miss instead of displaying -0.0000.
+    number = f'{value:.6g}' if 0 < abs(value) < .0001 else f'{value:.4f}'
+    return f'{number} {unit}'
 
 
 # Severity ordering for tier comparison
@@ -87,7 +136,11 @@ def read_clock_period(project: Path) -> float | None:
         return None
     sdc_text = sdc_file.read_text(encoding='utf-8', errors='ignore')
     m = re.search(r'set\s+clk_period\s+([\d.]+)', sdc_text)
-    return float(m.group(1)) if m else None
+    try:
+        value = float(m.group(1)) if m else None
+    except ValueError:
+        return None
+    return value if finite(value) and 0 < value <= 1e30 else None
 
 
 def read_core_utilization(project: Path) -> float | None:
@@ -98,14 +151,18 @@ def read_core_utilization(project: Path) -> float | None:
     for line in config_file.read_text(encoding='utf-8', errors='ignore').splitlines():
         m = re.match(r'export\s+CORE_UTILIZATION\s*=\s*([\d.]+)', line)
         if m:
-            return float(m.group(1))
+            try:
+                value = float(m.group(1))
+            except ValueError:
+                return None
+            return value if finite(value) else None
     return None
 
 
 def build_options_moderate(wns: float, tns: float, violation_count,
                            clock_period: float | None,
                            utilization: float | None,
-                           wns_tier: str, tns_tier: str) -> list[dict]:
+                           wns_tier: str, tns_tier: str, *, unit='ns') -> list[dict]:
     """Build numbered fix options for moderate timing violations."""
     options = []
     if clock_period and wns < 0:
@@ -113,8 +170,8 @@ def build_options_moderate(wns: float, tns: float, violation_count,
         options.append({
             'number': len(options) + 1,
             'action': 'increase_clock_period',
-            'description': f'Increase clock period from {clock_period} ns to {new_period} ns '
-                           f'(+{new_period - clock_period:.1f} ns) and re-run backend',
+            'description': f'Increase clock period from {clock_period} {unit} to {new_period} {unit} '
+                           f'(+{new_period - clock_period:.1f} {unit}) and re-run backend',
             'new_value': new_period,
             'risk': 'low — conservative, reduces target frequency',
         })
@@ -134,7 +191,7 @@ def build_options_moderate(wns: float, tns: float, violation_count,
         options.append({
             'number': len(options) + 1,
             'action': 'adjust_both',
-            'description': f'Increase clock period to {new_period} ns AND '
+            'description': f'Increase clock period to {new_period} {unit} AND '
                            f'reduce utilization to {new_util}%, re-run backend',
             'new_value': {'clock_period': new_period, 'utilization': new_util},
             'risk': 'low — balanced approach',
@@ -157,7 +214,7 @@ def build_options_moderate(wns: float, tns: float, violation_count,
 def build_options_severe(wns: float, tns: float, violation_count,
                          clock_period: float | None,
                          utilization: float | None,
-                         wns_tier: str, tns_tier: str) -> list[dict]:
+                         wns_tier: str, tns_tier: str, *, unit='ns') -> list[dict]:
     """Build numbered fix options for severe timing violations."""
     options = []
     if clock_period and wns < 0:
@@ -165,8 +222,8 @@ def build_options_severe(wns: float, tns: float, violation_count,
         options.append({
             'number': len(options) + 1,
             'action': 'increase_clock_period',
-            'description': f'Significantly increase clock period from {clock_period} ns '
-                           f'to {new_period} ns (+{new_period - clock_period:.1f} ns) '
+            'description': f'Significantly increase clock period from {clock_period} {unit} '
+                           f'to {new_period} {unit} (+{new_period - clock_period:.1f} {unit}) '
                            f'and re-run backend',
             'new_value': new_period,
             'risk': 'medium — large frequency reduction, may not meet system requirements',
@@ -219,11 +276,8 @@ def build_options_unconstrained(clock_period: float | None) -> list[dict]:
 def format_timing_summary(wns, tns, violation_count, clock_period,
                           wns_tier, tns_tier, unit: str = 'ns') -> str:
     """Format a human-readable timing summary line (values in `unit`, the platform's)."""
-    parts = [f'WNS = {wns:.4f} {unit} [{wns_tier}]']
-    if isinstance(tns, (int, float)):
-        parts.append(f'TNS = {tns:.4f} {unit} [{tns_tier}]')
-    else:
-        parts.append(f'TNS = {tns}')
+    parts = [f'WNS = {format_time(wns, unit)} [{wns_tier}]']
+    parts.append(f'TNS = {format_time(tns, unit)}' + (f' [{tns_tier}]' if finite(tns) else ''))
     if violation_count != 'N/A':
         parts.append(f'Violations = {violation_count}')
     if clock_period:
@@ -341,25 +395,36 @@ def main():
         sys.exit(2)
 
     # Thresholds above are in ns; convert them to the unit ppa.json reports in.
-    platform = read_platform(project)
-    time_unit_ns = _PLATFORM_TIME_UNIT_NS.get(platform, 1.0)
-    if time_unit_ns != 1.0:
+    summary = ppa.get('summary') if isinstance(ppa, dict) else None
+    timing = summary.get('timing') if isinstance(summary, dict) else None
+    timing = timing if isinstance(timing, dict) else {}
+    time_unit_ns = time_scale(project, ppa, timing)
+    if time_unit_ns == .001:
         wns_moderate, wns_severe, tns_moderate, tns_severe = (
             t / time_unit_ns for t in (wns_moderate, wns_severe, tns_moderate, tns_severe))
 
-    timing = ppa.get('summary', {}).get('timing', {})
+    if not all(finite(t) for t in (wns_moderate, wns_severe, tns_moderate, tns_severe)):
+        print('ERROR: thresholds must be finite.', file=sys.stderr)
+        sys.exit(2)
+
     wns = timing.get('setup_wns')
     tns_raw = timing.get('setup_tns')
     violation_count = timing.get('setup_violation_count', 'N/A')
+    if not finite(violation_count) or violation_count < 0 or int(violation_count) != violation_count:
+        violation_count = 'N/A'
     hold_wns = timing.get('hold_wns')
     hold_tns = timing.get('hold_tns')
 
-    # Handle missing WNS
-    if wns is None or not isinstance(wns, (int, float)):
+    # Fail closed on malformed measurements. Missing optional fields in
+    # older PPA reports remain absent, including in the converted view.
+    if (time_unit_ns is None or not finite(wns) or wns < -1e30
+            or any(v is not None and (not finite(v) or not -1e30 <= v <= 0)
+                   for v in (tns_raw, hold_tns))
+            or hold_wns is not None and (not finite(hold_wns) or hold_wns < -1e30)):
         result = {
             'tier': 'unknown', 'wns': None, 'tns': None,
             'wns_tier': 'unknown', 'tns_tier': 'unknown',
-            'message': 'No setup_wns found in ppa.json. Timing data may be missing.',
+            'message': 'Missing or invalid timing values or units in ppa.json.',
             'options': [
                 {'number': 1, 'action': 'proceed_anyway',
                  'description': 'Proceed to signoff (the GDS may be non-functional)',
@@ -371,7 +436,7 @@ def main():
         }
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(json.dumps(result, indent=2), encoding='utf-8')
-        print('TIMING GATE: No timing data available.')
+        print('TIMING GATE:', result['message'])
         print('DECISION NEEDED — choose an option:')
         for opt in result['options']:
             print(f"  [{opt['number']}] {opt['description']} (risk: {opt['risk']})")
@@ -379,11 +444,12 @@ def main():
 
     clock_period = read_clock_period(project)
     utilization = read_core_utilization(project)
+    unit = 'ps' if time_unit_ns == .001 else 'ns'
 
     # Classify WNS and TNS independently
     wns_tier = classify_wns(wns, wns_moderate, wns_severe)
-    tns = tns_raw if isinstance(tns_raw, (int, float)) else 0.0
-    tns_tier = classify_tns(tns, tns_moderate, tns_severe) if isinstance(tns_raw, (int, float)) else 'clean'
+    tns = tns_raw if tns_raw is not None else 0.0
+    tns_tier = classify_tns(tns, tns_moderate, tns_severe)
 
     # Combined tier = worse of the two (except unconstrained is WNS-only)
     if wns_tier == 'unconstrained':
@@ -391,7 +457,8 @@ def main():
     else:
         combined_tier = worse_tier(wns_tier, tns_tier)
 
-    tns_display = f'{tns:.4f}' if isinstance(tns_raw, (int, float)) else 'N/A'
+    wns_display = format_time(wns, unit)
+    tns_display = format_time(tns_raw, unit)
 
     result = {
         'wns': wns,
@@ -399,7 +466,7 @@ def main():
         # diagnose_signoff_fix._timing_plan keys on `wns_ns`/`clock_period_ns`
         # (its tcheck schema), so the on-disk timing_check.json the fix loop hands
         # it MUST carry those aliases or period_relax produces no SDC edit. Emit
-        # them alongside the canonical `wns`/`clock_period` keys (single source).
+        # these legacy aliases in the SAME unit as the SDC and Fmax winner.
         'wns_ns': wns,
         'wns_tier': wns_tier,
         'tns_tier': tns_tier,
@@ -410,6 +477,7 @@ def main():
         'utilization': utilization,
         # wns/tns/clock_period and the thresholds are all in this unit (ns per unit).
         'time_unit_ns': time_unit_ns,
+        'time_unit': unit,
         'hold_wns': hold_wns,
         'hold_tns': hold_tns,
         'thresholds': {
@@ -420,16 +488,19 @@ def main():
         },
     }
 
+    result['normalized_ns'] = {
+        k: normalized_ns(result[k], time_unit_ns)
+        for k in ('wns', 'tns', 'hold_wns', 'hold_tns', 'clock_period')
+    }
     summary_line = format_timing_summary(
-        wns, tns_display, violation_count, clock_period, wns_tier, tns_tier, unit=('ps' if time_unit_ns == 0.001 else 'ns'))
+        wns, tns_raw, violation_count, clock_period, wns_tier, tns_tier, unit=unit)
 
     # --- Tier: UNCONSTRAINED ---
     if combined_tier == 'unconstrained':
         result['auto_fixable'] = False
         result['options'] = build_options_unconstrained(clock_period)
         result['message'] = (
-            f'Unconstrained timing detected (WNS = {wns}). '
-            f'SDC clock port does not match RTL — the GDS is non-functional.'
+            'Timing is unconstrained. Check the SDC clock and RTL port binding.'
         )
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(json.dumps(result, indent=2), encoding='utf-8')
@@ -449,12 +520,12 @@ def main():
     if combined_tier == 'severe':
         result['auto_fixable'] = False
         result['options'] = build_options_severe(
-            wns, tns, violation_count, clock_period, utilization, wns_tier, tns_tier)
+            wns, tns, violation_count, clock_period, utilization, wns_tier, tns_tier, unit=unit)
         escalation = []
         if wns_tier == 'severe':
-            escalation.append(f'WNS={wns:.4f}ns is below {wns_severe}ns threshold')
+            escalation.append(f'WNS={wns_display} is below {wns_severe} {unit} threshold')
         if tns_tier == 'severe':
-            escalation.append(f'TNS={tns_display}ns is below {tns_severe}ns threshold')
+            escalation.append(f'TNS={tns_display} is below {tns_severe} {unit} threshold')
         result['message'] = (
             f'Severe timing violations. {"; ".join(escalation)}. '
             f'The chip will NOT work at the target frequency.'
@@ -476,12 +547,12 @@ def main():
     if combined_tier == 'moderate':
         result['auto_fixable'] = False
         result['options'] = build_options_moderate(
-            wns, tns, violation_count, clock_period, utilization, wns_tier, tns_tier)
+            wns, tns, violation_count, clock_period, utilization, wns_tier, tns_tier, unit=unit)
         escalation = []
         if wns_tier in ('moderate', 'severe'):
-            escalation.append(f'WNS={wns:.4f}ns')
+            escalation.append(f'WNS={wns_display}')
         if tns_tier in ('moderate', 'severe'):
-            escalation.append(f'TNS={tns_display}ns')
+            escalation.append(f'TNS={tns_display}')
         result['message'] = (
             f'Moderate timing violations ({", ".join(escalation)}). '
             f'Timing is not closed — user decision required.'
@@ -506,15 +577,11 @@ def main():
             new_period = math.ceil((clock_period + abs(wns) + 1.0) * 2) / 2
         result['auto_fixable'] = True
         result['suggested_clock_period'] = new_period
-        result['message'] = (
-            f'Minor timing violations (WNS={wns:.4f}ns [{wns_tier}], '
-            f'TNS={tns_display}ns [{tns_tier}]). '
-            f'Auto-fix: increase clock period '
-            f'from {clock_period}ns to {new_period}ns and re-run backend.'
-            if clock_period and new_period else
-            f'Minor timing violations (WNS={wns:.4f}ns, TNS={tns_display}ns). '
-            f'Auto-fix: increase clock period and re-run backend.'
-        )
+        result['normalized_ns']['suggested_clock_period'] = normalized_ns(new_period, time_unit_ns)
+        result['message'] = f'Minor timing violations (WNS={wns_display}, TNS={tns_display}).'
+        if new_period:
+            result['message'] += (f' Suggested clock period change from {clock_period} {unit} '
+                                  f'to {new_period} {unit} if relaxation is permitted.')
         result['options'] = []
         out_file.parent.mkdir(parents=True, exist_ok=True)
         out_file.write_text(json.dumps(result, indent=2), encoding='utf-8')
@@ -523,22 +590,22 @@ def main():
         print(summary_line)
         if new_period and clock_period:
             print(f'  Suggested fix: increase clock period '
-                  f'{clock_period}ns -> {new_period}ns (+{new_period - clock_period:.1f}ns)')
-        print(f'  Agent should apply fix and re-run backend.')
+                  f'{clock_period} {unit} -> {new_period} {unit} (+{new_period - clock_period:.1f} {unit})')
+        print('  Retain the registered clock for fixed-period tasks.')
         sys.exit(0)
 
     # --- Tier: CLEAN ---
     result['auto_fixable'] = False
     result['options'] = []
-    result['message'] = f'Timing clean. WNS={wns:.4f}ns, TNS={tns_display}ns.'
+    result['message'] = f'Setup timing clean. WNS={wns_display}, TNS={tns_display}.'
     out_file.parent.mkdir(parents=True, exist_ok=True)
     out_file.write_text(json.dumps(result, indent=2), encoding='utf-8')
 
     print(f'TIMING GATE PASSED [CLEAN]')
     print(summary_line)
     if hold_wns is not None and isinstance(hold_wns, (int, float)) and hold_wns < 0:
-        hold_tns_val = f', hold_tns={hold_tns:.4f}ns' if isinstance(hold_tns, (int, float)) else ''
-        print(f'  Note: Hold violations present (hold_wns={hold_wns:.4f}ns{hold_tns_val}) — '
+        hold_tns_val = f', hold_tns={format_time(hold_tns, unit)}' if hold_tns is not None else ''
+        print(f'  Note: Hold violations present (hold_wns={format_time(hold_wns, unit)}{hold_tns_val}) — '
               f'not blocking, but worth reviewing.')
     sys.exit(0)
 

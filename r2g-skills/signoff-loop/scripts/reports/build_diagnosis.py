@@ -8,6 +8,56 @@ import json
 import re
 import sys
 
+if __package__:
+    from . import check_timing
+else:
+    import check_timing
+
+
+def _timing_evidence(project, ppa):
+    """Prefer the PPA measurement. Never splice metrics from different runs.
+
+    Legacy projects can retain timing_check.json without a PPA timing block.
+    Its top-level *_ns aliases are raw platform values too. Ignore the derived
+    normalized_ns view so that conversion always happens exactly once.
+    """
+    summary = ppa.get('summary') if isinstance(ppa, dict) else None
+    raw = summary.get('timing') if isinstance(summary, dict) else None
+    raw = raw if isinstance(raw, dict) else {}
+    tc_file = project / 'reports' / 'timing_check.json'
+    tc = _load_json(tc_file)
+    if isinstance(tc, dict):
+        # Do not combine an older timing check with a newer PPA or flow.
+        try:
+            run = _latest_run(project)
+            sources = [project / 'reports' / 'ppa.json']
+            if run:
+                sources.extend([run / 'stage_log.jsonl', run / 'logs' / '6_report.json'])
+            if ((run and tc.get('run_tag') not in (None, run.name)) or
+                    any(p.exists() and p.stat().st_mtime_ns > tc_file.stat().st_mtime_ns for p in sources)):
+                tc = None
+        except OSError:
+            tc = None
+    if not isinstance(tc, dict):
+        tc = {}
+    legacy = dict(setup_wns=tc.get('wns', tc.get('wns_ns')),
+                  setup_tns=tc.get('tns', tc.get('tns_ns')),
+                  setup_violation_count=tc.get('violation_count', 'N/A'),
+                  hold_wns=tc.get('hold_wns'), hold_tns=tc.get('hold_tns'),
+                  unconstrained=tc.get('tier') == 'unconstrained')
+    keys = ('setup_wns', 'setup_tns', 'hold_wns', 'hold_tns')
+    if not any(raw.get(k) is not None for k in keys):
+        return (legacy if any(legacy[k] is not None for k in keys) or legacy['unconstrained'] else {},
+                check_timing.time_scale(project, ppa, raw, tc))
+    # When a portable PPA lost its config.mk, a matching timing report
+    # can still supply the unit, but never override an explicit source.
+    unit_hint = None
+    if (not check_timing.read_platform(project) and check_timing.finite(raw.get('setup_wns'))
+            and not any(k in source for source in (ppa, raw) for k in ('time_unit', 'time_unit_ns'))
+            and all(raw[k] == legacy[k] for k in keys if raw.get(k) is not None)):
+        unit_hint = tc
+    return raw, check_timing.time_scale(project, ppa, raw, unit_hint)
+
 
 def load_text(path: Path) -> str:
     if not path.exists():
@@ -54,13 +104,8 @@ def section_text(text: str, name: str) -> str:
 def detect_issues(text: str, project: Path) -> list:
     issues = []
 
-    ppa_file = project / 'reports' / 'ppa.json'
-    ppa_data = None
-    if ppa_file.exists():
-        try:
-            ppa_data = json.loads(ppa_file.read_text(encoding='utf-8', errors='ignore'))
-        except (json.JSONDecodeError, TypeError):
-            pass
+    ppa_data = _load_json(project / 'reports' / 'ppa.json')
+    timing, scale = _timing_evidence(project, ppa_data)
     lower = text.lower()
 
     # 1. Lint errors
@@ -181,7 +226,7 @@ def detect_issues(text: str, project: Path) -> list:
     #
     # A terminal-CLEAN ledger is the veto; a failed or incomplete one is not, so
     # a genuine terminal timing failure without PPA stays diagnosable.
-    if not ppa_data and not _terminal_stages_clean(project):
+    if not ppa_data and not timing and not _terminal_stages_clean(project):
         # Neutralize the clean-timing negations BEFORE the substring scan: the
         # phrase 'no setup violations found' CONTAINS the alarm substring 'setup
         # violation' (violations = violation + s), so a clean STA report
@@ -262,55 +307,51 @@ def detect_issues(text: str, project: Path) -> list:
             'details': synth_errors[:5]
         })
 
-    # === Timing checks from ppa.json (WNS + TNS) ===
-    if ppa_data:
-        timing = ppa_data.get('summary', {}).get('timing', {})
-        wns = timing.get('setup_wns')
-        tns = timing.get('setup_tns')
+    # Keep the historical diagnosis thresholds in ns. This advisory
+    # two-level classification does not change the timing gate's tiers.
+    if timing:
+        raw_wns = timing.get('setup_wns')
+        wns = check_timing.normalized_ns(raw_wns, scale)
+        tns = check_timing.normalized_ns(timing.get('setup_tns'), scale)
         count = timing.get('setup_violation_count', 'N/A')
+        wns_s = check_timing.format_time(wns, 'ns')
+        tns_s = check_timing.format_time(tns, 'ns')
 
         # 11. Unconstrained timing (WNS = 1e+39)
-        if wns is not None and isinstance(wns, (int, float)) and wns > 1e+30:
+        if timing.get('unconstrained') is True or (check_timing.finite(raw_wns) and raw_wns > 1e30):
             issues.append({
                 'kind': 'unconstrained_timing',
-                'summary': f'Timing is unconstrained (WNS={wns}). Clock constraints not applied.',
+                'summary': 'Timing is unconstrained. Clock constraints not applied.',
                 'suggestion': 'SDC clock port name likely does not match RTL port. '
                               'Run validate_config.py to identify the mismatch.'
             })
 
         # 11b. Severe setup violations (WNS < -2.0 OR TNS < -100.0)
-        elif ((wns is not None and isinstance(wns, (int, float)) and wns < -2.0) or
-              (tns is not None and isinstance(tns, (int, float)) and tns < -100.0)):
-            wns_s = f'{wns:.4f}' if isinstance(wns, (int, float)) else 'N/A'
-            tns_s = f'{tns:.4f}' if isinstance(tns, (int, float)) else 'N/A'
+        elif (wns is not None and wns < -2.0) or (tns is not None and tns < -100.0):
             issues.append({
                 'kind': 'severe_setup_violation',
-                'summary': f'Severe setup timing violations: WNS={wns_s}ns, TNS={tns_s}ns, count={count}.',
+                'summary': f'Severe setup timing violations: WNS={wns_s}, TNS={tns_s}, count={count}.',
                 'suggestion': 'Timing is far from closure. Run check_timing.py for '
                               'numbered fix options. Do not proceed to signoff without user approval.'
             })
 
         # 11c. Minor setup violations (WNS < 0 OR TNS < 0, but not severe)
-        elif ((wns is not None and isinstance(wns, (int, float)) and wns < 0) or
-              (tns is not None and isinstance(tns, (int, float)) and tns < 0)):
-            wns_s = f'{wns:.4f}' if isinstance(wns, (int, float)) else 'N/A'
-            tns_s = f'{tns:.4f}' if isinstance(tns, (int, float)) else 'N/A'
+        elif (wns is not None and wns < 0) or (tns is not None and tns < 0):
             issues.append({
                 'kind': 'minor_setup_violation',
-                'summary': f'Minor setup timing violations: WNS={wns_s}ns, TNS={tns_s}ns, count={count}.',
-                'suggestion': 'Auto-fixable: increase clock period and re-run backend. '
-                              'Run check_timing.py for exact suggested values.'
+                'summary': f'Minor setup timing violations: WNS={wns_s}, TNS={tns_s}, count={count}.',
+                'suggestion': 'Review the critical paths and keep the registered clock '
+                              'unless the task allows a period change.'
             })
 
         # 12. Hold timing violations
-        hold_tns = timing.get('hold_tns')
-        if hold_tns is not None and isinstance(hold_tns, (int, float)) and hold_tns < -0.01:
+        hold_tns = check_timing.normalized_ns(timing.get('hold_tns'), scale)
+        if hold_tns is not None and hold_tns < -0.01:
             hold_count = timing.get('hold_violation_count', 'unknown')
             issues.append({
                 'kind': 'hold_timing_violations',
-                'summary': f'Hold timing violations: hold_tns={hold_tns:.4f}ns, count={hold_count}.',
-                'suggestion': 'For large designs with macros, caused by CTS clock skew. '
-                              'Try HOLD_SLACK_MARGIN=0.1 in config.mk.'
+                'summary': f'Hold timing violations: hold_tns={hold_tns:.4f} ns, count={hold_count}.',
+                'suggestion': 'Review short paths and clock skew before adjusting HOLD_SLACK_MARGIN.'
             })
 
     # 13. Routing congestion (GRT-0116)

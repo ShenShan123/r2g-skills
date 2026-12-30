@@ -638,7 +638,9 @@ _ASAP7_UM_RULE = re.compile(r"^M[5-7]\.", re.I)
 
 def _asap7_families(cats: dict) -> set:
     fam = set()
-    for k in cats or {}:
+    for k, item in (cats or {}).items():
+        if isinstance(item, dict) and item.get("count") == 0:
+            continue
         u = k.upper()
         fam.add("UM" if _ASAP7_UM_RULE.match(u) else "GATE" if u.startswith("GATE.") else
                 "V1" if u.startswith("V1.") else "M1EOL" if u == "M1.S.2" else "OTHER")
@@ -719,6 +721,87 @@ def _asap7_drc_strategies(cats: dict, cfg: dict, exclude: set) -> list:
                     "config_edits": {"CELL_PAD_IN_SITES_DETAIL_PLACEMENT": "2"},
                     "rerun_from": "floorplan", "recheck": "drc", "auto_apply": True, "platform": "asap7"})
     return [x for x in out if x["id"] not in exclude and not _applied(cfg, x["config_edits"])]
+
+
+def _asap7_mixed_candidate(plan: dict, cfg: dict, exclude: set, drc: dict) -> None:
+    """Offer one exact, preregistered mixed repair. Never compose by name alone.
+
+    A V1 obstruction edit and a technology spacing edit share a synth restart.
+    GATE uses the even-gap hook at zero padding. The XOR variant *replaces*
+    the V1 cell LEF only when an M1 end-of-line violation is also present.
+    """
+    counts = [(item.get("count") if isinstance(item, dict) else None)
+              for item in (drc.get("categories") or {}).values()]
+    total = drc.get("total_violations")
+    if (type(total) is not int or total <= 0 or not counts or
+            any(type(n) is not int or n < 0 for n in counts) or sum(counts) != total):
+        return
+    families = set(plan.get("asap7_families", ()))
+    if (any(os.environ.get(key) for key in (
+            "POST_GLOBAL_ROUTE_TCL", "PRE_GLOBAL_ROUTE_TCL", "ADDITIONAL_LEFS",
+            "R2G_GAP_MODE", "SC_LEF", "TECH_LEF"))
+            or os.environ.get("ASAP7_USE_VT", "RVT") != "RVT"
+            or os.environ.get("CELL_PAD_IN_SITES_DETAIL_PLACEMENT", "0") != "0"):
+        return
+    if (not {"V1", "UM"} <= families or "OTHER" in families
+            or cfg.get("SC_LEF") != ASAP7_SIDE_SAFE_SC_LEF
+            or cfg.get("TECH_LEF") != str(ASAP7_ASSETS / "asap7_tech_asym.lef")
+            or (cfg.get("ASAP7_USE_VT") or "RVT").strip() != "RVT"
+            or cfg.get("CELL_PAD_IN_SITES_DETAIL_PLACEMENT", "0") != "0"
+            or any(cfg.get(k) for k in ("POST_GLOBAL_ROUTE_TCL", "PRE_GLOBAL_ROUTE_TCL",
+                                        "ADDITIONAL_LEFS", "R2G_GAP_MODE"))):
+        return
+    policy, error = _load_repair_action_policy()
+    if error or not policy:
+        return
+    gap = "GATE" in families
+    xor = "M1EOL" in families
+    members = ["asap7_upper_metal_skip", "asap7_m1_xor_pinwin" if xor else "asap7_v1_obs_bloat"]
+    if gap:
+        members.append("asap7_gate_gap_close")
+    sid = "asap7_mixed_um_v1" + ("_xor" if xor else "") + ("_gap" if gap else "")
+    if exclude.intersection([sid, *members, "asap7_v1_obs_bloat"]):
+        return
+    by_id = {s["id"]: s for s in plan["strategies"]}
+    edits = {}
+    for name in members:
+        part = by_id.get(name)
+        if (not part or not part.get("auto_apply") or part.get("rerun_from") != "synth"
+                or part.get("sdc_edits") or part.get("env") or part.get("env_flags")):
+            return
+        for key, value in part["config_edits"].items():
+            if key in edits and edits[key] != value:
+                return
+            edits[key] = value
+    if any(not os.path.isfile(v) for k, v in edits.items() if k.endswith(("_TCL", "_LEF"))):
+        return
+    attempt = dict(id=sid, platform="asap7", rerun_from="synth", recheck="drc", auto_apply=True,
+                   config_edits=edits, override_keys=["TECH_LEF"], components=members,
+                   requires_ab_promotion=True,
+                   rationale="Coalesce compatible ASAP7 routing edits before rebuilding the synth database.")
+    if _candidate_attempt_authorized(policy, check="drc", platform="asap7", strategy=attempt,
+                                     lifecycle_status=None):
+        plan["strategies"].insert(0, attempt)
+
+
+def _guard_mixed_components(plan: dict) -> None:
+    """Recheck after policy, shadowing and negative evidence, on selection and apply."""
+    strategies = plan.get("strategies", [])
+    by_id = {s["id"]: s for s in strategies}
+    keep = []
+    for s in strategies:
+        if not s.get("components") or not s["id"].startswith("asap7_mixed_"):
+            keep.append(s)
+            continue
+        if (plan.get("lifecycle_gate_ok") is not True or plan.get("action_policy_gate_ok") is not True
+                or not s.get("candidate_attempt_authorized") or s.get("dead_here")
+                or any(name not in by_id or by_id[name].get("dead_here")
+                       or by_id[name].get("lifecycle_status") not in (None, "candidate", "promoted")
+                       for name in s["components"])):
+            plan.setdefault("blocked_recipes", {})[s["id"]] = "ineligible component or unregistered mix"
+            continue
+        keep.append(s)
+    plan["strategies"] = keep
 
 
 def _drc_plan(drc: dict, cfg: dict, exclude: set) -> dict:
@@ -1220,6 +1303,17 @@ def _mechanism_timing_strategies(tcheck: dict, cfg: dict, routing_clean: bool) -
     return out
 
 
+def _timing_display_unit(tcheck, cfg):
+    """The legacy *_ns fields consumed by the SDC writer use Liberty units."""
+    scale = tcheck.get("time_unit_ns", 0.001 if cfg.get("PLATFORM") == "asap7" else 1.0)
+    if type(scale) in (int, float):
+        if scale == 0.001:
+            return "ps"
+        if scale == 1:
+            return "ns"
+    return "library time units"
+
+
 def _timing_plan(tcheck: dict, cfg: dict, exclude: set,
                  routing_clean: bool = False, fmax_mode: bool = False,
                  fmax_winner: float | None = None) -> dict:
@@ -1252,7 +1346,7 @@ def _timing_plan(tcheck: dict, cfg: dict, exclude: set,
         strategies.append(
             {"id": "setup_slack_margin",
              "rationale": (
-                 f"Small post-route setup miss (WNS={float(wns):.6g} ns) on "
+                 f"Small post-route setup miss (WNS={float(wns):.6g} {_timing_display_unit(tcheck,cfg)}) on "
                  "Sky130HD with clean routing: ask ORFS repair_timing for 0.2 ns "
                  "of setup headroom without changing the registered clock period. "
                  "Only applicable within the validated 0.2 ns deficit band."
@@ -1330,7 +1424,7 @@ def _timing_plan(tcheck: dict, cfg: dict, exclude: set,
             if not repeat or (cap is not None and relaxed <= cap):
                 strategies.append(
                     {"id": "period_relax",
-                     "rationale": f"Relax clock period {period} -> {relaxed} ns to "
+                     "rationale": f"Relax clock period {period} -> {relaxed} {_timing_display_unit(tcheck,cfg)} to "
                                   "absorb WNS with 5% margin (validated recipe).",
                      "config_edits": {}, "sdc_edits": {"CLOCK_PERIOD": str(relaxed)},
                      "rerun_from": "synth", "recheck": "timing", "auto_apply": True,
@@ -2837,6 +2931,8 @@ def main(argv=None) -> int:
             if plan.get("status") == "residual":
                 plan["status"] = drc.get("status", "fail")
                 plan["residual_reason"] = None
+    if args.check == "drc" and plat == "asap7" and not (args.ab_treatment or args.rank_first):
+        _asap7_mixed_candidate(plan, cfg, set(exclude), drc)
     _apply_repair_action_policy(plan)
     _rank_plan_strategies(plan, recipes, pooled=pooled)
     attach_lessons(plan, check=args.check,
@@ -2856,6 +2952,7 @@ def main(argv=None) -> int:
 
     _annotate_live_gates(plan, proj, check=args.check, sid=_sid,
                          design_class=design_class, platform=plat)
+    _guard_mixed_components(plan)
     plan["routing_context"] = {
         "symptom_id": _sid,
         "design_class": design_class,
@@ -2901,6 +2998,10 @@ def main(argv=None) -> int:
         policy, policy_error = _load_repair_action_policy()
         policy_failure = policy_error or (
             _strategy_policy_failure(strat, policy) if policy is not None else None)
+        if (strat.get("components") and strat["id"].startswith("asap7_mixed_")
+                and not _candidate_attempt_authorized(policy, check=args.check, platform=plat,
+                                                      strategy=strat, lifecycle_status=strat.get("lifecycle_status"))):
+            policy_failure = "mixed attempt is no longer authorized"
         if policy_failure:
             print(json.dumps({"status": "action_policy_blocked", "applied": None,
                               "strategy": strat["id"], "reason": policy_failure}))

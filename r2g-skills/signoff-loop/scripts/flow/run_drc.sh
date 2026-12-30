@@ -8,6 +8,10 @@ set -euo pipefail
 
 PROJECT_DIR="${1:-}"
 PLATFORM="${2:-sky130hd}"
+# Match RTL acquisition when the GF180 IP comes from a separate PDK tree.
+if [[ "$PLATFORM" == gf180 && -n "${R2G_GF180_PDK_ROOT:-}" ]]; then
+  export PDK_ROOT="$R2G_GF180_PDK_ROOT"
+fi
 # Derive FLOW_VARIANT from project directory basename (matching run_orfs.sh logic)
 if [[ -n "${3:-}" ]]; then
   FLOW_VARIANT="$3"
@@ -354,6 +358,8 @@ if [[ -f "$LYRDB" && -s "$OUT_DIR/6_drc_count.rpt" && "${R2G_MACRO_DRC:-design}"
   _FLOW_SCRIPTS="$(dirname "${BASH_SOURCE[0]}")"
   _MI=$(python3 "$_FLOW_SCRIPTS/macro_support.py" has-macros --config "$CONFIG_MK" \
     --platform-dir "$PLATFORM_DIR_DRC" --platform "$PLATFORM" 2>/dev/null || true)
+  # Bash collapses leading IFS whitespace. Without a physical master, emit
+  # no layer list: otherwise "metal2=13/0" becomes a bogus master name.
   IFS=$'\t' read -r _MI_MASTERS _MI_PAIRS _MI_LAYERS < <(printf '%s' "$_MI" | python3 -c '
 import json, sys
 try:
@@ -363,7 +369,7 @@ except ValueError:
 rows = [r for r in d.get("table", []) if r.get("gds")]
 print("\t".join([",".join(r["master"] for r in rows),
                  ",".join("%s=%s" % (r["master"], r["lef"]) for r in rows),
-                 ",".join("%s=%s" % kv for kv in d.get("layers", {}).items())]))' 2>/dev/null || true) || true
+                 ",".join("%s=%s" % kv for kv in d.get("layers", {}).items())]) if rows else "")' 2>/dev/null || true) || true
   if [[ -n "${_MI_MASTERS:-}" ]]; then
     _MO_GDS="$OUT_DIR/6_drc_macro_only.gds"
     _MO_LYRDB="$OUT_DIR/6_drc_macro_baseline.lyrdb"

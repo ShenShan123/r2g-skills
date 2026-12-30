@@ -41,8 +41,8 @@ LVS procedure:
   * the official deck, -hier, tolerances unchanged. `clean` only on
     "LVS completed. CORRECT."
 
-One Calibre process at a time per host by default (licence seats are shared):
-R2G_CALIBRE_MAX_JOBS raises it.
+The caller schedules parallel jobs. Set R2G_CALIBRE_MAX_JOBS to a positive
+integer to share a local concurrency limit across participating workers.
 """
 from __future__ import annotations
 
@@ -71,11 +71,15 @@ LICENCE_ERROR = re.compile(r"licens(e|ing).{0,80}(could not|cannot|unable|fail|d
                            r"|\bMGLS\b.{0,60}(error|fail)", re.I)
 
 PREP_GDS = r'''
-import json, os, pya
+import json, os, pya, re
 src, out, top_name, mode = os.environ["SRC"], os.environ["OUT"], os.environ["TOP"], os.environ["MODE"]
 layout = pya.Layout(); layout.read(src)
 top = layout.cell(top_name)
 assert top is not None and top.is_top(), "missing layout top " + top_name
+for cell_index in top.called_cells():
+    child = layout.cell(cell_index)
+    if re.fullmatch(r"(?:fakeram7?|fakeregfile)_\d+x\d+", child.name):
+        raise ValueError("ASAP7 abstract macro has no signoff geometry: " + child.name)
 info = {}
 if mode == "drc":
     top.name = "TOPCELL"; layout.write(out + "/drc.gds")
@@ -147,13 +151,18 @@ def run(cmd: list, cwd: Path, log: Path, timeout: int, env: dict) -> int:
 
 
 class Seat:
-    """Host-wide cap on concurrent Calibre processes (licence seats are shared)."""
+    """Optional host-local limit shared by workers using the same lock directory."""
 
     def __init__(self):
         self.fd = None
 
     def __enter__(self):
-        n = max(1, int(os.environ.get("R2G_CALIBRE_MAX_JOBS", "1") or 1))
+        value = os.environ.get("R2G_CALIBRE_MAX_JOBS", "").strip() or "0"
+        if not re.fullmatch(r"[0-9]+", value):
+            raise ValueError("R2G_CALIBRE_MAX_JOBS must be a non-negative integer")
+        n = int(value)
+        if n == 0:
+            return self
         d = Path(os.environ.get("R2G_CALIBRE_LOCK_DIR")
                  or Path(tempfile.gettempdir()) / ("r2g_calibre_seats_%d" % os.getuid()))
         d.mkdir(parents=True, exist_ok=True)
@@ -164,17 +173,20 @@ class Seat:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     self.fd = fd
                     return self
-                except OSError:
+                except OSError as exc:
                     os.close(fd)
+                    if not isinstance(exc, BlockingIOError):
+                        raise
             time.sleep(5)
 
     def __exit__(self, *_):
         if self.fd is not None:
             os.close(self.fd)
+            self.fd = None
 
 
 def calibre(args: list, cwd: Path, log: Path, timeout: int, env: dict, exe: str) -> dict:
-    """One Calibre run, holding a seat. A failed licence checkout is retried
+    """One Calibre run with an optional local slot. A failed licence checkout is retried
     (R2G_CALIBRE_LICENCE_RETRIES x R2G_CALIBRE_LICENCE_WAIT_S) and then reported as such."""
     retries = int(os.environ.get("R2G_CALIBRE_LICENCE_RETRIES", "5") or 0)
     wait = int(os.environ.get("R2G_CALIBRE_LICENCE_WAIT_S", "120") or 0)
@@ -183,6 +195,9 @@ def calibre(args: list, cwd: Path, log: Path, timeout: int, env: dict, exe: str)
     while True:
         attempt += 1
         with Seat():
+            # A rejected checkout can leave a report. A retry must supply its own.
+            if attempt > 1 and "-drc" in args:
+                (cwd / "drc_report").unlink(missing_ok=True)
             t_run = time.monotonic()
             rc = run(pc.calibre_command(exe) + args, cwd, log, timeout, pc.calibre_env(exe, env))
             wall = round(time.monotonic() - t_run, 1)
@@ -261,12 +276,29 @@ def drc_counts(work: Path) -> tuple[dict, int] | None:
     if not rep.is_file():
         return None
     txt = rep.read_text(errors="replace")
-    m = re.search(r"TOTAL DRC RuleChecks Executed:\s*(\d+)", txt)
-    if not m:
+    totals = re.findall(r"^\s*TOTAL DRC RuleChecks Executed:\s*(\d+)\s*$", txt, re.M)
+    if len(totals) != 1:
         return None
-    counts = {r[0]: int(r[2] or r[1]) for r in re.findall(
-        r"^RULECHECK\s+(\S+)\s+\.+\s+TOTAL Result Count =\s*(\d+)(?:\s*\((\d+)\))?", txt, re.M)}
-    return counts, int(m.group(1))
+    # Both reports list every rule. Only executed rules have a result count.
+    rows = re.findall(r"^RULECHECK[ \t]+(\S+)[ \t]+\.+[ \t]+TOTAL Result Count =[ \t]*(\d+)"
+                      r"(?:[ \t]*\((\d+)\))?[ \t]*$", txt, re.M)
+    executed = int(totals[0])
+    if len(rows) != executed:
+        return None
+    counts = {}
+    for key, count, unfiltered in rows:
+        value = max(int(count), int(unfiltered or 0))
+        if key in counts and counts[key] != value:
+            return None
+        counts[key] = value
+    if len(counts) != executed and not any(counts.values()):
+        return None  # duplicated rows cannot attest to a clean, complete group
+    generated = [line.split(":", 1)[1].strip() for line in txt.splitlines()
+                 if line.lstrip().startswith("TOTAL DRC Results Generated:")]
+    if generated and (len(generated) != 1 or not generated[0].isdigit()
+                      or (not any(counts.values()) and int(generated[0]) != 0)):
+        return None
+    return counts, executed
 
 
 def drc_group(name: str, work: Path, gds: Path, deck: str, select: str, timeout: int, exe: str) -> dict:
@@ -278,7 +310,9 @@ def drc_group(name: str, work: Path, gds: Path, deck: str, select: str, timeout:
     link.symlink_to(gds)
     (work / "run.svrf").write_text("DRC MAXIMUM RESULTS ALL\n" 'INCLUDE "%s"\n' "%s\n" % (deck, select))
     r = calibre(["-drc", "run.svrf"], work, work / "run.log", timeout, calibre_env(), exe)
-    got = drc_counts(work)
+    # The summary can be flushed before a fatal error or a timeout. Calibre
+    # reports actual rule violations with a successful DRC process exit.
+    got = drc_counts(work) if r["exit"] == 0 else None
     r.update(group=name, complete=got is not None,
              counts=got[0] if got else None, rules_executed=got[1] if got else None)
     return r
@@ -309,6 +343,17 @@ def do_drc(a) -> dict:
                    got["calibre"])
     groups = {"A": ga}
     counts = dict(ga["counts"] or {})
+    # The second group contains exactly one rule. It cannot rescue an
+    # incomplete or wrongly partitioned A, even in diagnostic keep-going mode.
+    invalid_a = None
+    if ga["complete"]:
+        if not counts or SLOW_CHECK in counts:
+            invalid_a = "invalid group A rule-check partition"
+        elif expect and ga["rules_executed"] != expect - 1:
+            invalid_a = "group A executed %d rule checks, expected %d" % (ga["rules_executed"], expect - 1)
+    if invalid_a:
+        ga["complete"] = False
+        counts.clear()
     a_dirty = ga["complete"] and sum(counts.values()) > 0
     gb = None
     if ga["complete"] and (not a_dirty or os.environ.get("R2G_CALIBRE_DRC_KEEP_GOING") == "1"):
@@ -321,17 +366,22 @@ def do_drc(a) -> dict:
     first_bad = next((g for g in groups.values() if not g["complete"]), None)
     if first_bad and first_bad["licence_unavailable"]:
         status, reason = "skipped", "calibre_licence_unavailable (group %s)" % first_bad["group"]
+    elif invalid_a:
+        status, reason = "failed", invalid_a
     elif not ga["complete"]:
         status = "timeout" if ga["exit"] == 124 else "failed"
         reason = "group A did not complete (exit %s); see %s" % (ga["exit"], work / "group_A/run.log")
+    elif gb is not None and not gb["complete"]:
+        status = "timeout" if gb["exit"] == 124 else "failed"
+        reason = "%s did not complete (exit %s)" % (SLOW_CHECK, gb["exit"])
+    elif gb is not None and (gb["rules_executed"] != 1 or SLOW_CHECK not in gb["counts"]
+                             or any(v for k, v in gb["counts"].items() if k != SLOW_CHECK)):
+        gb["complete"] = False
+        status, reason = "failed", "rule-check partition did not apply (%s not isolated)" % SLOW_CHECK
     elif violating:
         status, reason = "violations", None
-    elif gb is None or not gb["complete"]:
-        # A clean, the slow check unfinished: never clean
-        status = "timeout" if (gb or {}).get("exit") == 124 else "failed"
-        reason = "%s did not complete (exit %s)" % (SLOW_CHECK, (gb or {}).get("exit"))
-    elif SLOW_CHECK not in (gb["counts"] or {}) or SLOW_CHECK in (ga["counts"] or {}):
-        status, reason = "failed", "rule-check partition did not apply (%s not isolated)" % SLOW_CHECK
+    elif gb is None:
+        status, reason = "failed", "missing slow check"
     elif expect and executed != expect:
         status = "failed"
         reason = ("deck executed %d rule checks, the official r1p7 deck executes %d "

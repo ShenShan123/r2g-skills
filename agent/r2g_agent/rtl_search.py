@@ -62,11 +62,25 @@ def filter_spec(filters: dict | None):
     return filters_mod().FilterSpec.from_dict(filters or {})
 
 
-@lru_cache(maxsize=8)
 def macro_catalog(platform: str) -> dict:
     from .housekeeping import orfs_flow_dir
     flow = orfs_flow_dir()
-    return filters_mod().load_macro_catalog(platform, flow.parent) if flow else {}
+    if not flow:
+        return {}
+    keys = ("R2G_GF180_PDK_ROOT", "PDK_ROOT", "CORNER", "CORNERS", "LIB_FILES",
+            "METAL_OPTION", "POWER_OPTION")
+    corner = os.environ.get("CORNER", "BC")
+    keys += tuple(corner + suffix for suffix in ("_TEMPERATURE", "_VOLTAGE", "_LIB_FILES"))
+    return _cached_catalog(platform, flow.parent, tuple(os.environ.get(k) for k in keys))
+
+
+@lru_cache(maxsize=16)
+def _cached_catalog(platform, orfs_root, process_settings):
+    """Keep an entry from one PDK or timing corner out of another search."""
+    return filters_mod().load_macro_catalog(platform, orfs_root)
+
+
+macro_catalog.cache_clear = _cached_catalog.cache_clear
 
 MAX_REPO_BYTES = 500 * 1024 * 1024
 # yosys/ORFS-known cells a design may instantiate without defining

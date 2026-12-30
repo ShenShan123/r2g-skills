@@ -477,20 +477,94 @@ def find_testbenches(repo_dir, top: str, bundle_paths=()) -> dict:
 # ---------------------------------------------------------------- hard macros
 
 _LEF_MACRO = re.compile(r"(?m)^\s*MACRO\s+(\S+)(.*?)^\s*END\s+\1\b", re.S)
+_ASAP7_ABSTRACT = re.compile(r"(?:fakeram7?|fakeregfile)_\d+x\d+")
+_GF180_SRAM = re.compile(r"gf180mcu_fd_ip_sram__sram(?:64|128|256|512)x8m8wm1")
+# Match the three 5 V ORFS gf180/config.mk standard-cell operating points.
+_GF180_CORNERS = {"BC": ("ff_n40C_5v50", -40, 5.5), "TC": ("tt_025C_5v00", 25, 5.0),
+                  "WC": ("ss_125C_4v50", 125, 4.5)}
+
+
+def _paired_master(lef: Path, lib: Path, *, nominal=None) -> bool:
+    """Check the identities inside single-master LEF and Liberty files too."""
+    try:
+        if not lef.is_file() or not lib.is_file():
+            return False
+        blocks = _LEF_MACRO.findall(lef.read_text())
+        if len(blocks) != 1 or blocks[0][0] != lef.stem or not re.search(
+                r"(?m)^\s*CLASS\s+BLOCK\s*;", blocks[0][1]):
+            return False
+        text = re.sub(r"/\*.*?\*/|//[^\n]*", "", lib.read_text(), flags=re.S)
+        for group, expected in (("library", lib.stem), ("cell", lef.stem)):
+            if re.findall(r'\b' + group + r'\s*\(\s*"?([\w.]+)"?\s*\)\s*\{', text) != [expected]:
+                return False
+        if nominal:
+            for field, value in zip(("nom_temperature", "nom_voltage"), nominal):
+                values = re.findall(r"\b" + field + r"\s*:\s*([^\s;]+)\s*;", text)
+                if len(values) != 1 or float(values[0]) != value:
+                    return False
+    except (OSError, ValueError):
+        return False
+    return True
+
+
+def _gf180_catalog() -> dict[str, dict]:
+    # The IP lives in the separate open_pdks installation. Never substitute
+    # the first of the 15 same-master Liberty files or fall back to a stub GDS.
+    root = os.environ.get("R2G_GF180_PDK_ROOT", os.environ.get("PDK_ROOT", ""))
+    corner = os.environ.get("CORNER", "BC")
+    if (not root or not Path(root).is_absolute() or corner not in _GF180_CORNERS
+            or os.environ.get("POWER_OPTION", "5v0") != "5v0"
+            or os.environ.get("METAL_OPTION", "5LM_1TM") != "5LM_1TM"
+            or any(os.environ.get(key) for key in ("CORNERS", "LIB_FILES", corner + "_LIB_FILES",
+                                                    corner + "_TEMPERATURE", corner + "_VOLTAGE"))):
+        return {}
+    ip = Path(root) / "gf180mcuC/libs.ref/gf180mcu_fd_ip_sram"
+    suffix, temperature, voltage = _GF180_CORNERS[corner]
+    catalog = {}
+    try:
+        lefs = sorted((ip / "lef").glob("gf180mcu_fd_ip_sram__*.lef"))
+    except OSError:  # A controller can inherit an inaccessible worker mount.
+        return {}
+    for lef in lefs:
+        if not _GF180_SRAM.fullmatch(lef.stem):
+            continue
+        lib = ip / "lib" / (lef.stem + "__" + suffix + ".lib")
+        gds = ip / "gds" / (lef.stem + ".gds")
+        try:
+            if not gds.is_file() or not gds.stat().st_size:
+                continue
+        except OSError:
+            continue
+        if _paired_master(lef, lib, nominal=(temperature, voltage)):
+            catalog[lef.stem] = {"lef": str(lef), "lib": str(lib), "gds": str(gds)}
+    return catalog
 
 
 def load_macro_catalog(platform: str, orfs_root=None) -> dict[str, dict]:
     """Hard macros this platform ships: name -> {lef, lib}.
 
     A macro is a LEF `MACRO` of `CLASS BLOCK` that has a liberty file of the same
-    stem beside it (platforms/<p>/lef + lib, and platforms/sky130ram/<name>/ for
-    the sky130 platforms). Only these can be bound at synthesis, so only these
-    can ever be counted as hard-macro instances.
+    stem (platforms/<p>/lef + lib, and platforms/sky130ram/<name>/ for the
+    sky130 platforms). ASAP7 abstract memories use lib/NLDM. GF180 SRAM requires
+    PDK_ROOT or R2G_GF180_PDK_ROOT containing gf180mcuC. A catalog entry
+    describes a model available for binding, never a signoff verdict.
     """
     root = Path(orfs_root or os.environ.get("ORFS_ROOT") or "")
     plat = root / "flow" / "platforms"
     if not platform or not plat.is_dir():
         return {}
+    if platform == "gf180":
+        return _gf180_catalog() if (plat / platform).is_dir() else {}
+    if platform == "asap7":
+        # The ASAP7 *_SRAM_* standard cells are not memory blocks. Fake RAM
+        # models have no internal layout, even if an empty GDS stub is nearby.
+        catalog = {}
+        directory = plat / platform
+        for lef in sorted((directory / "lef").glob("fake*.lef")):
+            lib = directory / "lib/NLDM" / (lef.stem + ".lib")
+            if _ASAP7_ABSTRACT.fullmatch(lef.stem) and _paired_master(lef, lib):
+                catalog[lef.stem] = {"lef": str(lef), "lib": str(lib)}
+        return catalog
     dirs: list[tuple[Path, Path]] = [(plat / platform / "lef", plat / platform / "lib")]
     if platform.startswith("sky130"):
         ram = plat / "sky130ram"
@@ -551,6 +625,8 @@ def lef_macro_info(lef, name: str) -> dict | None:
 def macro_family(name: str) -> str:
     """The search word of a macro master: fakeram45_64x32 -> fakeram45,
     sky130_sram_1rw1r_64x256_8 -> sky130_sram."""
+    if _GF180_SRAM.fullmatch(name):
+        return "gf180mcu_fd_ip_sram"
     return re.split(r"_(?=\d)", name, maxsplit=1)[0]
 
 
@@ -561,7 +637,8 @@ def macro_families(catalog: dict) -> list[str]:
 # What a repository that uses a platform's hard macros says in its README, for
 # hosts where the ORFS checkout (the catalog) is not at hand.
 DEFAULT_MACRO_FAMILIES = {"nangate45": ["fakeram45"], "sky130hd": ["sky130_sram"],
-                          "sky130hs": ["sky130_sram"], "asap7": ["fakeram7"]}
+                          "sky130hs": ["sky130_sram"], "gf180": ["gf180mcu_fd_ip_sram"],
+                          "asap7": ["fakeram7", "fakeram", "fakeregfile"]}
 
 
 def macro_search_queries(keyword: str, families, qualifiers=()) -> list[tuple[str, str]]:

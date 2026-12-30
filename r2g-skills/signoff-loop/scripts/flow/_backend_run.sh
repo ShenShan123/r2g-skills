@@ -29,20 +29,40 @@
 _R2G_BACKEND_RUN_LIB=1
 
 r2g_pick_backend_run() {
-  local _project_dir="$1" _run_dir
-  for _run_dir in $(ls -dt "$_project_dir"/backend/RUN_* 2>/dev/null); do
-    if [[ -f "$_run_dir/results/6_final.gds" ]]; then
-      echo "$_run_dir"
-      return 0
-    fi
-  done
-  for _run_dir in $(ls -dt "$_project_dir"/backend/RUN_* 2>/dev/null); do
-    if [[ -f "$_run_dir/final/6_final.gds" ]]; then
-      echo "$_run_dir"
-      return 0
-    fi
-  done
-  return 1
+  # Older wrappers copied final files left in scratch even on failed
+  # resumes. Check recorded execution before accepting either layout path.
+  python3 - "$1/backend" <<'PYEOF'
+import json, sys
+from pathlib import Path
+
+def completed(run):
+    meta, log = run / "run-meta.json", run / "stage_log.jsonl"
+    try:
+        if meta.exists():
+            data = json.loads(meta.read_bytes())
+            status = data.get("make_status", 0)
+            if type(status) is not int or status or data.get("finish_completed", True) is not True:
+                return False
+        if log.exists():
+            rows = [json.loads(s) for s in log.read_bytes().splitlines() if s.strip()]
+            if not any(r.get("stage") == "finish" for r in rows):
+                return False
+            for row in rows:
+                status = row.get("status")
+                if not ((type(status) is int and status == 0) or status in ("ok", "pass", "success")):
+                    return False
+        return True  # also supports legacy archives without stage metadata
+    except (OSError, ValueError, AttributeError):
+        return False
+
+runs = sorted(Path(sys.argv[1]).glob("RUN_*"), key=lambda p: p.stat().st_mtime_ns, reverse=True)
+for sub in ("results", "final"):
+    for run in runs:
+        if (run / sub / "6_final.gds").is_file() and completed(run):
+            print(run)
+            sys.exit(0)
+sys.exit(1)
+PYEOF
 }
 
 r2g_write_signoff_record() {

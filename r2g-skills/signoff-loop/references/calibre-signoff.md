@@ -199,7 +199,8 @@ are true ns/Hz although the libraries are in ps (`techlib.profile.time_unit_ns`)
 | `CALIBRE_DRC_TIMEOUT` | `DRC_TIMEOUT`, else 21600 | seconds per DRC rule group |
 | `CALIBRE_LVS_TIMEOUT` | `LVS_TIMEOUT`, else 21600 | seconds for LVS |
 | `CALIBRE_LVS_TURBO` | 4 | `-turbo` threads for LVS |
-| `R2G_CALIBRE_MAX_JOBS` | 1 | Calibre processes at a time on this host (licence seats are shared) |
+| `R2G_CALIBRE_MAX_JOBS` | unset | Set the same positive integer on each participating worker to limit concurrent DRC and LVS jobs. An unset, blank or zero value leaves scheduling to the caller. |
+| `R2G_CALIBRE_LOCK_DIR` | `$TMPDIR/r2g_calibre_seats_<uid>` | Optional shared directory for the limit. Uncapped jobs bypass the lock. Calibre still checks out licences in both modes. |
 | `R2G_CALIBRE_LICENCE_RETRIES` / `R2G_CALIBRE_LICENCE_WAIT_S` | 5 / 120 | retries after a failed licence checkout, and the wait between them |
 | `R2G_CALIBRE_DRC_KEEP_GOING` | unset | run `ACTIVE.AUX.3` even when group A has results |
 | `CALIBRE_TOP_CELL` | `DESIGN_NAME` | layout top cell |
