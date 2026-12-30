@@ -1,0 +1,196 @@
+{
+  "source": "Selected fields from the archived job, reports, signed layouts and session tool ledger",
+  "job_id": "12020316-1e940a",
+  "title": "blur asap7 graph",
+  "status": "done",
+  "design": "blur",
+  "design_status": "passed",
+  "elapsed_seconds": 771.444,
+  "rtl_sha256": "aea6bbd16c19c4e82208fcbff0bbf833e20cf39b6286e5a5415f3571faa8ef4b",
+  "synthesis_cells": 3750,
+  "die_side_um": 34,
+  "clock_ns": 1,
+  "session_model": "deepseek-flash",
+  "session_usage_records": 7,
+  "session_tool_batches": [
+    [
+      "check_environment",
+      "flow_params"
+    ],
+    [
+      "start_job"
+    ],
+    [
+      "job_status"
+    ],
+    [
+      "job_status"
+    ],
+    [
+      "design_detail",
+      "dataset_info"
+    ]
+  ],
+  "rounds": [
+    {
+      "run": "RUN_2026-12-02_03-17-17_4152374_1b44",
+      "action": null,
+      "gds_sha256": "e670ea9ac0914869d7f5386ca5631bf63931aa2008b560321fb71b22af13fa18",
+      "checker": "calibre_asap7_r1p7",
+      "engine": "calibre",
+      "platform": "asap7",
+      "deck_sha256": "1929e51ea03ae87296483fce6aa5755ab54049dbca159927d916dc4373924765",
+      "rules_expected": 334,
+      "rules_executed": 333,
+      "slow_check_skipped_after_violations": true,
+      "total_violations": 22,
+      "status": "violations",
+      "started_at": "2026-12-02T03:20:33-08:00",
+      "ended_at": "2026-12-02T03:20:47-08:00",
+      "by_rule": {
+        "M5.S.4": 3,
+        "M5.S.5": 9,
+        "M6.S.4": 2,
+        "M6.S.5": 2,
+        "M7.S.5": 1,
+        "V1.S.1": 5
+      },
+      "lvs": {
+        "verdict": "CORRECT",
+        "match": true,
+        "status": "clean",
+        "gds_sha256": "e670ea9ac0914869d7f5386ca5631bf63931aa2008b560321fb71b22af13fa18",
+        "deck_sha256": "3b5a5a3b07de5c46798ae4c820816742591001d96f0ab85e58a5a3d06476ad4b"
+      }
+    },
+    {
+      "run": "RUN_2026-12-02_03-20-59_4165053_205f",
+      "action": {
+        "strategy": "asap7_upper_metal_skip",
+        "iter": 1,
+        "check": "drc",
+        "violation_class": "M5.S.5",
+        "from_stage": "synth",
+        "verdict": "applied",
+        "before": 22,
+        "after": 6,
+        "router_inputs": {
+          "TECH_LEF": "asap7_tech_um_skip.lef"
+        }
+      },
+      "gds_sha256": "9458d9f3704a30ab6fceab85be82f1cbe5642a42cc6357b133d450ed43016ac5",
+      "checker": "calibre_asap7_r1p7",
+      "engine": "calibre",
+      "platform": "asap7",
+      "deck_sha256": "1929e51ea03ae87296483fce6aa5755ab54049dbca159927d916dc4373924765",
+      "rules_expected": 334,
+      "rules_executed": 333,
+      "slow_check_skipped_after_violations": true,
+      "total_violations": 6,
+      "status": "violations",
+      "started_at": "2026-12-02T03:23:45-08:00",
+      "ended_at": "2026-12-02T03:24:12-08:00",
+      "by_rule": {
+        "V1.S.1": 6
+      },
+      "lvs": null
+    },
+    {
+      "run": "RUN_2026-12-02_03-24-13_4177121_63b0",
+      "action": {
+        "strategy": "asap7_v1_obs_bloat",
+        "iter": 2,
+        "check": "drc",
+        "violation_class": "V1.S.1",
+        "from_stage": "synth",
+        "verdict": "cleared",
+        "before": 6,
+        "after": 0,
+        "router_inputs": {
+          "SC_LEF": "asap7sc7p5t_R_pin_window_obsbloat10.lef"
+        }
+      },
+      "gds_sha256": "2593e3d8a7b10c4a743dcc03f766ae821f6a7db45d5e59fd128279b7a7730e6c",
+      "checker": "calibre_asap7_r1p7",
+      "engine": "calibre",
+      "platform": "asap7",
+      "deck_sha256": "1929e51ea03ae87296483fce6aa5755ab54049dbca159927d916dc4373924765",
+      "rules_expected": 334,
+      "rules_executed": 334,
+      "slow_check_skipped_after_violations": false,
+      "total_violations": 0,
+      "status": "clean",
+      "started_at": "2026-12-02T03:27:01-08:00",
+      "ended_at": "2026-12-02T03:27:55-08:00",
+      "by_rule": {},
+      "lvs": {
+        "verdict": "CORRECT",
+        "match": true,
+        "status": "clean",
+        "gds_sha256": "2593e3d8a7b10c4a743dcc03f766ae821f6a7db45d5e59fd128279b7a7730e6c",
+        "deck_sha256": "3b5a5a3b07de5c46798ae4c820816742591001d96f0ab85e58a5a3d06476ad4b"
+      }
+    }
+  ],
+  "final_gate": {
+    "status": "pass_with_caveats",
+    "caveats": [
+      "timing=violated"
+    ],
+    "blockers": [],
+    "setup": "violated"
+  },
+  "graph": {
+    "graph_kind": "hetero",
+    "graph_schema_version": 1,
+    "status": "ok",
+    "dataset_tier": "research",
+    "variants": {
+      "b": {
+        "nodes": 25039,
+        "edges": 57454
+      },
+      "c": {
+        "nodes": 10798,
+        "edges": 28972
+      },
+      "d": {
+        "nodes": 19325,
+        "edges": 58012
+      },
+      "e": {
+        "nodes": 14486,
+        "edges": 62764
+      },
+      "f": {
+        "nodes": 5084,
+        "edges": 29530
+      }
+    },
+    "checks": {
+      "passed": 297,
+      "failed": 0,
+      "skipped": [],
+      "not_applicable": []
+    },
+    "package": "r2g_dataset_12020316-1e940a.tar.gz",
+    "archive_sha256": "e112559bb931b183755abcad62f4cd85d5f4aa89c678521aa3fd0fe4a7222a50",
+    "files": [
+      "dataset/b_graph.pt",
+      "dataset/c_graph.pt",
+      "dataset/d_graph.pt",
+      "dataset/e_graph.pt",
+      "dataset/f_graph.pt",
+      "dataset/netlist_graph.pt",
+      "dataset/graph_manifest.json"
+    ]
+  },
+  "rtl_source": {
+    "handoff_id": "C01376",
+    "repository": "https://github.com/bushbecky/image-processing",
+    "commit": "792b012778b278b82225b372f1bff5a320316334",
+    "file": "Blurring/Blurring.srcs/sources_1/new/blur.v",
+    "top": "blur",
+    "handoff_license_tag": "Apache-2.0"
+  }
+}
